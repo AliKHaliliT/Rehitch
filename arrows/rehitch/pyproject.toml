@@ -86,19 +86,28 @@ max-statements = 50
 "src/rehitch/facade/cli/*.py" = ["T201"]
 
 [tool.importlinter]
-root_packages = ["rehitch"]
+root_packages = [
+    "rehitch.core",
+    "rehitch.domain",
+    "rehitch.services",
+]
 include_external_packages = true
 
 [[tool.importlinter.contracts]]
-name = "The Phase 0 package root stays pure"
+name = "The core stays inside the ports"
 type = "forbidden"
-source_modules = ["rehitch"]
+source_modules = ["rehitch.domain", "rehitch.services"]
 forbidden_modules = [
-    # Stack binding: terminal prompt UI and SQLite/subprocess IO stay outside the package root door.
+    # Stack binding: terminal prompt UI and SQLite/subprocess IO stay outside domain and services.
     "questionary",
     "sqlite3",
     "subprocess",
 ]
+
+[[tool.importlinter.contracts]]
+name = "The Dependency Rule points one way"
+type = "layers"
+layers = ["rehitch.services", "rehitch.domain"]
 
 [tool.mypy]
 python_version = "3.14"

@@ -1,0 +1,109 @@
+from pydantic import BaseModel, ConfigDict
+
+from rehitch.domain.schemas.provenance import HarnessId
+
+
+class TransferOptions(BaseModel):
+
+    """
+
+    Explicit user and runtime options governing one cross-harness conversion.
+
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    target_harness: HarnessId
+    cwd_override: str | None = None
+    dry_run: bool = False
+    exclude_current_turn: bool = False
+    sync_memories: bool = False
+    max_tokens: int | None = None
+    output_bundle_path: str | None = None
+    allow_untested_cli: bool = False
+
+
+class TransformationCounts(BaseModel):
+
+    """
+
+    Deterministic accounting of normalized, carried, trimmed, and omitted items.
+
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    user_messages: int = 0
+    assistant_messages: int = 0
+    tool_exchanges: int = 0
+    reasoning_summaries_inlined: int = 0
+    opaque_signatures_stripped: int = 0
+    state_switches_preserved: int = 0
+    subagent_runs_inlined: int = 0
+    artifacts_materialized: int = 0
+    memories_carried: int = 0
+    compactions_emitted: int = 0
+    interrupted_events_trimmed: int = 0
+
+
+class WrittenTarget(BaseModel):
+
+    """
+
+    Primary target store artifact and sidecars created by a harness writer.
+
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    target_harness: HarnessId
+    target_session_id: str
+    primary_path: str
+    sidecar_paths: tuple[str, ...] = ()
+    resume_command: str
+
+
+class VerificationReport(BaseModel):
+
+    """
+
+    Post-write structural parity audit produced by reading back the written target.
+
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    verified: bool
+    expected_user_turns: int
+    actual_user_turns: int
+    expected_assistant_turns: int
+    actual_assistant_turns: int
+    expected_tool_exchanges: int
+    actual_tool_exchanges: int
+    expected_rehitch_events: int
+    actual_rehitch_events: int
+    warnings: tuple[str, ...] = ()
+
+
+class TransferOutcome(BaseModel):
+
+    """
+
+    Complete domain result returned after planning or committing one transfer.
+
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    source_session_id: str
+    source_harness: HarnessId
+    target_harness: HarnessId
+    target_session_id: str
+    target_path: str
+    sidecar_paths: tuple[str, ...] = ()
+    archive_path: str | None = None
+    resume_command: str
+    dry_run: bool
+    estimated_tokens: int
+    counts: TransformationCounts
+    verification: VerificationReport

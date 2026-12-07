@@ -1,0 +1,1 @@
+from rehitch.core.plugins.entry_points import discover_adapter_entry_points

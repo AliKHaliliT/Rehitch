@@ -1,6 +1,6 @@
 # Architecture
 
-`rehitch` follows a hexagonal layout built inside `src/rehitch/` behind `import-linter` layer contracts. Phase 0 establishes the package shell, documentation ledger, build metadata, and platform-agnostic import guard while domain, service, adapter, and facade modules arrive across ordered feature branches.
+`rehitch` follows a hexagonal layout built inside `src/rehitch/` behind `import-linter` layer contracts. Phase 1 populates the cross-cutting core helpers, domain exception hierarchy, frozen Pydantic event and transfer schemas, port protocols, and canonical XML provenance formatter.
 
 ## Layout
 
@@ -45,20 +45,35 @@ rehitch/
 ├── src/
 │   └── rehitch/
 │       ├── __init__.py     # Public package door attaching NullHandler and version
-│       ├── __main__.py     # Module entry point executed cleanly under python -m rehitch
-│       └── py.typed        # PEP 561 typed package marker
+│       ├── __main__.py     # Module entry point
+│       ├── py.typed        # PEP 561 typed package marker
+│       ├── core/
+│       │   ├── config/     # Frozen runtime configuration (RehitchConfig)
+│       │   ├── logging/    # Package logger helpers without global handlers
+│       │   └── plugins/    # Python entry-point discovery
+│       ├── domain/
+│       │   ├── exceptions/ # Domain exception hierarchy with CLI exit codes
+│       │   ├── interfaces/ # Runtime-checkable port protocols
+│       │   └── schemas/    # Immutable Pydantic domain models
+│       └── services/
+│           └── formatting/ # Base64url XML provenance codec and tool prefixing
 └── tests/
     └── src/
         └── rehitch/
-            └── test_package.py  # Import hygiene, NullHandler, version, and AST OS checks
+            ├── test_package.py
+            └── services/
+                └── formatting/
+                    └── test_provenance_formatter.py
 ```
 
 ## Testing
 
-All tests run strictly offline under `pytest-socket` (`--allow-hosts=127.0.0.1,::1 --allow-unix-socket`), deterministically randomized by `pytest-randomly`, and with zero runtime module patching or mocking. Platform-specific path logic is exercised through explicit environment-mapping injection so Linux, macOS, and Windows branches run cleanly on any machine.
+All tests run strictly offline under `pytest-socket` (`--allow-hosts=127.0.0.1,::1 --allow-unix-socket`), deterministically randomized by `pytest-randomly`, and with zero runtime module patching or mocking. Serialization and provenance round-trips are exercised using derandomized Hypothesis property strategies.
 
 ## Exemplars
 
 - Package door and logging hygiene: [package root](../src/rehitch/__init__.py)
-- Command entry point docstring rhythm: [module main](../src/rehitch/__main__.py)
-- Offline package and AST tests: [package tests](../tests/src/rehitch/test_package.py)
+- Subpackage re-export door: [events door](../src/rehitch/domain/schemas/events/__init__.py)
+- Domain schema definitions: [event schemas](../src/rehitch/domain/schemas/events/event.py)
+- Port protocol contract: [harness protocol](../src/rehitch/domain/interfaces/harness.py)
+- Service docstring rhythm and property testing: [provenance formatter](../src/rehitch/services/formatting/provenance_formatter.py) and [provenance tests](../tests/src/rehitch/services/formatting/test_provenance_formatter.py)

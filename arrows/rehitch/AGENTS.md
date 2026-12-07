@@ -36,4 +36,5 @@ Run all five commands inside `arrows/rehitch/` before landing a branch on `main`
 | [REPORTING](docs/REPORTING.md) | rule | Gate and check reporting rules |
 | [RULES](docs/RULES.md) | rule | Source, docstring, and test verification law |
 | [0001. Adopt the Keel style whole as this arrow's law](docs/decisions/0001-adopt-the-keel-style-whole-as-this-arrow-s-law.md) | record | Initial adoption of the `Keel` template |
+| [0002. Preserve non-portable events inline under one XML grammar](docs/decisions/0002-preserve-non-portable-events-inline-under-one-xml-grammar.md) | record | Base64url XML provenance envelope and tool-prefix design |
 | [inherited decisions](docs/inherited/) | record | Frozen upstream `Keel` decision records `0001` through `0147` |
