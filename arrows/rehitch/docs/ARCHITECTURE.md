@@ -1,6 +1,6 @@
 # Architecture
 
-`rehitch` follows a hexagonal layout built inside `src/rehitch/` behind `import-linter` layer contracts. Phase 2 implements the normalization pipeline, transfer orchestrator, cross-platform filesystem transaction journal, OS path codecs, and harness registry.
+`rehitch` follows a hexagonal layout built inside `src/rehitch/` behind `import-linter` layer contracts. Phase 3 adds the bidirectional Claude Code and OpenAI Codex harness adapters alongside deterministic synthetic fixtures.
 
 ## Layout
 
@@ -62,8 +62,12 @@ rehitch/
 │       │   └── transfer/   # Atomic transfer pipeline and parity verifier
 │       └── adapters/
 │           ├── filesystem/ # 3-OS path resolution, atomic transaction journal, bounded JSONL
+│           ├── harnesses/
+│           │   ├── claude/ # Claude Code graph walker, subagent, todo/plan, memory, reader/writer
+│           │   └── codex/  # OpenAI Codex dual-mode rollout reader, subagent, memory, writer
 │           └── registry/   # Harness adapter registry and plugin wiring
 └── tests/
+    ├── fixtures/           # Synthetic linguist-generated transcripts for offline test suites
     └── src/
         └── rehitch/
             ├── test_package.py
@@ -72,6 +76,11 @@ rehitch/
             │   │   ├── test_atomic_fs.py
             │   │   ├── test_jsonl_io.py
             │   │   └── test_os_paths.py
+            │   ├── harnesses/
+            │   │   ├── claude/
+            │   │   │   └── test_claude_adapter.py
+            │   │   └── codex/
+            │   │       └── test_codex_adapter.py
             │   └── registry/
             │       └── test_harness_registry.py
             └── services/
@@ -88,12 +97,11 @@ rehitch/
 
 ## Testing
 
-All tests run strictly offline under `pytest-socket` (`--allow-hosts=127.0.0.1,::1 --allow-unix-socket`), deterministically randomized by `pytest-randomly`, and with zero runtime module patching or mocking. Transfer pipeline tests inject hand-written in-memory `IHarnessAdapter` and `ICatalogStore` implementations through constructors and explicit environment mappings.
+All tests run strictly offline under `pytest-socket` (`--allow-hosts=127.0.0.1,::1 --allow-unix-socket`), deterministically randomized by `pytest-randomly`, and with zero runtime module patching or mocking. Adapter suites copy `tests/fixtures/` into `tmp_path` to exercise full bidirectional filesystem and transfer behavior safely.
 
 ## Exemplars
 
 - Package door and logging hygiene: [package root](../src/rehitch/__init__.py)
 - Domain schema definitions: [event schemas](../src/rehitch/domain/schemas/events/event.py)
-- Port protocol contract: [harness protocol](../src/rehitch/domain/interfaces/harness.py)
-- Normalization and orchestrator services: [turn boundary](../src/rehitch/services/normalization/turn_boundary.py) and [transfer service](../src/rehitch/services/transfer/transfer_service.py)
-- Filesystem transaction journal: [atomic filesystem](../src/rehitch/adapters/filesystem/atomic_fs.py)
+- Service docstring rhythm and orchestrator: [transfer service](../src/rehitch/services/transfer/transfer_service.py)
+- Harness adapter architecture: [Claude adapter](../src/rehitch/adapters/harnesses/claude/adapter.py) and [Codex adapter](../src/rehitch/adapters/harnesses/codex/adapter.py)
