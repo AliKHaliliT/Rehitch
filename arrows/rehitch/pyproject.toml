@@ -49,7 +49,7 @@ dev = [
 ]
 
 [project.scripts]
-rehitch = "rehitch.__main__:main"
+rehitch = "rehitch.facade.cli:main"
 
 [project.urls]
 Repository = "https://github.com/AliKHaliliT/rehitch-inquiry"
@@ -90,6 +90,7 @@ root_packages = [
     "rehitch.adapters",
     "rehitch.core",
     "rehitch.domain",
+    "rehitch.facade",
     "rehitch.services",
 ]
 include_external_packages = true
@@ -100,6 +101,7 @@ type = "forbidden"
 source_modules = ["rehitch.domain", "rehitch.services"]
 forbidden_modules = [
     "rehitch.adapters",
+    "rehitch.facade",
     # Stack binding: terminal prompt UI and SQLite/subprocess IO stay in adapters and facade.
     "questionary",
     "sqlite3",
@@ -109,7 +111,7 @@ forbidden_modules = [
 [[tool.importlinter.contracts]]
 name = "The Dependency Rule points one way"
 type = "layers"
-layers = ["rehitch.services", "rehitch.domain"]
+layers = ["rehitch.facade", "rehitch.services", "rehitch.domain"]
 
 [tool.mypy]
 python_version = "3.14"

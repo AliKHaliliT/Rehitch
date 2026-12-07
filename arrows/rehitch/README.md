@@ -22,6 +22,18 @@ uv pip install --python .venv/bin/python -e ".[dev]"
 .venv/bin/pytest
 ```
 
+## CLI commands
+
+| Command | Purpose |
+|---|---|
+| `rehitch` | Interactive cross-platform picker prioritizing current-directory sessions |
+| `rehitch providers [--json]` | Report detected harnesses, CLI versions, and resolved OS store paths |
+| `rehitch list [--harness H] [--cwd DIR]` | List discoverable sessions ordered newest first |
+| `rehitch inspect <target> [--verbose]` | Inspect turn counts, models used, tokens, and boundary status |
+| `rehitch transfer <target \| --latest> --to <H>` | Convert a session with full provenance and read-back parity verification |
+| `rehitch catalog refresh` / `search <query>` | Refresh and query incremental SQLite session metadata |
+| `rehitch init [--uninstall] [--dry-run]` | Install or safely remove managed `/rehitch` skill files |
+
 ## Configuration
 
 | Environment variable | Overrides |
@@ -56,7 +68,7 @@ Follow [AGENTS](AGENTS.md) for verification commands, architecture maps, invaria
 
 ## Status
 
-Phase 0 Keel bootstrap established with clean offline skeleton and platform-agnostic import guard. Full domain schemas, transfer pipeline, and four-harness adapters follow in ordered branches.
+Implemented across all architectural layers: pure domain models and provenance grammar, offline boundary trimming and archival window fitting, bidirectional Claude Code, Codex, Antigravity, and OpenCode adapters, incremental SQLite catalog, `/rehitch` skill installer, and public CLI facade.
 
 ## License
 

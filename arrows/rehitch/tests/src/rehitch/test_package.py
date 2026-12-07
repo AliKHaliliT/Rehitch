@@ -66,4 +66,4 @@ def test_no_module_imports_a_unix_only_stdlib_module() -> None:
 
 
 def test_main_entrypoint_returns_zero() -> None:
-    assert main() == 0
+    assert main(["--version"]) == 0

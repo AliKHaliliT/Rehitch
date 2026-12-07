@@ -1,7 +1,10 @@
 import sys
+from collections.abc import Sequence
+
+from rehitch.facade.cli import main as cli_main
 
 
-def main() -> int:
+def main(argv: Sequence[str] | None = None) -> int:
 
     """
 
@@ -10,13 +13,14 @@ def main() -> int:
 
     Parameters
     ----------
-    None.
+    argv : Sequence[str] | None
+        Optional explicit CLI arguments; defaults to `sys.argv[1:]` when omitted.
 
 
     Returns
     -------
     exit_code : int
-        Process exit status returned to the caller.
+        Process exit status returned by the CLI facade.
 
 
     Raises
@@ -25,7 +29,7 @@ def main() -> int:
 
     """
 
-    return 0
+    return cli_main(argv)
 
 
 if __name__ == "__main__":

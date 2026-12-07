@@ -1,0 +1,410 @@
+from rehitch.core.config import RehitchConfig
+from rehitch.domain.interfaces import ICatalogStore, IHarnessAdapter, ISkillInstaller
+from rehitch.domain.schemas.provenance import HARNESS_IDS, HarnessId
+from rehitch.domain.schemas.transfers import TransferOptions
+from rehitch.facade.schemas import (
+    ProviderStatusReport,
+    SessionInspectReport,
+    SessionSummaryReport,
+    SkillActionReport,
+    SkillInitReport,
+    TransferReport,
+)
+from rehitch.facade.translators import (
+    descriptor_to_report,
+    outcome_to_transfer_report,
+    session_to_inspect_report,
+)
+from rehitch.services.catalog import CatalogService
+from rehitch.services.transfer import TransferService
+
+
+class RehitchEngine:
+
+    """
+
+    High-level synchronous Python facade orchestrating discovery, inspection, transfers, catalog search, and skill installation.
+
+    """
+
+    def __init__(
+        self,
+        *,
+        config: RehitchConfig,
+        adapters: dict[HarnessId, IHarnessAdapter],
+        store_paths: dict[HarnessId, str],
+        catalog_store: ICatalogStore,
+        catalog_service: CatalogService,
+        transfer_service: TransferService,
+        skill_installer: ISkillInstaller,
+    ) -> None:
+
+        """
+
+        Bind configured domain services and adapters behind typed facade methods.
+
+
+        Parameters
+        ----------
+        config : RehitchConfig
+            Runtime size bounds and token budgets.
+        adapters : dict[HarnessId, IHarnessAdapter]
+            Registered adapter instances keyed by canonical harness identifier.
+        store_paths : dict[HarnessId, str]
+            Resolved local storage paths keyed by harness identifier.
+        catalog_store : ICatalogStore
+            Local metadata store backing catalog queries.
+        catalog_service : CatalogService
+            Catalog indexing and search orchestrator.
+        transfer_service : TransferService
+            Transactional session transfer pipeline.
+        skill_installer : ISkillInstaller
+            Multi-harness `/rehitch` skill installer.
+
+
+        Returns
+        -------
+        None.
+
+
+        Raises
+        ------
+        None.
+
+        """
+
+        self._config = config
+        self._adapters = adapters
+        self._store_paths = store_paths
+        self._catalog_store = catalog_store
+        self._catalog_service = catalog_service
+        self._transfer_service = transfer_service
+        self._skill_installer = skill_installer
+
+    def providers(self) -> tuple[ProviderStatusReport, ...]:
+
+        """
+
+        Report availability, CLI version or store presence, and storage path for every harness.
+
+
+        Parameters
+        ----------
+        None.
+
+
+        Returns
+        -------
+        statuses : tuple[ProviderStatusReport, ...]
+            Ordered status entries across all four harnesses.
+
+
+        Raises
+        ------
+        None.
+
+        """
+
+        reports: list[ProviderStatusReport] = []
+        for hid in HARNESS_IDS:
+            adapter = self._adapters.get(hid)
+            if adapter is None:
+                reports.append(
+                    ProviderStatusReport(
+                        harness=hid,
+                        installed=False,
+                        detail="not registered",
+                        store_path=self._store_paths.get(hid, ""),
+                    )
+                )
+                continue
+            ok, detail = adapter.detect_installation()
+            reports.append(
+                ProviderStatusReport(
+                    harness=hid,
+                    installed=ok,
+                    detail=detail,
+                    store_path=self._store_paths.get(hid, ""),
+                )
+            )
+        return tuple(reports)
+
+    def list_sessions(
+        self,
+        *,
+        harness: HarnessId | None = None,
+        cwd: str | None = None,
+        limit: int | None = None,
+        include_subagents: bool = False,
+    ) -> tuple[SessionSummaryReport, ...]:
+
+        """
+
+        List discoverable local sessions sorted by workspace match and modification time.
+
+
+        Parameters
+        ----------
+        harness : HarnessId | None
+            Optional source harness filter.
+        cwd : str | None
+            Optional exact working-directory filter; matching CWD rows rank first when unordered.
+        limit : int | None
+            Maximum number of entries returned (`RehitchConfig.default_search_limit` when omitted).
+        include_subagents : bool
+            Whether delegated subagent sessions should be included alongside top-level sessions.
+
+
+        Returns
+        -------
+        sessions : tuple[SessionSummaryReport, ...]
+            Public summary reports ordered newest first.
+
+
+        Raises
+        ------
+        None.
+
+        """
+
+        selected = [self._adapters[harness]] if (harness and harness in self._adapters) else list(self._adapters.values())
+        items = [
+            desc
+            for adapter in selected
+            for desc in adapter.list_sessions(cwd_filter=cwd)
+            if include_subagents or not desc.is_subagent
+        ]
+        items.sort(key=lambda d: d.updated_at or "", reverse=True)
+        effective_limit = self._config.default_search_limit if limit is None else max(1, limit)
+        return tuple(descriptor_to_report(item) for item in items[:effective_limit])
+
+    def inspect(
+        self,
+        target: str,
+        *,
+        harness: HarnessId | None = None,
+        verbose: bool = False,
+    ) -> SessionInspectReport:
+
+        """
+
+        Inspect structural event counts, model history, and token estimate without writing targets.
+
+
+        Parameters
+        ----------
+        target : str
+            Session file path, ID, unique ID prefix, or `--latest` selector.
+        harness : HarnessId | None
+            Optional source harness constraint.
+        verbose : bool
+            Whether short event preview lines should populate `preview_events`.
+
+
+        Returns
+        -------
+        report : SessionInspectReport
+            Public inspection report for the resolved session.
+
+
+        Raises
+        ------
+        None.
+
+        """
+
+        adapter, resolved = self._transfer_service.resolve_source(
+            source_spec=target,
+            source_harness=harness,
+        )
+        session = adapter.read_session(resolved)
+        return session_to_inspect_report(session, include_preview=verbose)
+
+    def transfer(
+        self,
+        source_spec: str,
+        target_harness: HarnessId,
+        *,
+        source_harness: HarnessId | None = None,
+        cwd_override: str | None = None,
+        dry_run: bool = False,
+        exclude_current_turn: bool = False,
+        sync_memories: bool = False,
+        max_tokens: int | None = None,
+        output_bundle_path: str | None = None,
+        allow_untested_cli: bool = False,
+    ) -> TransferReport:
+
+        """
+
+        Convert a session across harnesses with provenance preservation and read-back parity verification.
+
+
+        Parameters
+        ----------
+        source_spec : str
+            Path on disk, exact session ID, minimum six-character prefix, or `--latest`.
+        target_harness : HarnessId
+            Destination harness identifier.
+        source_harness : HarnessId | None
+            Optional source harness restriction.
+        cwd_override : str | None
+            Optional working directory override applied on the target session.
+        dry_run : bool
+            Validate and compute counts without committing changes on disk.
+        exclude_current_turn : bool
+            Strip an active `/rehitch` prompt turn at the tail before transferring.
+        sync_memories : bool
+            Also synchronize portable memory snapshots into native target memory stores.
+        max_tokens : int | None
+            Override the target harness default token budget.
+        output_bundle_path : str | None
+            Write OpenCode standalone JSON bundles to a caller-selected path.
+        allow_untested_cli : bool
+            Bypass untested CLI version guards on targets such as `agy`.
+
+
+        Returns
+        -------
+        report : TransferReport
+            Complete verified transfer summary including counts and native resume command.
+
+
+        Raises
+        ------
+        None.
+
+        """
+
+        options = TransferOptions(
+            target_harness=target_harness,
+            cwd_override=cwd_override,
+            dry_run=dry_run,
+            exclude_current_turn=exclude_current_turn,
+            sync_memories=sync_memories,
+            max_tokens=max_tokens,
+            output_bundle_path=output_bundle_path,
+            allow_untested_cli=allow_untested_cli,
+        )
+        outcome = self._transfer_service.transfer(
+            source_spec=source_spec,
+            source_harness=source_harness,
+            options=options,
+        )
+        return outcome_to_transfer_report(outcome)
+
+    def refresh_catalog(self, *, cwd_filter: str | None = None) -> dict[HarnessId, int]:
+
+        """
+
+        Incrementally index all local harness stores into SQLite metadata storage.
+
+
+        Parameters
+        ----------
+        cwd_filter : str | None
+            Optional workspace path restriction during discovery.
+
+
+        Returns
+        -------
+        counts : dict[HarnessId, int]
+            Count of newly inserted or updated session rows per harness.
+
+
+        Raises
+        ------
+        None.
+
+        """
+
+        return self._catalog_service.refresh(cwd_filter=cwd_filter)
+
+    def search_catalog(
+        self,
+        query: str | None = None,
+        *,
+        harness: HarnessId | None = None,
+        cwd: str | None = None,
+        include_paths: bool = False,
+        limit: int | None = None,
+    ) -> tuple[SessionSummaryReport, ...]:
+
+        """
+
+        Search cached session metadata without scanning transcript bodies on disk.
+
+
+        Parameters
+        ----------
+        query : str | None
+            Whitespace-tokenized search query matching titles and IDs.
+        harness : HarnessId | None
+            Optional harness filter.
+        cwd : str | None
+            Optional exact working-directory filter.
+        include_paths : bool
+            Include `cwd` and `source_path` columns during token matching.
+        limit : int | None
+            Maximum results returned (`RehitchConfig.default_search_limit` when omitted).
+
+
+        Returns
+        -------
+        matches : tuple[SessionSummaryReport, ...]
+            Matching session metadata summaries.
+
+
+        Raises
+        ------
+        None.
+
+        """
+
+        effective_limit = self._config.default_search_limit if limit is None else max(1, limit)
+        rows = self._catalog_service.search(
+            query=query,
+            harness=harness,
+            cwd=cwd,
+            include_paths=include_paths,
+            limit=effective_limit,
+        )
+        return tuple(descriptor_to_report(row) for row in rows)
+
+    def init_skills(self, *, uninstall: bool = False, dry_run: bool = False) -> SkillInitReport:
+
+        """
+
+        Install or safely remove managed `/rehitch/SKILL.md` commands across all configured harnesses.
+
+
+        Parameters
+        ----------
+        uninstall : bool
+            Remove only `rehitch`-managed skill files rather than installing them.
+        dry_run : bool
+            Preview actions without modifying disk files.
+
+
+        Returns
+        -------
+        report : SkillInitReport
+            Per-harness summary of installed, skipped, unchanged, or removed files.
+
+
+        Raises
+        ------
+        None.
+
+        """
+
+        raw_actions = (
+            self._skill_installer.uninstall_all(dry_run=dry_run)
+            if uninstall
+            else self._skill_installer.install_all(dry_run=dry_run)
+        )
+        return SkillInitReport(
+            dry_run=dry_run,
+            uninstall=uninstall,
+            actions=tuple(SkillActionReport(harness=h, path=p, status=s) for h, p, s in raw_actions),
+        )
