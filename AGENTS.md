@@ -33,9 +33,13 @@ A session working at the inquiry level checks the inquiry gate before landing a 
 | [RULES](docs/RULES.md) | rule | Core rulebook for evidence, tests, and claims |
 | [SOURCES](docs/SOURCES.md) | rule | Source taxonomy and citation standing rules |
 | [arrow: rehitch](docs/arrows/rehitch.md) | manifest | Claim-linked manifest for the `rehitch` Keel arrow |
-| [claim 0001](docs/claims/0001-turn-graph-reconstruction-preserves-exact-order.md) | record | Conjecture covering Question 1 turn ordering |
-| [claim 0002](docs/claims/0002-xml-provenance-envelopes-round-trip-across-hops.md) | record | Conjecture covering Question 2 multi-hop provenance |
-| [claim 0003](docs/claims/0003-project-slug-and-uri-codecs-preserve-cwd-identity.md) | record | Conjecture covering Question 3 path normalization |
-| [claim 0004](docs/claims/0004-boundary-trim-and-overflow-archival-pass-verification.md) | record | Conjecture covering Question 4 boundary trim and overflow archival |
+| [claim 0001](docs/claims/0001-turn-graph-reconstruction-preserves-exact-order.md) | record | Superseded conjecture covering Question 1 turn ordering |
+| [claim 0002](docs/claims/0002-xml-provenance-envelopes-round-trip-across-hops.md) | record | Superseded conjecture covering Question 2 multi-hop provenance |
+| [claim 0003](docs/claims/0003-project-slug-and-uri-codecs-preserve-cwd-identity.md) | record | Superseded conjecture covering Question 3 path normalization |
+| [claim 0004](docs/claims/0004-boundary-trim-and-overflow-archival-pass-verification.md) | record | Superseded conjecture covering Question 4 boundary trim and overflow archival |
+| [0005. Turn-graph reconstruction verified across four harnesses](docs/claims/0005-turn-graph-reconstruction-verified-across-four-harnesses.md) | record | Supported claim verifying Question 1 turn ordering |
+| [0006. XML provenance round-trips verified across multi-hop chains](docs/claims/0006-xml-provenance-round-trips-verified-across-multi-hop-chains.md) | record | Supported claim verifying Question 2 multi-hop provenance |
+| [0007. Project-slug and URI codecs verified across three operating systems](docs/claims/0007-project-slug-and-uri-codecs-verified-across-three-oses.md) | record | Supported claim verifying Question 3 path normalization |
+| [0008. Boundary trimming and offline overflow archival verified](docs/claims/0008-boundary-trim-and-overflow-archival-verified-offline.md) | record | Supported claim verifying Question 4 boundary trim and offline archival |
 | [0001. Adopt the Quiver style as this inquiry's law](docs/decisions/0001-adopt-the-quiver-style-as-this-inquiry-s-law.md) | record | Host adoption record for the `Quiver` template |
 | [inherited decisions](docs/inherited/) | record | Frozen upstream `Quiver` decision records `0001` through `0142` |

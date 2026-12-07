@@ -55,7 +55,7 @@ Start at [AGENTS](AGENTS.md) for the complete map of rule documents, living stat
 
 ## Status
 
-Active implementation following the `Quiver` and `Keel` templates pinned at commit `4cf0d0bf15681a402ad90f53e3f6bc9508d52b5d`. Cloud/remote stores remain out of scope for this inquiry.
+Local four-harness implementation and offline verification complete under the `Quiver` and `Keel` templates pinned at commit `4cf0d0bf15681a402ad90f53e3f6bc9508d52b5d`, settling claims `0005` through `0008`. Cloud/remote stores remain out of scope for this inquiry.
 
 ## License
 

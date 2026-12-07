@@ -2,7 +2,7 @@
 
 Question: [question 2](../QUESTIONS.md)
 
-Status: Conjecture
+Status: Superseded by 0006
 
 Date: 2026-12-07
 
