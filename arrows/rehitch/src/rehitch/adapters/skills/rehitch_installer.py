@@ -1,0 +1,183 @@
+import os
+import tempfile
+from pathlib import Path
+
+from rehitch.adapters.filesystem import RehitchPaths, resolve_paths
+from rehitch.domain.interfaces import ISkillInstaller
+from rehitch.domain.schemas.provenance import HarnessId
+
+REHITCH_SKILL_SENTINEL = "<!-- managed-by: rehitch-skill-v1 -->"
+
+_SKILL_BODY = f"""---
+name: rehitch
+description: Hand off this session to another local AI coding harness (claude, codex, antigravity, or opencode) with full chronological provenance.
+---
+
+{REHITCH_SKILL_SENTINEL}
+
+When the user invokes `/rehitch` (for example `/rehitch codex` or `/rehitch claude`):
+
+1. Identify the destination harness (`claude`, `codex`, `antigravity`, or `opencode`).
+2. Execute:
+   `rehitch transfer --latest --cwd "<current workspace>" --to <target> --exclude-current-turn`
+3. Output only the returned resume command so the user can launch it cleanly.
+"""
+
+
+def _write_text_atomic(target: Path, text: str) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            dir=str(target.parent),
+            prefix=".rehitch-skill-",
+            delete=False,
+        ) as handle:
+            tmp_path = Path(handle.name)
+            handle.write(text.encode("utf-8"))
+            handle.flush()
+            os.fsync(handle.fileno())
+        if os.name != "nt":
+            os.chmod(tmp_path, 0o600)
+        tmp_path.replace(target)
+        tmp_path = None
+    finally:
+        if tmp_path is not None and tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+
+
+class RehitchSkillInstaller(ISkillInstaller):
+
+    """
+
+    Managed installer creating and safely uninstalling `/rehitch` `SKILL.md` files across harnesses.
+
+    """
+
+    def __init__(self, paths: RehitchPaths | None = None) -> None:
+
+        """
+
+        Configure destination store paths for managed skill installation.
+
+
+        Parameters
+        ----------
+        paths : RehitchPaths | None
+            Resolved host paths across all four harnesses; defaults to `resolve_paths()` when omitted.
+
+
+        Returns
+        -------
+        None.
+
+
+        Raises
+        ------
+        None.
+
+        """
+
+        self._paths = paths
+
+    def _targets(self) -> tuple[tuple[HarnessId, Path], ...]:
+        resolved = self._paths if self._paths is not None else resolve_paths()
+        return (
+            ("claude", resolved.claude_home / "skills" / "rehitch" / "SKILL.md"),
+            ("antigravity", resolved.antigravity_home.parent / "skills" / "rehitch" / "SKILL.md"),
+            ("codex", resolved.codex_home / "skills" / "rehitch" / "SKILL.md"),
+            ("opencode", resolved.opencode_config_dir / "skills" / "rehitch" / "SKILL.md"),
+        )
+
+    def install_all(self, dry_run: bool) -> list[tuple[HarnessId, str, str]]:
+
+        """
+
+        Install managed `/rehitch/SKILL.md` files atomically across all four harness configuration roots.
+
+
+        Parameters
+        ----------
+        dry_run : bool
+            Report planned actions without writing files to disk.
+
+
+        Returns
+        -------
+        actions : list[tuple[HarnessId, str, str]]
+            Per-harness `(harness_id, skill_path, status)` summary tuples.
+
+
+        Raises
+        ------
+        None.
+
+        """
+
+        results: list[tuple[HarnessId, str, str]] = []
+        for harness, path in self._targets():
+            if path.is_symlink():
+                results.append((harness, str(path), "skipped_unmanaged"))
+                continue
+            if path.exists():
+                existing = path.read_text(encoding="utf-8", errors="replace")
+                if REHITCH_SKILL_SENTINEL not in existing:
+                    results.append((harness, str(path), "skipped_unmanaged"))
+                    continue
+                if existing == _SKILL_BODY:
+                    results.append((harness, str(path), "unchanged"))
+                    continue
+            if dry_run:
+                results.append((harness, str(path), "would_install"))
+            else:
+                _write_text_atomic(path, _SKILL_BODY)
+                results.append((harness, str(path), "installed"))
+        return results
+
+    def uninstall_all(self, dry_run: bool) -> list[tuple[HarnessId, str, str]]:
+
+        """
+
+        Remove only `/rehitch/SKILL.md` files carrying `rehitch`'s exact management sentinel.
+
+
+        Parameters
+        ----------
+        dry_run : bool
+            Report planned removals without unlinking files from disk.
+
+
+        Returns
+        -------
+        actions : list[tuple[HarnessId, str, str]]
+            Per-harness `(harness_id, skill_path, status)` summary tuples.
+
+
+        Raises
+        ------
+        None.
+
+        """
+
+        results: list[tuple[HarnessId, str, str]] = []
+        for harness, path in self._targets():
+            if path.is_symlink():
+                results.append((harness, str(path), "skipped_unmanaged"))
+                continue
+            if not path.exists():
+                results.append((harness, str(path), "absent"))
+                continue
+            existing = path.read_text(encoding="utf-8", errors="replace")
+            if REHITCH_SKILL_SENTINEL not in existing:
+                results.append((harness, str(path), "skipped_unmanaged"))
+                continue
+            if dry_run:
+                results.append((harness, str(path), "would_remove"))
+            else:
+                path.unlink()
+                try:
+                    path.parent.rmdir()
+                except OSError:
+                    pass
+                results.append((harness, str(path), "removed"))
+        return results

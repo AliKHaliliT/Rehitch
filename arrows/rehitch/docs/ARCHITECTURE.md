@@ -1,6 +1,6 @@
 # Architecture
 
-`rehitch` follows a hexagonal layout built inside `src/rehitch/` behind `import-linter` layer contracts. Phase 5 adds the OpenCode adapter alongside full sixteen-route and multi-hop transfer verification.
+`rehitch` follows a hexagonal layout built inside `src/rehitch/` behind `import-linter` layer contracts. Phase 6 adds the incremental SQLite session catalog and managed `/rehitch` skill installer.
 
 ## Layout
 
@@ -61,19 +61,23 @@ rehitch/
 │       │   ├── normalization/ # Turn-boundary trimmer and offline window fitter
 │       │   └── transfer/   # Atomic transfer pipeline and parity verifier
 │       └── adapters/
+│           ├── catalog/    # Incremental SQLite session metadata index without message bodies
 │           ├── filesystem/ # 3-OS path resolution, atomic transaction journal, bounded JSONL
 │           ├── harnesses/
 │           │   ├── antigravity/ # Antigravity protobuf wire codec, SQLite WAL reader/installer, brain & knowledge IO
 │           │   ├── claude/ # Claude Code graph walker, subagent, todo/plan, memory, reader/writer
 │           │   ├── codex/  # OpenAI Codex dual-mode rollout reader, subagent, memory, writer
 │           │   └── opencode/ # OpenCode read-only SQLite reader, v2 bundle codec, and CLI bridge
-│           └── registry/   # Harness adapter registry and plugin wiring
+│           ├── registry/   # Harness adapter registry and plugin wiring
+│           └── skills/     # Managed /rehitch SKILL.md multi-harness installer
 └── tests/
     ├── fixtures/           # Synthetic linguist-generated transcripts for offline test suites
     └── src/
         └── rehitch/
             ├── test_package.py
             ├── adapters/
+            │   ├── catalog/
+            │   │   └── test_sqlite_catalog.py
             │   ├── filesystem/
             │   │   ├── test_atomic_fs.py
             │   │   ├── test_jsonl_io.py
@@ -87,8 +91,10 @@ rehitch/
             │   │   │   └── test_codex_adapter.py
             │   │   └── opencode/
             │   │       └── test_opencode_adapter.py
-            │   └── registry/
-            │       └── test_harness_registry.py
+            │   ├── registry/
+            │   │   └── test_harness_registry.py
+            │   └── skills/
+            │       └── test_rehitch_installer.py
             └── services/
                 ├── catalog/
                 │   └── test_catalog_service.py

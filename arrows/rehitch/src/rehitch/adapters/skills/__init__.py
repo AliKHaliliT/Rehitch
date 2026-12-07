@@ -1,0 +1,1 @@
+from rehitch.adapters.skills.rehitch_installer import REHITCH_SKILL_SENTINEL, RehitchSkillInstaller

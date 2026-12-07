@@ -1,0 +1,1 @@
+from rehitch.adapters.catalog.sqlite_catalog import SqliteCatalogStore
