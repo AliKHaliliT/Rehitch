@@ -1,6 +1,6 @@
 # Architecture
 
-`rehitch` follows a hexagonal layout built inside `src/rehitch/` behind `import-linter` layer contracts. Phase 3 adds the bidirectional Claude Code and OpenAI Codex harness adapters alongside deterministic synthetic fixtures.
+`rehitch` follows a hexagonal layout built inside `src/rehitch/` behind `import-linter` layer contracts. Phase 4 adds the bidirectional Google Antigravity adapter alongside bounded pure-Python protobuf wire codecs and brain/knowledge store readers.
 
 ## Layout
 
@@ -27,7 +27,7 @@ rehitch/
 │   ├── CONVENTIONS.md      # Frozen document species rules
 │   ├── EDITIONS.md         # Frozen edition cutting rules
 │   ├── GATE.md             # Frozen CI verification rules
-│   ├── INVARIANTS.md     # Mechanical and reviewable guarantees
+│   ├── INVARIANTS.md       # Mechanical and reviewable guarantees
 │   ├── LANDING.md          # Frozen landing discipline
 │   ├── LIVING.md           # Frozen living document constraints
 │   ├── PROSE.md            # Frozen prose style law
@@ -63,6 +63,7 @@ rehitch/
 │       └── adapters/
 │           ├── filesystem/ # 3-OS path resolution, atomic transaction journal, bounded JSONL
 │           ├── harnesses/
+│           │   ├── antigravity/ # Antigravity protobuf wire codec, SQLite WAL reader/installer, brain & knowledge IO
 │           │   ├── claude/ # Claude Code graph walker, subagent, todo/plan, memory, reader/writer
 │           │   └── codex/  # OpenAI Codex dual-mode rollout reader, subagent, memory, writer
 │           └── registry/   # Harness adapter registry and plugin wiring
@@ -77,6 +78,8 @@ rehitch/
             │   │   ├── test_jsonl_io.py
             │   │   └── test_os_paths.py
             │   ├── harnesses/
+            │   │   ├── antigravity/
+            │   │   │   └── test_antigravity_adapter.py
             │   │   ├── claude/
             │   │   │   └── test_claude_adapter.py
             │   │   └── codex/
@@ -104,4 +107,4 @@ All tests run strictly offline under `pytest-socket` (`--allow-hosts=127.0.0.1,:
 - Package door and logging hygiene: [package root](../src/rehitch/__init__.py)
 - Domain schema definitions: [event schemas](../src/rehitch/domain/schemas/events/event.py)
 - Service docstring rhythm and orchestrator: [transfer service](../src/rehitch/services/transfer/transfer_service.py)
-- Harness adapter architecture: [Claude adapter](../src/rehitch/adapters/harnesses/claude/adapter.py) and [Codex adapter](../src/rehitch/adapters/harnesses/codex/adapter.py)
+- Harness adapter architecture: [Claude adapter](../src/rehitch/adapters/harnesses/claude/adapter.py), [Codex adapter](../src/rehitch/adapters/harnesses/codex/adapter.py), and [Antigravity adapter](../src/rehitch/adapters/harnesses/antigravity/adapter.py)

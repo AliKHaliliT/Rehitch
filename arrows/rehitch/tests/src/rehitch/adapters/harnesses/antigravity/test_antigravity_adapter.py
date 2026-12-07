@@ -1,0 +1,396 @@
+import json
+import shutil
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+
+import pytest
+
+from rehitch.adapters.filesystem import FileTransactionJournal, path_to_file_uri
+from rehitch.adapters.harnesses.antigravity import AntigravityAdapter
+from rehitch.adapters.harnesses.antigravity.proto_wire import (
+    WIRE_32BIT,
+    WIRE_64BIT,
+    decode_fields,
+    encode_varint,
+    field_bytes,
+    field_text,
+    field_varint,
+    first_bytes,
+    first_text,
+    first_varint,
+)
+from rehitch.adapters.harnesses.claude import ClaudeAdapter
+from rehitch.adapters.harnesses.codex import CodexAdapter
+from rehitch.core.config import RehitchConfig
+from rehitch.domain.exceptions import CorruptSessionError, UnsupportedVersionError
+from rehitch.domain.interfaces import IHarnessAdapter
+from rehitch.domain.schemas.artifacts import ArtifactSnapshotEvent
+from rehitch.domain.schemas.events import (
+    AssistantMessageEvent,
+    ReasoningSummaryEvent,
+    SubagentRunEvent,
+    ToolExchangeEvent,
+    UserMessageEvent,
+)
+from rehitch.domain.schemas.memories import MemorySnapshotEvent
+from rehitch.domain.schemas.provenance import HarnessId
+from rehitch.domain.schemas.transfers import TransferOptions
+from rehitch.services.transfer import TransferService
+
+FIXTURES_ROOT = Path(__file__).resolve().parents[5] / "fixtures"
+CONV_ID = "55555555-5555-4555-8555-555555555555"
+TRAJ_ID = "66666666-6666-4666-8666-666666666666"
+SUB_ID = "77777777-7777-4777-8777-777777777777"
+
+_DDL = """
+CREATE TABLE trajectory_meta (
+    trajectory_id TEXT PRIMARY KEY,
+    cascade_id TEXT NOT NULL,
+    trajectory_type INTEGER NOT NULL,
+    source INTEGER NOT NULL
+);
+CREATE TABLE steps (
+    idx INTEGER PRIMARY KEY,
+    step_type INTEGER NOT NULL,
+    status INTEGER NOT NULL,
+    has_subtrajectory INTEGER NOT NULL DEFAULT 0,
+    metadata BLOB,
+    error_details BLOB,
+    permissions BLOB,
+    task_details BLOB,
+    render_info BLOB,
+    step_payload BLOB NOT NULL,
+    step_format INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB NOT NULL);
+CREATE TABLE executor_metadata (id TEXT PRIMARY KEY, data BLOB NOT NULL);
+CREATE TABLE parent_references (id TEXT PRIMARY KEY, data BLOB NOT NULL);
+CREATE TABLE trajectory_metadata_blob (id TEXT PRIMARY KEY, data BLOB NOT NULL);
+CREATE TABLE battle_mode_infos (id TEXT PRIMARY KEY, data BLOB NOT NULL);
+"""
+
+_SUM_DDL = """
+CREATE TABLE conversation_summaries (
+    conversation_id TEXT PRIMARY KEY,
+    title TEXT NOT NULL DEFAULT '',
+    preview TEXT NOT NULL DEFAULT '',
+    step_count INTEGER NOT NULL DEFAULT 0,
+    last_modified_time TEXT NOT NULL DEFAULT '',
+    workspace_uris TEXT NOT NULL DEFAULT '[]',
+    status TEXT NOT NULL DEFAULT '',
+    source TEXT NOT NULL DEFAULT '',
+    project_id TEXT NOT NULL DEFAULT '',
+    agent_name TEXT NOT NULL DEFAULT '',
+    parent_conversation_id TEXT NOT NULL DEFAULT '',
+    nesting_depth INTEGER NOT NULL DEFAULT 0,
+    battle_id TEXT NOT NULL DEFAULT '',
+    winning_conversation_id TEXT NOT NULL DEFAULT '',
+    not_fully_idle INTEGER NOT NULL DEFAULT 0,
+    killed INTEGER NOT NULL DEFAULT 0,
+    last_user_input_time TEXT NOT NULL DEFAULT '',
+    last_user_input_step_index INTEGER NOT NULL DEFAULT 0,
+    app_data_dir TEXT NOT NULL DEFAULT ''
+);
+"""
+
+
+def _build_native_antigravity_store(tmp_path: Path) -> tuple[Path, Path, Path]:
+    cli_home = tmp_path / "agy_cli"
+    (cli_home / "conversations").mkdir(parents=True, exist_ok=True)
+    app_home = tmp_path / "agy_app"
+    shutil.copytree(FIXTURES_ROOT / "antigravity" / "antigravity_home", app_home)
+
+    ws_uri = path_to_file_uri("/workspace/demo")
+    meta_blob = (
+        field_bytes(1, field_text(1, ws_uri))
+        + field_bytes(2, field_varint(1, 1_796_640_000))
+        + field_text(6, CONV_ID)
+        + field_text(7, ws_uri)
+        + field_text(18, "antigravity-cli")
+    )
+
+    step0 = field_varint(1, 14) + field_varint(4, 3) + field_bytes(19, field_text(2, "Check WAL & tools"))
+    call1 = field_text(1, "agy-c1") + field_text(2, "custom_inspect") + field_text(3, '{"path":"a.py"}')
+    step1 = (
+        field_varint(1, 15)
+        + field_varint(4, 3)
+        + field_bytes(
+            20,
+            field_text(1, "Running inspection tools now.")
+            + field_bytes(3, b"FAKE_GEMINI_THOUGHT_SIG_SECRET")
+            + field_bytes(8, b"FAKE_GEMINI_THOUGHT_SIG_BYTES")
+            + field_text(6, "msg-p1")
+            + field_bytes(7, call1),
+        )
+    )
+    step2 = (
+        field_varint(1, 132)
+        + field_varint(4, 3)
+        + field_bytes(5, field_bytes(4, call1))
+        + field_bytes(
+            140,
+            field_bytes(1, field_text(1, "path") + field_text(2, '"a.py"'))
+            + field_bytes(2, field_text(1, "Inspected cleanly.")),
+        )
+    )
+
+    steps: list[tuple[int, int, int, bytes | None, bytes]] = [
+        (0, 14, 3, None, step0),
+        (1, 15, 3, None, step1),
+        (2, 132, 3, field_bytes(4, call1), step2),
+    ]
+    for idx_offset, (stype, fnum, label) in enumerate(
+        [
+            (8, 12, "src/auth.py"),
+            (9, 13, "src/"),
+            (21, 25, "pytest -q"),
+            (38, 42, "search_docs"),
+            (86, 90, "edited src/auth.py"),
+            (112, 116, "git status"),
+        ],
+        start=3,
+    ):
+        payload = (
+            field_varint(1, stype)
+            + field_varint(4, 3)
+            + field_bytes(fnum, field_text(2, label) + field_text(8, f"{label} -> ok"))
+        )
+        steps.append((idx_offset, stype, 3, None, payload))
+
+    db_path = cli_home / "conversations" / f"{CONV_ID}.db"
+    with closing(sqlite3.connect(str(db_path))) as conn:
+        conn.executescript(_DDL)
+        conn.execute(
+            "INSERT INTO trajectory_meta VALUES (?, ?, 4, 17)",
+            (TRAJ_ID, CONV_ID),
+        )
+        conn.execute(
+            "INSERT INTO trajectory_metadata_blob VALUES ('main', ?)",
+            (meta_blob,),
+        )
+        conn.executemany(
+            "INSERT INTO steps (idx, step_type, status, has_subtrajectory, metadata, step_payload, step_format) "
+            "VALUES (?, ?, ?, 0, ?, ?, 0)",
+            steps,
+        )
+        conn.commit()
+
+    sum_db = cli_home / "conversation_summaries.db"
+    with closing(sqlite3.connect(str(sum_db))) as conn:
+        conn.executescript(_SUM_DDL)
+        conn.execute(
+            "INSERT INTO conversation_summaries (conversation_id, title, preview, step_count, workspace_uris) "
+            "VALUES (?, ?, ?, ?, ?)",
+            (CONV_ID, "Antigravity Lock Review", "Check WAL & tools", len(steps), json.dumps([ws_uri])),
+        )
+        conn.execute(
+            "INSERT INTO conversation_summaries (conversation_id, title, preview, agent_name, parent_conversation_id, status) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (SUB_ID, "Audit locks", "Verified 0 deadlocks.", "LockAuditor", CONV_ID, "completed"),
+        )
+        conn.commit()
+
+    pb_path = cli_home / "jetbox_summaries_proto.pb"
+    existing_entry = field_bytes(
+        1, field_text(1, "existing-conv-0") + field_bytes(2, field_text(1, "Existing") + field_varint(4, 2))
+    )
+    pb_path.write_bytes(existing_entry + field_varint(9, 7))
+    return cli_home, app_home, db_path
+
+
+def test_proto_wire_codec_and_security_bounds() -> None:
+    msg = (
+        field_varint(1, 300)
+        + field_text(2, "hello \u2603")
+        + encode_varint((3 << 3) | WIRE_64BIT)
+        + (b"\x01" * 8)
+        + encode_varint((4 << 3) | WIRE_32BIT)
+        + (b"\x02" * 4)
+    )
+    fields = decode_fields(msg)
+    assert first_varint(fields, 1) == 300
+    assert first_text(fields, 2) == "hello \u2603"
+    assert len(fields) == 4
+
+    with pytest.raises(CorruptSessionError, match="group wire types"):
+        decode_fields(encode_varint((5 << 3) | 3))
+    with pytest.raises(CorruptSessionError, match="truncated"):
+        decode_fields(b"\x08\x80")
+    with pytest.raises(CorruptSessionError, match="field count"):
+        decode_fields(field_varint(1, 1) * 5, max_fields=3)
+
+
+def test_antigravity_reads_wal_conservative_tools_jetski_and_knowledge(
+    tmp_path: Path,
+) -> None:
+    cli_home, app_home, db_path = _build_native_antigravity_store(tmp_path)
+    adapter = AntigravityAdapter(antigravity_cli_home=cli_home, antigravity_home=app_home)
+
+    # Open WAL mode without closing writer connection, append a trailing settled assistant message.
+    live_conn = sqlite3.connect(str(db_path))
+    try:
+        live_conn.execute("PRAGMA journal_mode=WAL")
+        wal_step = field_varint(1, 15) + field_varint(4, 3) + field_bytes(20, field_text(1, "WAL live suffix."))
+        live_conn.execute(
+            "INSERT INTO steps (idx, step_type, status, has_subtrajectory, metadata, step_payload, step_format) "
+            "VALUES (?, 15, 3, 0, NULL, ?, 0)",
+            (9, wal_step),
+        )
+        live_conn.commit()
+        session = adapter.read_session(str(db_path))
+    finally:
+        live_conn.close()
+
+    assert session.cwd == "/workspace/demo"
+    assert session.title == "Antigravity Lock Review"
+    tool_names = [ev.tool_name for ev in session.events if isinstance(ev, ToolExchangeEvent)]
+    assert "custom_inspect" in tool_names
+    for conservative in ("view_file", "list_directory", "run_command", "search_docs", "file_change", "shell_exec"):
+        assert conservative in tool_names
+    assert any(isinstance(ev, AssistantMessageEvent) and "WAL live suffix." in ev.text for ev in session.events)
+    assert any(isinstance(ev, SubagentRunEvent) and ev.subagent_id == SUB_ID for ev in session.events)
+    assert any(isinstance(ev, ArtifactSnapshotEvent) and ev.artifact_kind == "task_checklist" for ev in session.events)
+    assert any(isinstance(ev, MemorySnapshotEvent) and ev.category == "knowledge_item" for ev in session.events)
+    assert any(isinstance(ev, ReasoningSummaryEvent) and ev.opaque_signature_omitted for ev in session.events)
+
+    # Verify Jetski transcript is discoverable and readable too.
+    jetski_path = app_home / "brain" / CONV_ID / ".system_generated" / "logs" / "transcript.jsonl"
+    assert adapter.owns_path(str(jetski_path))
+    jetski_session = adapter.read_session(str(jetski_path))
+    assert any(isinstance(ev, UserMessageEvent) and "Jetski" in ev.text for ev in jetski_session.events)
+    assert any(isinstance(ev, SubagentRunEvent) and ev.subagent_id == "jetski-sub-1" for ev in jetski_session.events)
+
+
+def test_antigravity_cli_version_guard_and_summary_rollback(tmp_path: Path) -> None:
+    cli_home, app_home, _ = _build_native_antigravity_store(tmp_path)
+    claude_home = tmp_path / "claude_home"
+    shutil.copytree(FIXTURES_ROOT / "claude", claude_home)
+    archives = tmp_path / "archives"
+
+    claude = ClaudeAdapter(claude_home=claude_home)
+    untested_agy = AntigravityAdapter(
+        antigravity_cli_home=cli_home,
+        antigravity_home=app_home,
+        cli_version_probe=lambda: "agy 9.9.9-nightly",
+    )
+    service = TransferService(
+        adapters={"claude": claude, "antigravity": untested_agy},
+        config=RehitchConfig(),
+        journal_factory=lambda: FileTransactionJournal(archives),
+    )
+
+    with pytest.raises(UnsupportedVersionError):
+        service.transfer(
+            "11111111-1111-4111-8111-111111111111",
+            "claude",
+            TransferOptions(target_harness="antigravity"),
+        )
+
+    # Corrupt jetbox_summaries_proto.pb so install fails mid-way and rolls back DBs byte-for-byte.
+    pb_path = cli_home / "jetbox_summaries_proto.pb"
+    corrupt_pb = b"\x0a\x10truncated"
+    pb_path.write_bytes(corrupt_pb)
+    sum_db = cli_home / "conversation_summaries.db"
+    summary_before = sum_db.read_bytes()
+    convs_before = {p.name for p in (cli_home / "conversations").glob("*.db")}
+
+    supported_agy = AntigravityAdapter(
+        antigravity_cli_home=cli_home,
+        antigravity_home=app_home,
+        cli_version_probe=lambda: "agy 1.4.12",
+    )
+    service_ok = TransferService(
+        adapters={"claude": claude, "antigravity": supported_agy},
+        config=RehitchConfig(),
+        journal_factory=lambda: FileTransactionJournal(archives),
+    )
+    with pytest.raises(CorruptSessionError):
+        service_ok.transfer(
+            "11111111-1111-4111-8111-111111111111",
+            "claude",
+            TransferOptions(target_harness="antigravity"),
+        )
+
+    assert pb_path.read_bytes() == corrupt_pb
+    assert sum_db.read_bytes() == summary_before
+    assert {p.name for p in (cli_home / "conversations").glob("*.db")} == convs_before
+
+
+def test_claude_and_codex_bidirectional_transfers_with_antigravity(tmp_path: Path) -> None:
+    cli_home, app_home, db_path = _build_native_antigravity_store(tmp_path)
+    claude_home = tmp_path / "claude_home"
+    codex_home = tmp_path / "codex_home"
+    shutil.copytree(FIXTURES_ROOT / "claude", claude_home)
+    shutil.copytree(FIXTURES_ROOT / "codex", codex_home)
+    archives = tmp_path / "archives"
+
+    claude = ClaudeAdapter(claude_home=claude_home)
+    codex = CodexAdapter(codex_home=codex_home)
+    agy = AntigravityAdapter(
+        antigravity_cli_home=cli_home,
+        antigravity_home=app_home,
+        cli_version_probe=lambda: "agy 1.4.12",
+    )
+    adapters: dict[HarnessId, IHarnessAdapter] = {
+        "claude": claude,
+        "codex": codex,
+        "antigravity": agy,
+    }
+    service = TransferService(
+        adapters=adapters,
+        config=RehitchConfig(),
+        journal_factory=lambda: FileTransactionJournal(archives),
+    )
+
+    c_to_a = service.transfer(
+        "11111111-1111-4111-8111-111111111111",
+        "claude",
+        TransferOptions(target_harness="antigravity", sync_memories=True),
+    )
+    assert c_to_a.verification.verified is True
+    assert c_to_a.resume_command == f"agy --conversation {c_to_a.target_session_id}"
+    raw_target = Path(c_to_a.target_path).read_bytes()
+    assert b"sig-secret-claude-123" not in raw_target
+    assert b"OPAQUE_CLAUDE_BLOB" not in raw_target
+
+    # Inspect generated DB STEP_TYPE_GENERIC metadata field 4 and field 20 linkage for agy 1.4.12.
+    with closing(sqlite3.connect(c_to_a.target_path)) as conn:
+        generic_rows = conn.execute("SELECT metadata, step_payload FROM steps WHERE step_type = 132").fetchall()
+        assert generic_rows
+        for meta_bytes, payload_bytes in generic_rows:
+            outer = decode_fields(payload_bytes)
+            assert first_bytes(outer, 5) == meta_bytes
+            meta_fields = decode_fields(meta_bytes)
+            assert first_bytes(meta_fields, 4) is not None
+            assert first_bytes(meta_fields, 20) is not None
+
+    # Existing PB map entry + outer field 9 preserved alongside newly inserted target entry.
+    pb_fields = decode_fields((cli_home / "jetbox_summaries_proto.pb").read_bytes())
+    pb_ids = [first_text(decode_fields(entry), 1) for entry in (f.value for f in pb_fields if f.field_number == 1 and isinstance(f.value, bytes))]
+    assert "existing-conv-0" in pb_ids
+    assert c_to_a.target_session_id in pb_ids
+    assert first_varint(pb_fields, 9) == 7
+
+    a_to_codex = service.transfer(
+        str(db_path),
+        "antigravity",
+        TransferOptions(target_harness="codex", sync_memories=True),
+    )
+    assert a_to_codex.verification.verified is True
+    assert "FAKE_GEMINI_THOUGHT_SIG" not in Path(a_to_codex.target_path).read_text(encoding="utf-8")
+
+    codex_to_a = service.transfer(
+        "22222222-2222-4222-8222-222222222222",
+        "codex",
+        TransferOptions(target_harness="antigravity"),
+    )
+    assert codex_to_a.verification.verified is True
+
+    a_to_claude = service.transfer(
+        c_to_a.target_session_id,
+        "antigravity",
+        TransferOptions(target_harness="claude"),
+    )
+    assert a_to_claude.verification.verified is True
+    assert "Claude Fix Auth" in (a_to_claude.target_path and ClaudeAdapter(claude_home).read_session(a_to_claude.target_path).title or "")

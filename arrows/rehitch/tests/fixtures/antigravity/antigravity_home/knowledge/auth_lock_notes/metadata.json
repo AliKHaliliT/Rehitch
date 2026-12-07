@@ -1,0 +1,12 @@
+{
+  "title": "Auth & Lock Architecture",
+  "summary": "Acquire session lock before index lock across workers.",
+  "created_at": "2026-12-06T15:00:00Z",
+  "updated_at": "2026-12-07T08:00:00Z",
+  "references": [
+    {
+      "type": "file",
+      "uri": "file:///workspace/demo/src/auth.py"
+    }
+  ]
+}

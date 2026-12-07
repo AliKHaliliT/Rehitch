@@ -1,0 +1,5 @@
+{"role":"user","text":"Inspect the Jetski brain state for workspace /workspace/demo.","cwd":"/workspace/demo","timestamp":"2026-12-07T09:00:00.000Z"}
+{"role":"assistant","text":"Checking Jetski logs and delegating read-only research.","model":"gemini-3.1-pro","timestamp":"2026-12-07T09:00:05.000Z"}
+{"role":"invoke_subagent","subagent_id":"jetski-sub-1","role_or_name":"Codebase Researcher","model":"gemini-3.1-flash","prompt":"Scan auth module","tool_steps":[{"tool_name":"grep_search","arguments_preview":"auth","output_preview":"3 hits","is_error":false}],"final_output":"No cycles in auth graph.","timestamp":"2026-12-07T09:00:10.000Z"}
+{"role":"tool","call_id":"jetski-call-1","tool_name":"view_file","arguments":{"path":"/workspace/demo/auth.py"},"output":"def check(): return True","is_error":false,"timestamp":"2026-12-07T09:00:12.000Z"}
+{"role":"assistant","text":"Jetski check finished cleanly.","model":"gemini-3.1-pro","timestamp":"2026-12-07T09:00:15.000Z"}

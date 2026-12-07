@@ -1,0 +1,5 @@
+# Checklist
+
+- [x] Map SQLite conversation schema
+- [/] Implement protobuf wire decoder
+- [ ] Run cross-harness parity tests
