@@ -1,2 +1,1 @@
-# The raw exports a pass kept of its searches, which are the inquiry's records and not its code.
-util_resources/searches/
+# Additional inquiry paths withheld below the snapshot tier, one per line.

@@ -1,9 +1,11 @@
 name: CI
 
-# Runs the inquiry audit and the hosted Keel arrow gate so every rule is verified by machine.
-# Every action is pinned to the commit it runs, with its version named beside it, because a tag
-# can move and the audit refuses unpinned actions.
+# Runs the commands AGENTS.md documents for the inquiry layer and the hosted rehitch Keel arrow.
+# Every action is pinned to the commit it runs, with its version named beside it, because a tag is a
+# name that moves, and the audit refuses a tag or a pin without its version.
 
+# A push to a branch of this repository is that branch's run, so a job runs on a pull request only
+# when the request comes from a fork, whose push never reaches this repository.
 on:
   push:
   pull_request:
@@ -24,6 +26,9 @@ jobs:
           fetch-depth: 0
       - name: No landed branch is left behind main
         run: |
+          # A branch at main's own commit carries nothing main lacks and passes, which is where a worker whose
+          # remote refuses a deletion leaves its branch between a landing and its next change. A branch main has
+          # moved past is a landed branch left behind and fails.
           git fetch --prune origin '+refs/heads/*:refs/remotes/origin/*'
           stale=$(git for-each-ref --merged origin/main --no-contains origin/main --format='%(refname)' refs/remotes/origin | sed 's|^refs/remotes/||')
           if [ -n "$stale" ]; then
@@ -37,6 +42,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          # A fast-forward keeps the commit, so a branch run that passed at this commit has seen this tree whole;
+          # the gate is not repeated for it and only this landing check runs. Without that evidence the gate runs.
           passed=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?head_sha=${GITHUB_SHA}&status=success&per_page=50" --jq '[.workflow_runs[] | select(.head_branch != "main" and .event == "push")] | length' 2>/dev/null || echo 0)
           if [ "${passed:-0}" -gt 0 ]; then
             echo "verified=true" >> "$GITHUB_OUTPUT"
@@ -52,17 +59,27 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          # Pins and alignment history are verified against git history, so the clone cannot be shallow.
           fetch-depth: 0
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
         with:
           python-version: "3.14"
-      - name: Install spelling checker
-        run: python -m pip install --quiet codespell
-      - name: Inquiry audit selftest
+      - name: Install codespell for the spelling advisory
+        run: python -m pip install codespell
+      - name: Dependency audit, advisory
+        continue-on-error: true
+        run: |
+          # The one tool the gate installs, read against the advisories the index has published by the day of the
+          # run; a finding is review's to fix or dismiss in writing.
+          printf 'codespell\n' > "$RUNNER_TEMP/audit-requirements.txt"
+          python -m venv "$RUNNER_TEMP/audit"
+          "$RUNNER_TEMP/audit/bin/python" -m pip install --quiet pip-audit
+          "$RUNNER_TEMP/audit/bin/pip-audit" --progress-spinner off -r "$RUNNER_TEMP/audit-requirements.txt"
+      - name: Audit selftest
         run: python scripts/audit_inquiry.py --selftest
       - name: Edition selftest
         run: python scripts/cut_edition.py --selftest
-      - name: Inquiry docs
+      - name: Audit
         run: python scripts/audit_inquiry.py
 
   rehitch:
@@ -75,6 +92,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          # Record immutability and alignment history are checked against git history, so the clone cannot be shallow.
           fetch-depth: 0
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
         with:
@@ -87,6 +105,9 @@ jobs:
       - name: Dependency audit, advisory
         continue-on-error: true
         run: |
+          # The set the install step resolves, the declared dependencies and the development group, read against
+          # the advisories the index has published by the day of the run; a finding is review's to fix or dismiss
+          # in writing.
           python -c "import tomllib; p = tomllib.load(open('pyproject.toml', 'rb')); print('\n'.join(p['project'].get('dependencies', []) + p.get('dependency-groups', {}).get('dev', [])))" > "$RUNNER_TEMP/audit-requirements.txt"
           python -m venv "$RUNNER_TEMP/audit"
           "$RUNNER_TEMP/audit/bin/python" -m pip install --quiet pip-audit
@@ -108,10 +129,11 @@ jobs:
         run: pytest
       - name: Package
         run: |
+          python -m pip install build
           python -m build --wheel --outdir "$RUNNER_TEMP/dist"
-          python -m venv "$RUNNER_TEMP/pkg-check"
-          "$RUNNER_TEMP/pkg-check/bin/python" -m pip install --quiet "$RUNNER_TEMP"/dist/*.whl
-          "$RUNNER_TEMP/pkg-check/bin/python" -c "import rehitch; assert rehitch.__version__"
+          python -m venv "$RUNNER_TEMP/wheel-check"
+          "$RUNNER_TEMP/wheel-check/bin/python" -m pip install --quiet "$RUNNER_TEMP"/dist/*.whl
+          "$RUNNER_TEMP/wheel-check/bin/python" -c "import importlib, tomllib; m = importlib.import_module(tomllib.load(open('pyproject.toml', 'rb'))['project']['name']); assert m.__version__"
 
   rehitch-os-matrix:
     strategy:

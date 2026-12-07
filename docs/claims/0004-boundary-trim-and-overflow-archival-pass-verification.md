@@ -2,7 +2,7 @@
 
 Question: [question 4](../QUESTIONS.md)
 
-Status: Superseded by 0008
+Status: Superseded by 0012
 
 Date: 2026-12-07
 

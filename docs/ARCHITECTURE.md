@@ -1,58 +1,90 @@
 # Architecture
 
-This inquiry joins an empirical question and claim ledger at the root with a standalone Python package arrow inside `arrows/`.
+The map of the inquiry as it is today. The inquiry layer holds no code beyond
+the style's two tools, the audit and the edition tool; its structure is the
+flow of knowledge.
 
-## Layout
+## The flow
 
 ```text
-rehitch-inquiry/
-├── .codespellignore        # Domain and author spellings outside standard dictionaries
-├── .editorconfig           # Line endings and indentation shared across editors
-├── .gitattributes          # End-of-line policy and generated fixture exclusions
-├── .gitignore              # Ignored virtual environments, caches, and worktrees
-├── .github/
-│   └── workflows/
-│       └── ci.yml          # Pinned CI workflow running inquiry and rehitch gates
-├── AGENTS.md               # Entry point and complete documentation index
-├── README.md               # Inquiry overview, prerequisites, and commands
-├── STATE.md                # Living state register
-├── docs/
-│   ├── ADOPTION.md         # Frozen template adoption law
-│   ├── ARCHITECTURE.md     # This room map
-│   ├── BASELINE.md         # Required baseline inventory and triggers
-│   ├── BIBLIOGRAPHY.md     # Primary manuals, specifications, and cited literature
-│   ├── CONDUCT.md          # Frozen engineering conduct rules
-│   ├── CONVENTIONS.md      # Frozen document species rules
-│   ├── EDITIONS.md         # Frozen public edition cutting rules
-│   ├── FOLD.md             # Frozen claim synthesis procedure
-│   ├── GATE.md             # Frozen CI verification rules
-│   ├── INVARIANTS.md       # Inquiry-layer mechanical and review ledger
-│   ├── LANDING.md          # Frozen branch landing rules
-│   ├── LIVING.md           # Frozen living document constraints
-│   ├── METHOD.md           # Search and screening procedure bound to this field
-│   ├── PASSES.md           # Frozen pass execution rules
-│   ├── PROSE.md            # Frozen prose style rules
-│   ├── QUESTIONS.md        # Inquiry aim and four numbered questions
-│   ├── RECORDS.md          # Frozen record immutability rules
-│   ├── REPORTING.md        # Frozen audit reporting rules
-│   ├── REVIEWS.md          # Frozen review record and log schema
-│   ├── RULES.md            # Frozen evidence and testing law
-│   ├── SOURCES.md          # Frozen bibliography standing law
-│   ├── UPSTREAM.md         # Upstream `Quiver` alignment pin and open items
-│   ├── arrows/             # Manifests linking each workspace arrow to claims
-│   ├── claims/             # Immutable conjecture and settled claim records
-│   ├── decisions/          # Inquiry architectural decisions from 0001
-│   └── inherited/          # Frozen `Quiver` decision records at alignment commit
-├── edition/
-│   ├── overlay/            # Files laid over a cut public edition
-│   └── withheld.txt        # Paths withheld from public edition exports
-├── scripts/
-│   ├── audit_inquiry.py    # Self-auditing inquiry checker
-│   └── cut_edition.py      # Reproducible public edition cutter
-└── arrows/
-    └── rehitch/            # Self-contained Keel-style package and CLI arrow
+docs/QUESTIONS.md ──asks──▶ questions ──decompose into──▶ conjectures (claims at Status: Conjecture)
+        │                                                         │
+        │ cites                                                   │ runs an experiment in
+        ▼                                                         ▼
+docs/BIBLIOGRAPHY.md                                     arrows/rehitch/   (Keel's law)
+                                                                  │
+                                                                  │ produces results, quoted and
+                                                                  │ pinned to the host commit
+                                                                  ▼
+                                                 docs/claims/NNNN  (Conjecture, Supported, Refuted, Stale, Superseded)
+                                                                  ▲
+                                           docs/arrows/rehitch.md  lists what rests on the arrow
 ```
 
-## Rooms and arrows
+The aim stands over four numbered questions, and every claim still standing is
+linked from a question it serves, which the audit holds, so the map and the
+ledger cannot drift apart unseen. A conjecture is written before its
+experiment. Evidence flips it to Supported or Refuted, quoting the results and
+pinning the commit whose tree produced them. Movement of the arrow past a pin,
+or past a claim's latest verification, raises the audit's advisory, and a
+person answers it by re-verifying in the arrow's manifest when the figures
+reproduce, superseding when they do not, or flipping to Stale.
 
-Only one arrow lives under `arrows/` today. The [rehitch manifest](arrows/rehitch.md) binds [arrows/rehitch](../arrows/rehitch/README.md) to questions 1 through 4 and records every claim commit pin once verified. The package itself owns its own Keel documentation, invariants, tests, and audit script inside its folder.
+## The arrows
+
+One arrow today. [rehitch](arrows/rehitch.md) is a Keel-style installable
+Python package and CLI arrow under `arrows/rehitch/` carrying the canonical
+domain schemas, XML provenance codec, settled turn-boundary trimmer, offline
+overflow window fitter, four bidirectional harness adapters (Claude Code,
+OpenAI Codex, Google Antigravity, and OpenCode), SQLite session catalog,
+`/rehitch` skill installer, and guarded facade SDK and CLI. Its layers obey
+Keel's Dependency Rule, enforced by its own import-linter configuration.
+
+## Rooms
+
+```text
+Rehitch/
+├── .codespellignore        # Project domain terms outside standard dictionaries
+├── .editorconfig           # Vendor-neutral line endings and indentation
+├── .gitattributes          # End-of-line policy and generated fixture exclusions
+├── .gitignore              # Ignored virtual environments, caches, and worktrees
+├── .github/workflows/      # Pinned CI workflow running landing, inquiry, and rehitch gates
+├── AGENTS.md               # Entry point, commands, and single documentation index
+├── README.md               # Inquiry overview, philosophy, and setup guide
+├── STATE.md                # Living state register (Now / Next / Deferred / Blocked)
+├── docs/                   # Questions, bibliography, invariants, rulebook, records, arrow manifests
+├── edition/                # Overlay files laid over cut hand-made editions
+├── scripts/                # Inquiry audit and edition tool
+└── arrows/rehitch/         # Self-contained Keel-style package and CLI arrow
+```
+
+## Testing
+
+The inquiry layer is tested by `scripts/audit_inquiry.py`, whose own rules are
+proven by `--selftest` against planted defects, and the edition tool,
+`scripts/cut_edition.py`, proves itself the same way on a project of its own
+making. Arrow code is tested by `arrows/rehitch`'s own suite under Keel's
+testing contract; the inquiry audit never reaches into an arrow, and an arrow's
+suite never checks a claim.
+
+## Passes over the literature
+
+Reading enters the same chain as running. When a literature pass runs over a
+slice of a question, it follows `docs/METHOD.md` and `docs/FOLD.md`, records
+its pass in the `reviews/` folder under `docs/`, and logs screening decisions
+in the `screening/` folder under `docs/`; those folders join the tree with the
+first pass that populates them.
+
+## Exemplars
+
+The map says where things live; these files say how they read. An artifact of a
+kind listed here is cut from its exemplar and rewritten, never written fresh
+from the rule, because the rule names what must exist and only these bytes
+carry the dialect.
+
+- A settled claim with its pin and figures: `docs/claims/0009-turn-graph-reconstruction-verified-across-four-harnesses.md`.
+- A superseded conjecture: `docs/claims/0001-turn-graph-reconstruction-preserves-exact-order.md`.
+- A decision record: `docs/decisions/0002-realign-to-quiver-at-f9f24a9-and-replace-broken-pins.md`.
+- An arrow manifest: `docs/arrows/rehitch.md`.
+- The aim and the questions, each with its decomposition: `docs/QUESTIONS.md`.
+- The upstream alignment file: `docs/UPSTREAM.md`.

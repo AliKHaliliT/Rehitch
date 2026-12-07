@@ -24,6 +24,7 @@ import subprocess
 import sys
 import tempfile
 from collections.abc import Callable, Generator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, redirect_stdout
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -403,7 +404,7 @@ def check_record_names(problems: list[str], root: Path) -> None:
 def aligned_at_host(root: Path) -> bool:
     """Whether the upstream file aligns this tree at the host's own commit, as an arrow carried inside its style's repository is."""
     upstream = root / "docs/UPSTREAM.md"
-    return upstream.exists() and HOST_OWN_COMMIT in upstream.read_text(encoding="utf-8")
+    return upstream.exists() and HOST_OWN_COMMIT in upstream.read_text(encoding="utf-8", errors="replace")
 
 
 def check_dispositions(problems: list[str], root: Path) -> None:
@@ -413,7 +414,7 @@ def check_dispositions(problems: list[str], root: Path) -> None:
         return
     cited: set[str] = set()
     for record in (root / "docs/decisions").glob("*.md"):
-        cited.update(INHERITED_CITATION.findall(record.read_text(encoding="utf-8")))
+        cited.update(INHERITED_CITATION.findall(record.read_text(encoding="utf-8", errors="replace")))
     uncited = [p for p in sorted(inherited.glob("*.md")) if RECORD_NAME.match(p.name) and p.name[:4] not in cited]
     if not uncited:
         return
@@ -443,9 +444,9 @@ def check_template_copies(problems: list[str], root: Path) -> None:
     decisions = root / "docs/decisions"
     if not inherited.is_dir() or not decisions.is_dir():
         return
-    bodies = {record_body(p.read_text(encoding="utf-8")): p.name for p in inherited.glob("*.md")}
+    bodies = {record_body(p.read_text(encoding="utf-8", errors="replace")): p.name for p in inherited.glob("*.md")}
     for own in sorted(decisions.glob("*.md")):
-        twin = bodies.get(record_body(own.read_text(encoding="utf-8")))
+        twin = bodies.get(record_body(own.read_text(encoding="utf-8", errors="replace")))
         if twin is not None:
             problems.append(
                 f"docs/decisions/{own.name}: is the template's record docs/inherited/{twin} under this project's number;"
@@ -567,7 +568,7 @@ def advise_splices(advice: list[str], root: Path) -> None:
     if root != ROOT:
         return
     for rel in unlanded_records():
-        for number, clause in splice_candidates((root / rel).read_text(encoding="utf-8")):
+        for number, clause in splice_candidates((root / rel).read_text(encoding="utf-8", errors="replace")):
             advice.append(
                 f"{rel}:{number}: the colon after {clause!r} opens a lowercase clause;"
                 " a list, a quote or a label keeps its colon, and a spliced clause becomes two sentences"
@@ -702,7 +703,7 @@ def index_rows(agents: str) -> str:
 
 def check_living(problems: list[str], root: Path) -> None:
     """Budgets, presence, index registration, and the STATE schema."""
-    agents = (root / "AGENTS.md").read_text(encoding="utf-8") if (root / "AGENTS.md").exists() else ""
+    agents = (root / "AGENTS.md").read_text(encoding="utf-8", errors="replace") if (root / "AGENTS.md").exists() else ""
     rows = index_rows(agents)
     check_living_documents(problems, root, rows)
     check_state(problems, root)
@@ -730,7 +731,7 @@ def check_living_documents(problems: list[str], root: Path, rows: str) -> None:
         if not path.exists():
             problems.append(f"{rel}: missing living document")
             continue
-        words = prose_words(path.read_text(encoding="utf-8"))
+        words = prose_words(path.read_text(encoding="utf-8", errors="replace"))
         if rel not in UNBUDGETED and words > BUDGET_WORDS:
             problems.append(f"{rel}: {words} words of prose, budget is {BUDGET_WORDS}")
         # The manifests are registered as a folder, one row covering the set.
@@ -745,7 +746,7 @@ def check_state(problems: list[str], root: Path) -> None:
     if not state.exists():
         return
     binding = first_commit(STATE_AGE_SCOPE, "scripts/audit_inquiry.py") if root == ROOT else None
-    check_state_text(problems, state.read_text(encoding="utf-8"), binding, datetime.now(UTC).date())
+    check_state_text(problems, state.read_text(encoding="utf-8", errors="replace"), binding, datetime.now(UTC).date())
 
 
 def check_state_text(problems: list[str], text: str, binding: str | None, today: date) -> None:
@@ -872,7 +873,7 @@ def asked_questions(root: Path) -> list[int]:
     path = root / QUESTIONS_FILE
     if not path.exists():
         return []
-    return [int(m.group(1)) for m in QUESTION_HEADING.finditer(path.read_text(encoding="utf-8"))]
+    return [int(m.group(1)) for m in QUESTION_HEADING.finditer(path.read_text(encoding="utf-8", errors="replace"))]
 
 
 def question_sections(text: str) -> list[tuple[int, str]]:
@@ -900,7 +901,7 @@ def check_questions(problems: list[str], root: Path) -> None:
     path = root / QUESTIONS_FILE
     if not path.exists():
         return
-    text = path.read_text(encoding="utf-8")
+    text = path.read_text(encoding="utf-8", errors="replace")
     opening: list[str] = []
     for line in text.split("\n")[1:]:
         if line.startswith("#"):
@@ -937,7 +938,7 @@ def check_question_homes(problems: list[str], root: Path, linked: set[str]) -> N
     if not claims.is_dir():
         return
     for path in sorted(claims.glob("*.md")):
-        lines = path.read_text(encoding="utf-8").split("\n")
+        lines = path.read_text(encoding="utf-8", errors="replace").split("\n")
         if any(line.startswith("Status: Superseded") for line in lines) or path.name[:4] in linked:
             continue
         problems.append(f"docs/claims/{path.name}: is linked from no question in {QUESTIONS_FILE}; every standing claim serves a question, so that question's section links it")
@@ -962,7 +963,7 @@ def check_records(problems: list[str], root: Path) -> None:
             if number in numbers:
                 problems.append(f"{folder}/: {numbers[number]} and {path.name} share the number {number}; {advice}")
             numbers[number] = path.name
-            text = path.read_text(encoding="utf-8")
+            text = path.read_text(encoding="utf-8", errors="replace")
             lines = text.split("\n")
             if not any(status.match(l) for l in lines):
                 problems.append(f"{rel}: no legal Status line")
@@ -1088,7 +1089,7 @@ def advise_dense_paragraphs(advice: list[str], rel: str, text: str) -> None:
 
 def record_title(record: Path) -> str | None:
     """The title a record's heading states, after its number, or None where the heading is not in the form."""
-    first = record.read_text(encoding="utf-8").split("\n", 1)[0].strip()
+    first = record.read_text(encoding="utf-8", errors="replace").split("\n", 1)[0].strip()
     if not first.startswith("# ") or ". " not in first:
         return None
     return first.split(". ", 1)[1].strip()
@@ -1114,9 +1115,9 @@ def check_references(problems: list[str], root: Path) -> None:
         path = root / rel
         if not path.exists():
             continue
-        check_record_citations(problems, rel, path, path.read_text(encoding="utf-8"))
+        check_record_citations(problems, rel, path, path.read_text(encoding="utf-8", errors="replace"))
         flag_dead_links(problems, rel, path, root)
-        for line_no, line in enumerate(path.read_text(encoding="utf-8").split("\n"), 1):
+        for line_no, line in enumerate(path.read_text(encoding="utf-8", errors="replace").split("\n"), 1):
             for token in PATH_TOKEN.findall(line):
                 if claims_to_be_path(token, root) and not (root / repo_relative(token).rstrip("/")).exists() and not ignored(token, root):
                     problems.append(f"{rel}:{line_no}: names `{token}`, which does not exist")
@@ -1124,7 +1125,7 @@ def check_references(problems: list[str], root: Path) -> None:
 
 def relative_links(path: Path) -> list[tuple[int, str, str]]:
     """Every relative link in the file as its line, its target and the target without its anchor; a link inside a code span is a form, not a claim."""
-    prose = CODE_SPAN.sub(lambda m: re.sub(r"[^\n]", " ", m.group(0)), path.read_text(encoding="utf-8"))
+    prose = CODE_SPAN.sub(lambda m: re.sub(r"[^\n]", " ", m.group(0)), path.read_text(encoding="utf-8", errors="replace"))
     found: list[tuple[int, str, str]] = []
     for line_no, line in enumerate(prose.split("\n"), 1):
         for target in LINK.findall(line):
@@ -1193,6 +1194,39 @@ def check_invisible(problems: list[str], root: Path) -> None:
             problems.append(f"{rel}:{line}: carries U+{ord(hit.group()):04X}, an invisible character; a tracked file carries nothing a reader cannot see")
 
 
+# The words of the finding for a tracked text file that holds a byte outside UTF-8, which the proof of the rule reads back.
+FOREIGN_BYTE = (
+    "holds a byte that is no UTF-8; a tracked text file is UTF-8, so save the file again as UTF-8, or declare it"
+    " linguist-generated in .gitattributes where a machine wrote it and the tree keeps it as written"
+)
+
+
+def foreign_line(data: bytes) -> int:
+    """The line of the first byte outside UTF-8 in a file's bytes, or zero when every byte is UTF-8."""
+    try:
+        data.decode("utf-8")
+    except UnicodeDecodeError as error:
+        return data.count(b"\n", 0, error.start) + 1
+    return 0
+
+
+def check_encoding(problems: list[str], root: Path) -> None:
+    """Every tracked text file is UTF-8, because every check reads a file's text as UTF-8 and a byte outside it reaches each reader as something its writer never wrote; a generated file is kept as written."""
+    if root != ROOT:
+        return
+    declared = declared_generated()
+    for rel in tracked_files():
+        path = ROOT / rel
+        if rel.startswith(("arrows/", "docs/inherited/")) or rel in declared or not path.is_file():
+            continue
+        data = path.read_bytes()
+        if b"\0" in data:
+            continue
+        line = foreign_line(data)
+        if line:
+            problems.append(f"{rel}:{line}: {FOREIGN_BYTE}")
+
+
 def invariant_rows(text: str) -> list[tuple[int, list[str]]] | None:
     """Every row of the ledger's table after its header, as the line number and its cells, or None without the header."""
     lines = text.split("\n")
@@ -1241,7 +1275,7 @@ def check_invariants(problems: list[str], advice: list[str], root: Path) -> None
     ledger = root / "docs/INVARIANTS.md"
     if not ledger.exists():
         return
-    rows = invariant_rows(ledger.read_text(encoding="utf-8"))
+    rows = invariant_rows(ledger.read_text(encoding="utf-8", errors="replace"))
     if rows is None:
         problems.append(f"docs/INVARIANTS.md: no table under the header {INVARIANTS_HEADER}")
         return
@@ -1267,7 +1301,7 @@ def check_upstream(problems: list[str], root: Path) -> None:
     path = root / "docs/UPSTREAM.md"
     if not path.exists():
         return
-    text = path.read_text(encoding="utf-8")
+    text = path.read_text(encoding="utf-8", errors="replace")
     if not UPSTREAM_ALIGNED.search(text):
         problems.append("docs/UPSTREAM.md: no Aligned line naming the template and the commit the project is aligned to")
     if "## Open" not in text:
@@ -1281,6 +1315,7 @@ def check_upstream(problems: list[str], root: Path) -> None:
         problems.append("docs/UPSTREAM.md: says Nothing open. beside open entries")
     today = datetime.now(UTC).date()
     file_pin = aligned_pin(text)
+    check_alignment(problems, root, file_pin, today)
     for index, entry in enumerate(entries):
         end = entries[index + 1].start() if index + 1 < len(entries) else len(body)
         check_upstream_entry(problems, entry, body[entry.end():end], today, file_pin)
@@ -1295,6 +1330,115 @@ def aligned_pin(text: str) -> str:
 def same_commit(one: str, other: str) -> bool:
     """Whether two abbreviations can name one commit, the shorter being the start of the longer, as an empty one is of any."""
     return one.startswith(other) or other.startswith(one)
+
+
+# This sentence dates the alignment rule's arrival in the tree's own history, as the scopes above date theirs, so a
+# project is held from the commit that brought it the rule and never for a day before it.
+ALIGNMENT_SCOPE = "an alignment held to a record of the project's own, to the horizon and to the files the style carries verbatim"
+# The entry of the state file's Deferred section that postpones a re-alignment, which names the commit and gives a reason.
+POSTPONED = re.compile(r"^- Re-alignment past `?(?P<pin>[0-9a-f]{7,40})`? is postponed, because \w")
+# A row of the guide's index that marks its document as one the style carries verbatim, and what else a project
+# carries so, the audit, the edition tool and the folder of the style's records.
+FROZEN_ROW = re.compile(r"^\| \[[^\]]+\]\((?P<path>[^)]+)\) \|.*Frozen; do not edit\.", re.MULTILINE)
+FROZEN_TOOLS = ("scripts/audit_inquiry.py", "scripts/cut_edition.py", "docs/inherited")
+# The words of the findings, which the proof of the rule reads back.
+UNRECORDED = "no record under docs/decisions/ names that commit; an adoption or a re-alignment is written as a record of the project's own that names the commit it aligned to"
+DRIFTED = "a file the style carries verbatim changes only when the project re-aligns"
+REALIGNING = "a re-alignment names its new template commit on the first line of docs/UPSTREAM.md in the same change, so if this change is a re-alignment, name the commit there, and if it is not,"
+CARRY = "carry it as an open entry in docs/UPSTREAM.md that names the file, until a re-alignment resolves it"
+OVERDUE = "re-align to the template, or postpone in writing with an entry under Deferred in STATE.md that opens"
+ANSWERED = "a postponement names the commit the project is aligned to, so delete the entry where a re-alignment has answered it, or name the aligned commit in it"
+UPSTREAMLESS = "missing, while this project's last commit carries the style's records under docs/inherited/; a project built from a style keeps its upstream file, whose first line names the commit it is aligned to, so put the file back with git checkout <commit> -- docs/UPSTREAM.md, where <commit> is the newest that git log --diff-filter=AM -- docs/UPSTREAM.md lists"
+
+
+def aligned_since(pin: str) -> str | None:
+    """The commit in which the aligned commit first stood on the upstream file's aligned line, whatever its spelling there, or None while no commit holds it."""
+    found = git("log", "--reverse", "--format=%H", "-G", f"^Aligned to .* at `*{pin[:7]}", "--", "docs/UPSTREAM.md").split("\n")[0].strip()
+    return found or None
+
+
+def alignment_base(pin: str) -> str | None:
+    """The commit an alignment is held from, the one that brought the aligned commit or the one that brought this rule, whichever is later, or None while history holds one of them not yet."""
+    born = aligned_since(pin) if pin else None
+    binding = first_commit(ALIGNMENT_SCOPE, "scripts/audit_inquiry.py")
+    if born is None or binding is None:
+        return None
+    return binding if is_before(born, binding) else born
+
+
+def postpones(text: str, pin: str) -> bool:
+    """Whether a state file's Deferred section postpones the re-alignment past a commit, in the form the rule gives and with a reason."""
+    section = ""
+    for raw in text.split("\n"):
+        if raw.startswith("## "):
+            section = raw[3:].strip()
+        elif section == "Deferred" and (found := POSTPONED.search(raw)) and same_commit(found.group("pin"), pin):
+            return True
+    return False
+
+
+def check_alignment_record(problems: list[str], pin: str) -> None:
+    """A record of the project's own names the commit the project is aligned to, so no alignment is made or moved without one."""
+    decisions = ROOT / "docs/decisions"
+    if not any(pin[:7] in record.read_text(encoding="utf-8", errors="replace") for record in sorted(decisions.glob("*.md"))):
+        problems.append(f"docs/UPSTREAM.md: aligned at {pin}, and {UNRECORDED}")
+
+
+def check_alignment_freeze(problems: list[str], base: str) -> None:
+    """The files the style carries verbatim stand as the alignment left them, each document the guide's index marked frozen at that commit, beside the audit, the edition tool and the inherited folder, but for a change an open entry of the upstream file names, which is how a project carries a repair its template has not landed."""
+    frozen = [*FROZEN_ROW.findall(git("show", f"{base}:./AGENTS.md")), *FROZEN_TOOLS]
+    held = f"this project's commit {base[:12]}, from which its alignment is held; {DRIFTED}, and {REALIGNING}"
+    carried = (ROOT / "docs/UPSTREAM.md").read_text(encoding="utf-8", errors="replace").partition("## Open")[2]
+    for row in git("diff", "--relative", "--no-renames", "--name-status", base, "--", *frozen).split("\n"):
+        status, _, path = row.partition("\t")
+        if not path or path in carried:
+            continue
+        if status == "A":
+            problems.append(f"{path}: was not there at {held} remove the file, or {CARRY}")
+        else:
+            problems.append(f"{path}: differs from what it was at {held} put the file back with git checkout {base[:12]} -- {path}, or {CARRY}")
+
+
+def check_alignment_age(problems: list[str], pin: str, base: str, today: date) -> None:
+    """Past the horizon a project re-aligns, or its state file postpones the re-alignment in writing; the age is read from history, where no hand can re-date it."""
+    state = ROOT / "STATE.md"
+    age = (today - commit_date(base)).days
+    if age <= HORIZON_DAYS or (state.exists() and postpones(state.read_text(encoding="utf-8", errors="replace"), pin)):
+        return
+    problems.append(f'docs/UPSTREAM.md: aligned at {pin} for {age} days, past the {HORIZON_DAYS}-day horizon; {OVERDUE} "- Re-alignment past `{pin}` is postponed, because" and goes on to the reason, closing with the date as every entry does')
+
+
+def stale_postponements(text: str, pin: str) -> list[tuple[int, str]]:
+    """Each line of a state file that postpones a re-alignment past another commit than the aligned one, by its number and the commit it names."""
+    return [(number, found.group("pin")) for number, raw in enumerate(text.split("\n"), 1) if (found := POSTPONED.search(raw)) and not same_commit(found.group("pin"), pin)]
+
+
+def check_alignment_postponed(problems: list[str], pin: str) -> None:
+    """A postponement names the commit the project is aligned to, so one a re-alignment has answered does not outlive it."""
+    state = ROOT / "STATE.md"
+    if state.exists():
+        problems.extend(f"STATE.md:{number}: postpones the re-alignment past {named}, and the project is aligned at {pin}; {ANSWERED}" for number, named in stale_postponements(state.read_text(encoding="utf-8", errors="replace"), pin))
+
+
+def check_upstream_kept(problems: list[str], root: Path) -> None:
+    """A project whose last commit carries its style's records carries the upstream file too, so no hold on its alignment is dropped by deleting the file that states it."""
+    if root != ROOT:
+        return
+    if not (ROOT / "docs/UPSTREAM.md").exists() and git("ls-tree", "-r", "--name-only", "HEAD", "--", "docs/inherited").strip():
+        problems.append(f"docs/UPSTREAM.md: {UPSTREAMLESS}")
+
+
+def check_alignment(problems: list[str], root: Path, pin: str, today: date) -> None:
+    """An aligned project is held to its alignment from the commit that made it, by a record of its own that names the commit, by the files the style carries verbatim standing as that commit left them, by the horizon, and by a postponement that names no other commit."""
+    if root != ROOT:
+        return
+    base = alignment_base(pin)
+    if base is None:
+        return
+    check_alignment_record(problems, pin)
+    check_alignment_freeze(problems, base)
+    check_alignment_age(problems, pin, base, today)
+    check_alignment_postponed(problems, pin)
 
 
 def check_upstream_entry(problems: list[str], entry: re.Match[str], chunk: str, today: date, file_pin: str) -> None:
@@ -1337,7 +1481,7 @@ def check_rooms(problems: list[str], root: Path) -> None:
     named: set[str] = set()
     for rel in ("docs/ARCHITECTURE.md", "docs/BASELINE.md"):
         if (root / rel).exists():
-            text = (root / rel).read_text(encoding="utf-8")
+            text = (root / rel).read_text(encoding="utf-8", errors="replace")
             named.update(HOUSED.findall(text))
             for match in PATH_TOKEN.finditer(text):
                 named.update(seg for seg in match.group(1).removeprefix("./").split("/") if seg)
@@ -1359,7 +1503,7 @@ WORKING_TREE_DIRS = (".worktrees/", ".claude/worktrees/")
 def check_ignored_working_trees(problems: list[str], root: Path) -> None:
     """The ignore file names every directory a second working tree may occupy."""
     ignore = root / ".gitignore"
-    lines = [line.strip() for line in ignore.read_text(encoding="utf-8").splitlines()] if ignore.exists() else []
+    lines = [line.strip() for line in ignore.read_text(encoding="utf-8", errors="replace").splitlines()] if ignore.exists() else []
     missing = [directory for directory in WORKING_TREE_DIRS if directory not in lines]
     if missing:
         problems.append(
@@ -1395,7 +1539,7 @@ def check_action_pins(problems: list[str], root: Path) -> None:
         return
     for path in workflow_files(root):
         rel = path.relative_to(root).as_posix()
-        for number, line in enumerate(path.read_text(encoding="utf-8").split("\n"), 1):
+        for number, line in enumerate(path.read_text(encoding="utf-8", errors="replace").split("\n"), 1):
             match = USES_LINE.match(line)
             if match is None:
                 continue
@@ -1514,7 +1658,7 @@ def check_figures(problems: list[str], root: Path) -> None:
     """
     seen: dict[tuple[str, str], tuple[str, str]] = {}
     for path in sorted((root / "docs/claims").glob("*.md")) if (root / "docs/claims").exists() else []:
-        text = path.read_text(encoding="utf-8")
+        text = path.read_text(encoding="utf-8", errors="replace")
         pins = [pin for _, pin in PIN.findall(text)]
         for name, value in FIGURE.findall(text):
             for pin in pins:
@@ -1550,7 +1694,7 @@ def check_reviews(problems: list[str], root: Path) -> None:
     asked = asked_questions(root)
     for path in sorted(folder.glob("*.md")):
         rel = f"docs/reviews/{path.name}"
-        text = path.read_text(encoding="utf-8")
+        text = path.read_text(encoding="utf-8", errors="replace")
         if not any(line.startswith("Date: ") for line in text.split("\n")):
             problems.append(f"{rel}: no Date line")
         for heading in REVIEW_SECTIONS:
@@ -1619,7 +1763,7 @@ def check_review_screening(problems: list[str], rel: str, path: Path, boundary_t
     if target.parent.name != "screening":
         problems.append(f"{rel}: the screening log {screening.group(2)} lives outside docs/screening/, the one folder that holds one")
     flow = FLOW.search(boundary_text)
-    rows = LOG_ROW.findall(target.read_text(encoding="utf-8"))
+    rows = LOG_ROW.findall(target.read_text(encoding="utf-8", errors="replace"))
     passed = sum(1 for stage, _, _, decision, _ in rows if stage == "abstract" and decision in ("included", "unsure"))
     if flow is not None and rows and passed != int(flow.group(2)):
         problems.append(f"{rel}: the funnel says screened {flow.group(2)} but the log passes {passed} record(s) at the abstract stage")
@@ -1636,7 +1780,7 @@ def check_screening_logs(problems: list[str], root: Path) -> None:
         rel = f"docs/screening/{path.name}"
         if not bound_from_arrival(added.get(rel), arrival):
             continue
-        log = path.read_text(encoding="utf-8")
+        log = path.read_text(encoding="utf-8", errors="replace")
         if LOG_HEADER not in log:
             problems.append(f"{rel}: a screening log opens its table with {LOG_HEADER}")
         rows = LOG_ROW.findall(log)
@@ -1771,7 +1915,7 @@ def check_review_extension(problems: list[str], rel: str, path: Path, slice_text
         prior = path.parent / target.split("#", 1)[0]
         if not prior.exists():
             continue
-        ran = record_date(prior.read_text(encoding="utf-8"))
+        ran = record_date(prior.read_text(encoding="utf-8", errors="replace"))
         if start >= ran:
             problems.append(f"{rel}: extends from {start.isoformat()}, on or after {ran.isoformat()}, the day the prior pass ran; a later pass overlaps the one it extends by the index's lag")
 
@@ -1814,7 +1958,7 @@ def standings(root: Path) -> tuple[dict[str, tuple[str, date | None]], str | Non
     bib = root / "docs/BIBLIOGRAPHY.md"
     if not bib.exists():
         return {}, None
-    text = bib.read_text(encoding="utf-8")
+    text = bib.read_text(encoding="utf-8", errors="replace")
     found: dict[str, tuple[str, date | None]] = {}
     for key, entry in bibliography_entries(text):
         match = STANDING.search(entry)
@@ -1835,7 +1979,7 @@ def check_bibliography(problems: list[str], root: Path) -> None:
     bib = root / "docs/BIBLIOGRAPHY.md"
     if not bib.exists():
         return
-    text = bib.read_text(encoding="utf-8")
+    text = bib.read_text(encoding="utf-8", errors="replace")
     for number, line in enumerate(text.split("\n"), 1):
         if line.startswith("- ") and not BIB_ENTRY.match(line):
             problems.append(
@@ -1876,7 +2020,7 @@ def advise_standing(advice: list[str], root: Path) -> None:
     if not (root / "docs/claims").exists():
         return
     for path in sorted((root / "docs/claims").glob("*.md")):
-        text = path.read_text(encoding="utf-8")
+        text = path.read_text(encoding="utf-8", errors="replace")
         if "Status: Supported" not in text.split("\n"):
             continue
         threats = set(CITE_KEY.findall(prose_only(section_body(text, "## Threats"))))
@@ -1901,12 +2045,12 @@ def check_citations(problems: list[str], root: Path) -> None:
     bib = root / "docs/BIBLIOGRAPHY.md"
     keys = set()
     if bib.exists():
-        for line in bib.read_text(encoding="utf-8").split("\n"):
+        for line in bib.read_text(encoding="utf-8", errors="replace").split("\n"):
             entry = BIB_ENTRY.match(line)
             if entry:
                 keys.add(entry.group(1))
     for path in citing_documents(root):
-        for cited in CITE_KEY.findall(prose_only(path.read_text(encoding="utf-8"))):
+        for cited in CITE_KEY.findall(prose_only(path.read_text(encoding="utf-8", errors="replace"))):
             if cited not in keys:
                 problems.append(f"{path.relative_to(root)}: cited key [{cited}] not in the bibliography")
 
@@ -1928,7 +2072,7 @@ def check_key_form(problems: list[str], root: Path) -> None:
         rel = path.relative_to(root).as_posix()
         if is_record(rel) and not bound_from_arrival(added.get(rel), arrival):
             continue
-        for shaped in dict.fromkeys(KEY_SHAPED.findall(prose_only(path.read_text(encoding="utf-8")))):
+        for shaped in dict.fromkeys(KEY_SHAPED.findall(prose_only(path.read_text(encoding="utf-8", errors="replace")))):
             if not re.fullmatch(KEY_FORM, shaped):
                 problems.append(
                     f"{rel}: [{shaped}] reads as a key and is outside the form, so no check resolves it; write the key the"
@@ -1952,7 +2096,7 @@ def latest_depths(root: Path) -> dict[str, tuple[str, str]]:
     """Each key's depth in the latest pass that names it, with that pass's path, the latest by Date line and then by filename."""
     latest: dict[str, tuple[date, str, str]] = {}
     for path in sorted((root / "docs/reviews").glob("*.md")):
-        text = path.read_text(encoding="utf-8")
+        text = path.read_text(encoding="utf-8", errors="replace")
         when = record_date(text)
         for key, depth in depth_marks(section_body(text, "## Found")):
             if key not in latest or latest[key][0] <= when:
@@ -1970,7 +2114,7 @@ def advise_shallow_reads(advice: list[str], root: Path) -> None:
         return
     depths = latest_depths(root)
     for path in sorted((root / "docs/claims").glob("*.md")):
-        text = path.read_text(encoding="utf-8")
+        text = path.read_text(encoding="utf-8", errors="replace")
         if "Status: Supported" not in text.split("\n"):
             continue
         threats = set(CITE_KEY.findall(prose_only(section_body(text, "## Threats"))))
@@ -2044,7 +2188,7 @@ def check_manifest_style(problems: list[str], root: Path, name: str) -> None:
 def check_manifest_serves(problems: list[str], root: Path, name: str) -> None:
     """A manifest's Serves line names the question the arrow serves by number, and the questions file asks it."""
     serves: list[str] = []
-    for line in (root / "docs/arrows" / f"{name}.md").read_text(encoding="utf-8").split("\n"):
+    for line in (root / "docs/arrows" / f"{name}.md").read_text(encoding="utf-8", errors="replace").split("\n"):
         if line.startswith("- **Serves**") or (serves and line.startswith("  ")):
             serves.append(line)
         elif serves:
@@ -2063,10 +2207,10 @@ def check_manifest_currency(problems: list[str], root: Path, name: str) -> None:
     claim still standing that pins the arrow is linked, no superseded claim is, and every
     verification it records names a claim that is current here.
     """
-    manifest = (root / "docs/arrows" / f"{name}.md").read_text(encoding="utf-8")
+    manifest = (root / "docs/arrows" / f"{name}.md").read_text(encoding="utf-8", errors="replace")
     current: set[str] = set()
     for path in sorted((root / "docs/claims").glob("*.md")) if (root / "docs/claims").exists() else []:
-        text = path.read_text(encoding="utf-8")
+        text = path.read_text(encoding="utf-8", errors="replace")
         if not any(arrow == name for arrow, _ in PIN.findall(text)):
             continue
         superseded = any(l.startswith("Status: Superseded by") for l in text.split("\n"))
@@ -2100,7 +2244,7 @@ def arrow_style(root: Path, name: str) -> str | None:
     manifest = root / "docs/arrows" / f"{name}.md"
     if not manifest.exists():
         return None
-    match = STYLE_LINE.search(manifest.read_text(encoding="utf-8"))
+    match = STYLE_LINE.search(manifest.read_text(encoding="utf-8", errors="replace"))
     return match.group(1).strip() if match else None
 
 
@@ -2115,7 +2259,7 @@ def verifications(root: Path, arrow: str) -> dict[str, str]:
     found: dict[str, str] = {}
     if not manifest.exists():
         return found
-    for line in manifest.read_text(encoding="utf-8").split("\n"):
+    for line in manifest.read_text(encoding="utf-8", errors="replace").split("\n"):
         if line.startswith("- **Verified**:"):
             for number, pin in VERIFIED.findall(line):
                 found[number] = pin
@@ -2130,7 +2274,7 @@ def check_pins(problems: list[str], advice: list[str], root: Path) -> None:
     """
     for path in sorted((root / "docs/claims").glob("*.md")):
         rel = f"docs/claims/{path.name}"
-        text = path.read_text(encoding="utf-8")
+        text = path.read_text(encoding="utf-8", errors="replace")
         number = path.name[:4]
         # A claim whose status already says it is not current, Stale or Superseded,
         # leaves the movement advisory nothing to prompt, so only claims still
@@ -2241,11 +2385,11 @@ def recorded_lines(root: Path) -> list[tuple[str, str]]:
     """Every Recorded line the audit holds, the first of each claim and each one in a pass record's Boundary, with its record."""
     found: list[tuple[str, str]] = []
     for path in sorted((root / "docs/claims").glob("*.md")):
-        match = RECORDED.search(path.read_text(encoding="utf-8"))
+        match = RECORDED.search(path.read_text(encoding="utf-8", errors="replace"))
         if match:
             found.append((f"docs/claims/{path.name}", match.group(1)))
     for path in sorted((root / "docs/reviews").glob("*.md")):
-        for recorded in RECORDED.findall(section_body(path.read_text(encoding="utf-8"), "## Boundary")):
+        for recorded in RECORDED.findall(section_body(path.read_text(encoding="utf-8", errors="replace"), "## Boundary")):
             found.append((f"docs/reviews/{path.name}", recorded))
     return found
 
@@ -2303,7 +2447,7 @@ def audit_once(root: Path) -> tuple[list[str], list[str]]:
     advice: list[str] = []
     for rel in living_documents(root):
         if (root / rel).exists():
-            advise_dense_paragraphs(advice, rel, (root / rel).read_text(encoding="utf-8"))
+            advise_dense_paragraphs(advice, rel, (root / rel).read_text(encoding="utf-8", errors="replace"))
     advise_vocabulary(advice, root)
     advise_splices(advice, root)
     check_living(problems, root)
@@ -2315,6 +2459,7 @@ def audit_once(root: Path) -> tuple[list[str], list[str]]:
     check_ignored_working_trees(problems, root)
     check_action_pins(problems, root)
     check_stale_branches(problems, root)
+    check_upstream_kept(problems, root)
     check_upstream(problems, root)
     check_record_names(problems, root)
     check_records(problems, root)
@@ -2322,6 +2467,7 @@ def audit_once(root: Path) -> tuple[list[str], list[str]]:
     check_template_copies(problems, root)
     check_em_dashes(problems, root)
     check_invisible(problems, root)
+    check_encoding(problems, root)
     check_bare_citations(problems, root)
     check_record_immutability(problems, root)
     check_figures(problems, root)
@@ -3174,6 +3320,61 @@ def prove_owned_citation_line() -> int:
         target.unlink()
 
 
+# What the proof of the byte rule plants for one run: a document a check reads itself, with the byte on its fourth
+# line, and five files the rule leaves alone, one that is no text, one the attributes file declares generated, one in
+# the inherited folder, one in an arrow, which the arrow's own audit reads, and one git tracks and the tree no longer
+# holds.
+FOREIGN = b"A line with the byte \xe9 in it, saved in a one-byte encoding.\n"
+BYTE_DOCUMENT, BYTE_DECLARED, BYTE_GONE = "docs/PLANTED-BYTES.md", "docs/PLANTED-DECLARED-BYTES.md", "planted-gone.txt"
+BYTE_PLANTS = {
+    BYTE_DOCUMENT: b"# Planted\n\nA line.\n" + FOREIGN + b"A last line.\n",
+    BYTE_DECLARED: FOREIGN,
+    "planted-bytes.bin": b"\0" + FOREIGN,
+    "docs/inherited/0001-planted-bytes.md": b"# 0001. Planted\n\n" + FOREIGN,
+    "arrows/planted-bytes/notes.txt": FOREIGN,
+    BYTE_GONE: FOREIGN,
+}
+
+
+def sweep_plant(rel: str) -> None:
+    """Take one planted path out of the index and the tree, with every folder it emptied below the root."""
+    untrack(rel)
+    folder = (ROOT / rel).parent
+    (ROOT / rel).unlink(missing_ok=True)
+    while folder != ROOT and folder.exists() and not any(folder.iterdir()):
+        folder.rmdir()
+        folder = folder.parent
+
+
+def prove_foreign_bytes() -> int:
+    """A tracked document holding a byte outside UTF-8 is named by its file and line while the run reads on to the document's other finding, and a file that is no text, a declared one, an inherited one, an arrow's and one the tree no longer holds are named for no byte; every plant and the declaration leave."""
+    attributes = ROOT / ".gitattributes"
+    original = attributes.read_bytes() if attributes.exists() else None
+    failures = 0
+    try:
+        attributes.write_bytes((original or b"") + f"\n{BYTE_DECLARED} linguist-generated\n".encode())
+        for rel, data in BYTE_PLANTS.items():
+            (ROOT / rel).parent.mkdir(parents=True, exist_ok=True)
+            (ROOT / rel).write_bytes(data)
+            track(rel)
+        (ROOT / BYTE_GONE).unlink()
+        problems, _ = run(ROOT)
+        for needle in (f"{BYTE_DOCUMENT}:4: {FOREIGN_BYTE}", f"{BYTE_DOCUMENT}: not registered in the AGENTS.md index"):
+            if not any(needle in p for p in problems):
+                failures += broken(f"a tracked document holding a byte outside UTF-8 did not raise {needle!r}")
+        named = sorted(p.split(":", 1)[0] for p in problems if FOREIGN_BYTE in p)
+        if named != [BYTE_DOCUMENT]:
+            failures += broken(f"the byte rule named {named}, where one document alone holds a byte it judges")
+    finally:
+        for rel in BYTE_PLANTS:
+            sweep_plant(rel)
+        if original is None:
+            attributes.unlink(missing_ok=True)
+        else:
+            attributes.write_bytes(original)
+    return failures
+
+
 def prove_declared_dashes() -> int:
     """A tracked file over the budget, carrying an invisible character and a banned word, that the attributes file declares linguist-generated raises nothing and is advised nothing, and the file and the declaration both leave."""
     attributes = ROOT / ".gitattributes"
@@ -3246,8 +3447,9 @@ def prove_inherited_record() -> int:
         if "(docs/inherited/)" not in index_rows(original_agents.decode("utf-8")):
             agents_path.write_bytes(original_agents.replace(b"| [docs/decisions/](docs/decisions/)", row + b"| [docs/decisions/](docs/decisions/)", 1))
         # The disposition check reads this plant as a record gained by a re-alignment, which its
-        # own proof plants a citing record for; here the plant proves the folder's legality alone.
-        inherited_problems = [p for p in run(ROOT)[0] if "cited by no record" not in p]
+        # own proof plants a citing record for, and the alignment rule reads it as a file no
+        # alignment brought, which its own proof plants; here the plant proves the folder's legality alone.
+        inherited_problems = [p for p in run(ROOT)[0] if "cited by no record" not in p and DRIFTED not in p]
         if any("inherited" in p for p in inherited_problems):
             failures += 1
             print(f"WRONG: a legal inherited record raised {[p for p in inherited_problems if 'inherited' in p][:2]}")
@@ -3645,7 +3847,7 @@ def prove_immutability() -> int:
     record = next(
         (
             p for p in sorted((ROOT / "docs/decisions").glob("*.md"))
-            if "\nStatus: Accepted\n" in p.read_text(encoding="utf-8")
+            if "\nStatus: Accepted\n" in p.read_text(encoding="utf-8", errors="replace")
         ),
         None,
     )
@@ -3673,7 +3875,7 @@ def prove_immutability() -> int:
 def prove_bullet_edit() -> int:
     """One word added to a list line inside an accepted record fails, because a list marker is content and not a diff header."""
     for record in sorted((ROOT / "docs/decisions").glob("*.md")):
-        text = record.read_text(encoding="utf-8")
+        text = record.read_text(encoding="utf-8", errors="replace")
         bullet = next((line for line in text.splitlines() if line.startswith("- ")), None)
         if "\nStatus: Accepted\n" not in text or bullet is None:
             continue
@@ -3925,6 +4127,142 @@ def prove_plain_locale() -> int:
     return failures
 
 
+# The alignment proof's repository holds its projects each in a folder, with a copy of this audit, an edition tool, a
+# guide whose index marks one document frozen and one not, an upstream file, a record that names a commit and a state
+# file. Its three commits are dated a day past the horizon, on the horizon's own day and ten days ago, so every age
+# stands at its edge, and one project's audit stands on disk alone, in no commit.
+ALIGNED_AT, ELSEWHERE = "0123456789ab", "ba9876543210"
+ALIGNED_GUIDE = "# Planted\n\n| Document | What it is |\n| --- | --- |\n| [docs/RULES.md](docs/RULES.md) | The rules. Frozen; do not edit. |\n| [docs/NOTES.md](docs/NOTES.md) | Notes. |\n"
+POSTPONING = f"- Re-alignment past `{ALIGNED_AT}` is postponed, because the planted freeze holds"
+
+
+def aligned_project(at: str = f"at `{ALIGNED_AT}`", recorded: str = ALIGNED_AT, deferred: str = "") -> dict[str, bytes]:
+    """One planted project's files, aligned where the words say, with a record naming the commit given and the state file's Deferred section holding the entry given."""
+    return {
+        AUDIT_HOME: Path(__file__).read_bytes(),
+        "scripts/cut_edition.py": b"# The planted edition tool.\n",
+        "AGENTS.md": ALIGNED_GUIDE.encode(),
+        "docs/RULES.md": b"# Rules\n\nA planted rule.\n",
+        "docs/NOTES.md": b"# Notes\n\nA planted note.\n",
+        "docs/UPSTREAM.md": f"# Upstream\n\nAligned to Planted {at}.\n\nEvery entry is a lead, not a verdict.\n\n## Open\n\nNothing open.\n".encode(),
+        "docs/decisions/0001-planted-alignment.md": f"# 0001. Planted alignment\n\nStatus: Accepted\nDate: 2026-01-01\n\nAligned at {recorded}.\n".encode(),
+        "STATE.md": (STATE_CANON.replace("- Nothing deferred.\n", deferred) if deferred else STATE_CANON).encode(),
+    }
+
+
+def alignment_commits(today: date) -> list[tuple[int | None, dict[str, dict[str, bytes]]]]:
+    """The proof's three commits, each as its age in days and the files it writes in each project's folder, and last the files that stand on disk in no commit."""
+    unruled = b"# The audit stands on disk alone, in no commit.\n"
+    # Two projects hold no upstream file, one whose commit carries its style's records and one that carries none.
+    bare = {name: data for name, data in aligned_project().items() if name != "docs/UPSTREAM.md"}
+    first = {
+        "aged": aligned_project(),
+        "bare": bare,
+        "fileless": bare | {"docs/inherited/0001-planted.md": b"# 0001. Planted\n"},
+        "postponed": aligned_project(deferred=f"{POSTPONING} ({today.isoformat()})\n"),
+        "respelled": aligned_project(at=f"at {ALIGNED_AT[:7]}", recorded=ALIGNED_AT[:7]),
+        "moved": aligned_project(at=f"at `{ELSEWHERE}`", recorded=ELSEWHERE),
+        "late": aligned_project() | {AUDIT_HOME: b"# The audit arrives with the third commit.\n"},
+        "unruled": aligned_project() | {AUDIT_HOME: unruled},
+        "arrow": aligned_project(at="at the host's own commit"),
+    }
+    second = {"fresh": aligned_project(), "unrecorded": aligned_project(recorded=ELSEWHERE), "drifted": aligned_project(), "carried": aligned_project(), "noted": aligned_project()}
+    # One project's state file still postpones a re-alignment past a commit the project is no longer aligned to.
+    second["answered"] = aligned_project(deferred=f"{POSTPONING.replace(ALIGNED_AT, ELSEWHERE)} ({today.isoformat()})\n")
+    entry = f"### {today.isoformat()} A planted repair\n\nKind: defect\nPin: {ALIGNED_AT}\n\nThe repair stands in `docs/RULES.md` until the template lands it.\n"
+    changed = b"# Rules\n\nA planted rule, changed.\n"
+    moved = aligned_project()
+    third = {
+        "respelled": {"docs/UPSTREAM.md": moved["docs/UPSTREAM.md"]},
+        "moved": {"docs/UPSTREAM.md": moved["docs/UPSTREAM.md"], "docs/decisions/0002-planted-re-alignment.md": moved["docs/decisions/0001-planted-alignment.md"]},
+        "late": {AUDIT_HOME: Path(__file__).read_bytes()},
+        "arrow": {"docs/RULES.md": changed},
+        "carried": {"docs/RULES.md": changed, "docs/UPSTREAM.md": moved["docs/UPSTREAM.md"].replace(b"Nothing open.\n", entry.encode())},
+        # The changed file is named above the open entries, where the word carries nothing.
+        "noted": {"docs/RULES.md": changed, "docs/UPSTREAM.md": moved["docs/UPSTREAM.md"].replace(b"a lead, not a verdict.\n", b"a lead, not a verdict, and `docs/RULES.md` is named here, above the open entries.\n")},
+        "drifted": {
+            "docs/RULES.md": changed,
+            "docs/NOTES.md": b"# Notes\n\nA planted note, changed.\n",
+            "AGENTS.md": ALIGNED_GUIDE.replace(" Frozen; do not edit.", "").encode(),
+            "docs/inherited/0001-planted.md": b"# 0001. Planted\n",
+            "scripts/cut_edition.py": b"# The planted edition tool, changed.\n",
+            AUDIT_HOME: Path(__file__).read_bytes() + b"# A planted line the style never shipped.\n",
+        },
+    }
+    return [(HORIZON_DAYS + 1, first), (HORIZON_DAYS, second), (10, third), (None, {"unruled": {AUDIT_HOME: Path(__file__).read_bytes()}})]
+
+
+def alignment_said(project: Path) -> list[str]:
+    """What a copy of this audit, run in one planted project, says of that project's alignment."""
+    # The interpreter is this one and the script is this file's own copy.
+    done = subprocess.run([sys.executable, AUDIT_HOME], cwd=project, env=fixture_env(GIT_OPTIONAL_LOCKS="0"), capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
+    return sorted(line for line in done.stdout.splitlines() if any(words in line for words in (UNRECORDED, DRIFTED, OVERDUE, UPSTREAMLESS, ANSWERED)))
+
+
+def alignment_findings(today: date) -> dict[str, list[str]]:
+    """What a copy of this audit says of each planted project's alignment, in a repository of the proof's own making whose commits are dated to put every age at its edge."""
+    with tempfile.TemporaryDirectory() as scratch:
+        root = Path(scratch)
+        fixture_git(root, "init", "-q")
+        fixture_git(root, "config", "core.autocrlf", "false")
+        for days, projects in alignment_commits(today):
+            for rel, data in ((f"{project}/{name}", content) for project, files in projects.items() for name, content in files.items()):
+                (root / rel).parent.mkdir(parents=True, exist_ok=True)
+                (root / rel).write_bytes(data)
+            if days is not None:
+                fixture_git(root, "add", "-A")
+                fixture_git(root, "-c", "user.name=selftest", "-c", "user.email=selftest@example.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "fixture", day=today - timedelta(days=days))
+        folders = sorted(path.name for path in root.iterdir() if path.name != ".git")
+        # The copies only read the repository, so they run side by side, each told to leave the index as it finds it.
+        with ThreadPoolExecutor() as pool:
+            return dict(zip(folders, pool.map(alignment_said, (root / folder for folder in folders)), strict=True))
+
+
+def prove_postponements() -> int:
+    """The entry that postpones a re-alignment counts in the Deferred section alone, opening as the rule gives it, naming the aligned commit in any spelling and going on to a reason, and one that names another commit is named for it."""
+    entry = f"{POSTPONING} (2026-01-01)\n"
+    shapes = [
+        (entry, True),
+        (entry.replace("`", ""), True),
+        (entry.replace(ALIGNED_AT, ALIGNED_AT[:7]), True),
+        (entry.replace(ALIGNED_AT, ALIGNED_AT + "cdef"), True),
+        (entry.replace(ALIGNED_AT, ELSEWHERE), False),
+        (entry.replace(", because the planted freeze holds", ""), False),
+        (entry.replace(", because the planted freeze holds", ", because"), False),
+        (entry.replace("- Re-alignment", "- A planted note that Re-alignment"), False),
+    ]
+    failures = 0
+    for line, counts in shapes:
+        if postpones(STATE_CANON.replace("- Nothing deferred.\n", line), ALIGNED_AT) != counts:
+            failures += broken(f"the entry {line.strip()!r} under Deferred was {'not ' if counts else ''}read as postponing the re-alignment past {ALIGNED_AT}")
+        stale = [named for _, named in stale_postponements(STATE_CANON.replace("- Nothing deferred.\n", line), ALIGNED_AT)]
+        if stale != ([ELSEWHERE] if ELSEWHERE in line else []):
+            failures += broken(f"the entry {line.strip()!r} was read as postponing past {stale or 'no other commit'}, where {'another commit' if ELSEWHERE in line else 'none'} was due")
+    if postpones(STATE_CANON.replace("- Nothing queued.\n", entry), ALIGNED_AT):
+        failures += broken("an entry under Next was read as postponing a re-alignment")
+    return failures
+
+
+def prove_alignment() -> int:
+    """A project a day past the horizon is named and one on the horizon's day is not, a postponement in writing answers it and one past another commit is named, a commit spelled anew keeps its first day and one moved to starts a new one, a project older than the rule is counted from the rule's arrival and one the rule has not reached is not counted, a commit no record names is named, each file the style carries verbatim that changed since the alignment is named and no other, but for one an open entry carries, where a word above the open entries carries none, an arrow at its host's commit is left alone, and a project whose commit carries its style's records and no upstream file is named where one that carries neither is not."""
+    today = datetime.now(UTC).date()
+    said = alignment_findings(today)
+    if datetime.now(UTC).date() != today:
+        # The day turned while the proof ran, so every age it planted is a day off; the proof starts over.
+        return prove_alignment()
+    overdue = [f"docs/UPSTREAM.md: aligned at {ALIGNED_AT} for {HORIZON_DAYS + 1} days, past the {HORIZON_DAYS}-day horizon"]
+    drifted = ["docs/RULES.md: differs", "docs/inherited/0001-planted.md: was not there", f"{AUDIT_HOME}: differs", "scripts/cut_edition.py: differs"]
+    unrecorded = [f"docs/UPSTREAM.md: aligned at {ALIGNED_AT}, and {UNRECORDED}"]
+    answered = [f"STATE.md:{STATE_CANON.split(chr(10)).index('- Nothing deferred.') + 1}: postpones the re-alignment past {ELSEWHERE}"]
+    wanted = {"aged": overdue, "respelled": overdue, "drifted": drifted, "noted": drifted[:1], "unrecorded": unrecorded, "answered": answered, "fileless": [f"docs/UPSTREAM.md: {UPSTREAMLESS}"]}
+    failures = 0
+    for project in ("aged", "answered", "arrow", "bare", "carried", "drifted", "fileless", "fresh", "late", "moved", "noted", "postponed", "respelled", "unrecorded", "unruled"):
+        found, starts = said.get(project, []), wanted.get(project, [])
+        if len(found) != len(starts) or not all(line.startswith(start) for line, start in zip(found, starts, strict=False)):
+            failures += broken(f"of the planted project {project} the audit said {found or 'nothing'} of its alignment, where {starts or 'nothing'} was due")
+    return failures + prove_postponements()
+
+
 def prove_queue_age() -> int:
     """A queued entry written today passes in this tree, and the firing case runs in a repository of the proof's own making.
 
@@ -4054,7 +4392,7 @@ def record_with_link(folders: tuple[str, ...]) -> tuple[Path, str] | None:
         for record in sorted((ROOT / folder).glob("*.md")):
             if f"{folder}/{record.name}" not in tracked:
                 continue
-            target = body_link(record.read_text(encoding="utf-8"))
+            target = body_link(record.read_text(encoding="utf-8", errors="replace"))
             if target is not None:
                 return record, target
     return None
@@ -4381,6 +4719,7 @@ INDEX_PROOFS = (
     prove_owned_citation_line,
     prove_record_dashes,
     prove_declared_dashes,
+    prove_foreign_bytes,
     prove_inherited_record,
     prove_spelling_reach,
 )
@@ -4823,6 +5162,7 @@ def selftest() -> int:
         prove_owned_citation_line,
         prove_record_dashes,
         prove_declared_dashes,
+        prove_foreign_bytes,
         prove_inherited_record,
         prove_upstream_plants,
         prove_workflow_names,
@@ -4848,6 +5188,7 @@ def selftest() -> int:
         prove_state_plants,
         prove_state_points,
         prove_queue_age,
+        prove_alignment,
         prove_plain_locale,
         prove_template_copy,
         prove_disposition,

@@ -1,45 +1,51 @@
-# Agent orientation
+# Rehitch Agent Guide
 
-The `rehitch-inquiry` repository holds an empirical engineering inquiry into cross-harness coding session portability and an experimental [package arrow](arrows/rehitch/) that implements deterministic local conversions across Claude Code, OpenAI Codex, Google Antigravity, and OpenCode.
-
-A session working at the inquiry level checks the inquiry gate before landing a branch on `main`: `python scripts/audit_inquiry.py`. A session editing `arrows/rehitch/` enters that arrow directory and checks its own Keel gate as well as the inquiry gate from the root.
+Rehitch is a Quiver-style research-backed inquiry investigating lossless local coding-session portability across Claude Code, OpenAI Codex, Google Antigravity, and OpenCode. The inquiry layer at the root states the aim, asks four numbered questions, cites primary references, and keeps the immutable claim ledger, while the complete Keel-style package arrow lives under `arrows/rehitch/` governed by its own law. The permanent scope bound is local stores only; cloud or remote session stores stay outside this inquiry. Anything temporary appears in STATE.md. This guide, [docs/RULES.md](docs/RULES.md), [docs/CONDUCT.md](docs/CONDUCT.md) and [docs/LANDING.md](docs/LANDING.md) are read to their ends before any work, and so are the rulebook, the gate, the method file, the state file, the map, the ledger and the baseline where the work touches what they govern; a document is read whole, never by its first and last lines, and the index below names every other document and when it is read.
 
 ## Documentation index
 
-| Document | Species | Purpose |
-|---|---|---|
-| [README](README.md) | overview | Project entry point and workspace orientation |
-| [STATE](STATE.md) | register | Living log of in-flight, queued, deferred, and blocked work |
-| [ARCHITECTURE](docs/ARCHITECTURE.md) | map | Repository structure and room inventory |
-| [QUESTIONS](docs/QUESTIONS.md) | map | Inquiry aim and four empirical format and fidelity questions |
-| [BIBLIOGRAPHY](docs/BIBLIOGRAPHY.md) | register | Primary vendor manuals, specifications, and cited literature |
-| [INVARIANTS](docs/INVARIANTS.md) | register | Claims held mechanically or by review over the inquiry layer |
-| [UPSTREAM](docs/UPSTREAM.md) | register | Alignment pin against `Quiver` and open upstream entries |
-| [BASELINE](docs/BASELINE.md) | rule | Required baseline files and addition triggers |
-| [CONDUCT](docs/CONDUCT.md) | rule | Engineering discipline and verification rules |
-| [CONVENTIONS](docs/CONVENTIONS.md) | rule | Document species rules and prose discipline |
-| [ADOPTION](docs/ADOPTION.md) | rule | Template adoption and re-alignment rules |
-| [EDITIONS](docs/EDITIONS.md) | rule | Public edition cutting rules |
-| [FOLD](docs/FOLD.md) | rule | Verification and claim synthesis stage rules |
-| [GATE](docs/GATE.md) | rule | CI workflow and check requirements |
-| [LANDING](docs/LANDING.md) | rule | Branch landing and cleanup rules |
-| [LIVING](docs/LIVING.md) | rule | Constraints on living documents and `STATE.md` |
-| [METHOD](docs/METHOD.md) | rule | Literature and technical pass procedure with field bindings |
-| [PASSES](docs/PASSES.md) | rule | Rules for executing a technical pass |
-| [PROSE](docs/PROSE.md) | rule | Style, spelling, and formatting rules |
-| [RECORDS](docs/RECORDS.md) | rule | Immutability rules for claim, decision, and review records |
-| [REPORTING](docs/REPORTING.md) | rule | Status and audit reporting format |
-| [REVIEWS](docs/REVIEWS.md) | rule | Structure rules for review records and screening logs |
-| [RULES](docs/RULES.md) | rule | Core rulebook for evidence, tests, and claims |
-| [SOURCES](docs/SOURCES.md) | rule | Source taxonomy and citation standing rules |
-| [arrow: rehitch](docs/arrows/rehitch.md) | manifest | Claim-linked manifest for the `rehitch` Keel arrow |
-| [claim 0001](docs/claims/0001-turn-graph-reconstruction-preserves-exact-order.md) | record | Superseded conjecture covering Question 1 turn ordering |
-| [claim 0002](docs/claims/0002-xml-provenance-envelopes-round-trip-across-hops.md) | record | Superseded conjecture covering Question 2 multi-hop provenance |
-| [claim 0003](docs/claims/0003-project-slug-and-uri-codecs-preserve-cwd-identity.md) | record | Superseded conjecture covering Question 3 path normalization |
-| [claim 0004](docs/claims/0004-boundary-trim-and-overflow-archival-pass-verification.md) | record | Superseded conjecture covering Question 4 boundary trim and overflow archival |
-| [0005. Turn-graph reconstruction verified across four harnesses](docs/claims/0005-turn-graph-reconstruction-verified-across-four-harnesses.md) | record | Supported claim verifying Question 1 turn ordering |
-| [0006. XML provenance round-trips verified across multi-hop chains](docs/claims/0006-xml-provenance-round-trips-verified-across-multi-hop-chains.md) | record | Supported claim verifying Question 2 multi-hop provenance |
-| [0007. Project-slug and URI codecs verified across three operating systems](docs/claims/0007-project-slug-and-uri-codecs-verified-across-three-oses.md) | record | Supported claim verifying Question 3 path normalization |
-| [0008. Boundary trimming and offline overflow archival verified](docs/claims/0008-boundary-trim-and-overflow-archival-verified-offline.md) | record | Supported claim verifying Question 4 boundary trim and offline archival |
-| [0001. Adopt the Quiver style as this inquiry's law](docs/decisions/0001-adopt-the-quiver-style-as-this-inquiry-s-law.md) | record | Host adoption record for the `Quiver` template |
-| [inherited decisions](docs/inherited/) | record | Frozen upstream `Quiver` decision records `0001` through `0142` |
+This is the single index of the project's technical documentation. A document that is not listed here does not exist as far as this project is concerned: when you create a document, register it here in the same change; when you remove one, delist it here.
+
+| Document | What it is and when to read it |
+| --- | --- |
+| [README.md](README.md) | Human-facing overview: philosophy, structure, setup, and the conventions. |
+| [STATE.md](STATE.md) | Living project state (Now / Next / Deferred / Blocked). Read first, always. |
+| [docs/RULES.md](docs/RULES.md) | The hard rules of the tree, what its code, checks and records must satisfy. Frozen; do not edit. Read whole before any work. |
+| [docs/CONDUCT.md](docs/CONDUCT.md) | The hard rules of conduct, how a worker reads, writes, pauses and speaks in this tree. Frozen; do not edit. Read whole before any work. |
+| [docs/LANDING.md](docs/LANDING.md) | The hard rules of landing, how a change travels from its branch to main. Frozen; do not edit. Read whole before any work. |
+| [docs/GATE.md](docs/GATE.md) | The delivery gate, the closed list a change is weighed against before it is delivered. Frozen; do not edit. Read before delivering any change. |
+| [docs/PASSES.md](docs/PASSES.md) | Running a review pass, the bounded pass, its stages and its record, and adopting an inquiry that has drafts. Frozen; do not edit. Read whole before running a pass or adopting drafts. |
+| [docs/ADOPTION.md](docs/ADOPTION.md) | Adopting this style, how an existing repository comes under the law and how a child re-aligns. Frozen; do not edit. Read when adopting or re-aligning. |
+| [docs/REPORTING.md](docs/REPORTING.md) | The upstream report, what a project sends its template, in what shape, and how an entry is resolved. Frozen; do not edit. Read before writing an upstream entry. |
+| [docs/EDITIONS.md](docs/EDITIONS.md) | Editions, the tiers a project is published at and the two versions of a tier, with the style named or not. Frozen; do not edit. Read before any part of the project is made public. |
+| [docs/QUESTIONS.md](docs/QUESTIONS.md) | The aim, the numbered questions, and each question's open conjectures and claims. Read before touching any claim or arrow. |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | The map of the inquiry: arrows, rooms, and how evidence flows into claims. Read before any structural change. |
+| [docs/INVARIANTS.md](docs/INVARIANTS.md) | What must stay true about the inquiry layer, one row per claim with the holder that refuses a violation and the rung that says what its green is worth. Read before changing what the product promises; a change to a claim changes its row. |
+| [docs/BIBLIOGRAPHY.md](docs/BIBLIOGRAPHY.md) | Every work consulted, as self-contained citations addressed by key. |
+| [docs/CONVENTIONS.md](docs/CONVENTIONS.md) | The documentation rulebook's core: species, the spine, the index contract, the arrows' jurisdiction and naming; its parts are the rows below. Frozen; do not edit. Read before writing or changing any documentation. |
+| [docs/LIVING.md](docs/LIVING.md) | The rulebook's rules for living documents, the questions file and the invariants ledger. Frozen; do not edit. Read before writing or changing a living document. |
+| [docs/RECORDS.md](docs/RECORDS.md) | The rulebook's rules for decision records and claim records. Frozen; do not edit. Read before writing a record. |
+| [docs/REVIEWS.md](docs/REVIEWS.md) | The rulebook's rules for review records and screening logs. Frozen; do not edit. Read before running or recording a pass. |
+| [docs/SOURCES.md](docs/SOURCES.md) | The rulebook's rules for the bibliography and the standing of a source. Frozen; do not edit. Read before entering a work. |
+| [docs/PROSE.md](docs/PROSE.md) | The prose law, the rulebook's rules for every tracked byte of prose. Frozen; do not edit. Read before writing prose. |
+| [docs/METHOD.md](docs/METHOD.md) | The method of a pass over the literature from the first seed to the screening, and this inquiry's field bindings, marked. Frozen beyond the marked paragraphs. Read whole before running a pass. |
+| [docs/FOLD.md](docs/FOLD.md) | The method of a pass from its checks to its record, and the forms a pass takes. Frozen; do not edit. Read whole before running a pass. |
+| [docs/BASELINE.md](docs/BASELINE.md) | The repository baseline: always-present files, never-tracked files, and their modification rules. |
+| [docs/decisions/](docs/decisions/) | This inquiry's own immutable decision records. Read the relevant record before revisiting a settled topic; never edit an accepted record beyond its status line and a dead link's target. |
+| [docs/inherited/](docs/inherited/) | Quiver's decision records, carried whole and byte-identical at the alignment pin. Read for the reasoning behind every carried rule; never edited or added to here. |
+| [docs/claims/](docs/claims/) | Immutable claim records holding what the inquiry holds true, on what evidence, at which pin. |
+| [docs/arrows/](docs/arrows/) | One living manifest per arrow: its style, the question it serves, and the claims resting on it. |
+| [docs/UPSTREAM.md](docs/UPSTREAM.md) | What this inquiry has for its style: improvements to offer and workarounds to confess, each an entry until re-alignment resolves it. Read before re-aligning. |
+| [arrows/rehitch/README.md](arrows/rehitch/README.md) | The rehitch package arrow: cross-harness local session converter, CLI, and setup commands. |
+
+There are no assistant-specific instruction files. Every assistant reads this file directly. If a tool genuinely cannot read AGENTS.md, give it a one-line shim that imports or points to this file and nothing more.
+
+## Commands
+
+- Audit the inquiry: `python scripts/audit_inquiry.py` (the living documents, the questions against the ledger, the claim ledger, the review passes, the citations, and the pins against the tree, the calendar, and git history)
+- Prove the audit itself: `python scripts/audit_inquiry.py --selftest` (every rule against a planted defect, because a check that never fires and a check that cannot fire look identical)
+- Cut an edition: `python scripts/cut_edition.py hand-made <destination>` (the tree a public repository receives, at a tier and in a version the editions document defines; `--silent` cuts the version that names nothing of the style)
+- Prove the edition tool: `python scripts/cut_edition.py --selftest` (every tier and version cut from a project of the tool's own making)
+- Work on the package arrow: enter `arrows/rehitch`, install with `pip install -e .` and `pip install --group dev`, and run its gate commands (`pytest`, `ruff check . && lint-imports`, `mypy src tests`, `python scripts/audit_docs.py`, `python scripts/audit_docs.py --selftest`, `python scripts/cut_edition.py --selftest`)
+
+The checks report at two levels. A failure is a verdict, it stops the command, and it means a rule the tool fully decides has been broken. A warning is advice, it leaves the exit status clean, and it comes from a check that cannot decide its own question and so is not allowed to gate. Advice is not noise and not optional reading. Every warning is looked at and then either fixed or dismissed in writing in the commit message of the change that produced it, so the judgment outlives the run that asked for it, and a warning is never silenced with a suppression to make a run look clean. A finding printed on every run by design, like a review row of the invariants ledger, was answered by the record that made it so and needs no repetition. The advisory checks here are the stale-pin scan, the dependency audit, `pip-audit -r` over the one tool the gate installs as the workflow's step runs it, whose verdict follows the advisories the index has published by the day it runs and so changes with no change to the tree, which is why it advises and a finding is review's to fix or dismiss in writing, the audit's vocabulary advisory, which reads an honest domain term the same as a tell and so advises for review, its spelling advisory, which runs where codespell is installed over the files git tracks and no other, reads the project's own terms from `.codespellignore`, and names itself as not run elsewhere, and its form advisory, which counts the references a prose paragraph names and cannot tell an enumeration from an argument, so it advises a list or a table and gates nothing. Its splice advisory names a colon that opens a lowercase clause in a record main does not hold yet, because a list colon and a spliced one look alike to a machine, and it falls silent once the record has landed, since a defect found in a merged record stays. Its depth advisory names each Supported claim whose evidence cites a work no pass has read in full, with the pass that read it, and falls silent when a later pass reads the work whole or the claim names the depth among its threats, because whether a quoted passage came from the work or from its abstract is a fact only the pass record holds. Its standing advisory names each Supported claim whose evidence cites a work standing below the floor the bibliography declares, each Supported claim whose evidence cites a work whose entry says retracted, floor or none, and each preprint not checked for a published version in ninety days, and it falls silent when the claim names the key among its threats, when the check's date moves, or, for the floor alone, when no floor is declared, because whether a blog post may carry a claim is the inquiry's to decide and the bibliography's to show. The stale-pin scan flags every claim still standing as current, its status neither Stale nor Superseded, whose arrow has moved past its pin in the paths that can change a result, the code, the suites and the project files of the style its manifest names, which the scan lists per style. Documentation carried inside an arrow executes nothing during a run, so its movement never advises, and only a person can tell whether a flagged movement touched what the claim measured. The vocabulary grep reads a banned word the same as an honest domain term, which is why it advises and never gates (see the Prose section of [docs/PROSE.md](docs/PROSE.md#prose)). A check the tree gave nothing to run is named as not run, with what it needs, so a clean verdict never hides a check that never looked.
