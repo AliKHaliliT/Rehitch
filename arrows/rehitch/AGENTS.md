@@ -39,4 +39,5 @@ Run all five commands inside `arrows/rehitch/` before landing a branch on `main`
 | [0002. Preserve non-portable events inline under one XML grammar](docs/decisions/0002-preserve-non-portable-events-inline-under-one-xml-grammar.md) | record | Base64url XML provenance envelope and tool-prefix design |
 | [0003. Cut transfers at the last settled turn boundary](docs/decisions/0003-cut-transfers-at-the-last-settled-turn-boundary.md) | record | Settled-turn cutoff and incomplete tool trimming |
 | [0004. Archive overflow turns offline instead of LLM summary](docs/decisions/0004-archive-overflow-turns-offline-instead-of-llm-summary.md) | record | Offline token fitting and Markdown overflow archival |
+| [0005. Import OpenCode bundles via public CLI and never write private SQLite tables](docs/decisions/0005-import-opencode-via-public-cli-not-direct-sqlite.md) | record | Read-only OpenCode SQLite and CLI bundle imports |
 | [inherited decisions](docs/inherited/) | record | Frozen upstream `Keel` decision records `0001` through `0147` |

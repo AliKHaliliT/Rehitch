@@ -1,9 +1,22 @@
 import json
+import re
+import shutil
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 import pytest
 
-from rehitch.adapters.filesystem import FileTransactionJournal
+from rehitch.adapters.filesystem import FileTransactionJournal, path_to_file_uri
+from rehitch.adapters.harnesses.antigravity import AntigravityAdapter
+from rehitch.adapters.harnesses.antigravity.proto_wire import (
+    field_bytes,
+    field_text,
+    field_varint,
+)
+from rehitch.adapters.harnesses.claude import ClaudeAdapter
+from rehitch.adapters.harnesses.codex import CodexAdapter
+from rehitch.adapters.harnesses.opencode import IOpenCodeCliBridge, OpenCodeAdapter
 from rehitch.core.config import RehitchConfig
 from rehitch.domain.exceptions import (
     AmbiguousSessionError,
@@ -16,9 +29,10 @@ from rehitch.domain.schemas.events import (
     AssistantMessageEvent,
     ReasoningSummaryEvent,
     TimelineEvent,
+    ToolExchangeEvent,
     UserMessageEvent,
 )
-from rehitch.domain.schemas.provenance import HarnessId, OriginStamp, ProvenanceRef
+from rehitch.domain.schemas.provenance import HARNESS_IDS, HarnessId, OriginStamp, ProvenanceRef
 from rehitch.domain.schemas.sessions import CanonicalSession, SessionDescriptor
 from rehitch.domain.schemas.transfers import TransferOptions, WrittenTarget
 from rehitch.services.formatting import (
@@ -27,6 +41,8 @@ from rehitch.services.formatting import (
     format_rehitch_event,
 )
 from rehitch.services.transfer import TransferService
+
+FIXTURES_ROOT = Path(__file__).resolve().parents[4] / "fixtures"
 
 
 class _MemoryDiskAdapter(IHarnessAdapter):
@@ -263,3 +279,198 @@ def test_lookup_errors_and_target_conflict(tmp_path: Path) -> None:
     with pytest.raises(TargetConflictError) as conflict:
         service.transfer("shared111111", "claude", TransferOptions(target_harness="codex"))
     assert conflict.value.exit_code == 3
+
+
+class _OfflineOpenCodeBridge(IOpenCodeCliBridge):
+    def detect_version(self) -> str | None:
+        return None
+
+    def import_bundle(self, bundle_path: Path) -> None:
+        _ = bundle_path
+
+    def export_bundle(self, session_id: str) -> str:
+        return session_id
+
+
+_AGY_CONV_ID = "55555555-5555-4555-8555-555555555555"
+_AGY_TRAJ_ID = "66666666-6666-4666-8666-666666666666"
+_SIGNATURE_SENTINELS = (
+    b"sig-secret-claude-123",
+    b"OPAQUE_CLAUDE_BLOB",
+    b"ENCRYPTED-CODEX-SECRET-BLOB",
+    b"FAKE_GEMINI_THOUGHT_SIG",
+    b"FAKE_OPENCODE_PROV_STATE",
+)
+
+
+def _seed_four_harness_env(tmp_path: Path) -> tuple[dict[HarnessId, IHarnessAdapter], dict[HarnessId, str], Path]:
+    claude_home = tmp_path / "claude_home"
+    codex_home = tmp_path / "codex_home"
+    agy_cli_home = tmp_path / "agy_cli_home"
+    agy_app_home = tmp_path / "agy_app_home"
+    oc_home = tmp_path / "opencode_home"
+    archives = tmp_path / "archives"
+
+    shutil.copytree(FIXTURES_ROOT / "claude", claude_home)
+    shutil.copytree(FIXTURES_ROOT / "codex", codex_home)
+    shutil.copytree(FIXTURES_ROOT / "antigravity" / "antigravity_home", agy_app_home)
+    shutil.copytree(FIXTURES_ROOT / "opencode", oc_home)
+
+    (agy_cli_home / "conversations").mkdir(parents=True, exist_ok=True)
+    ws_uri = path_to_file_uri("/workspace/demo")
+    meta_blob = (
+        field_bytes(1, field_text(1, ws_uri))
+        + field_bytes(2, field_varint(1, 1_796_640_000))
+        + field_text(6, _AGY_CONV_ID)
+        + field_text(7, ws_uri)
+        + field_text(18, "antigravity-cli")
+    )
+    step0 = field_varint(1, 14) + field_varint(4, 3) + field_bytes(19, field_text(2, "Check Antigravity lock flow"))
+    call1 = field_text(1, "agy-c1") + field_text(2, "read_file") + field_text(3, '{"path":"auth.py"}')
+    step1 = (
+        field_varint(1, 15)
+        + field_varint(4, 3)
+        + field_bytes(
+            20,
+            field_text(1, "Checking Antigravity lock file.")
+            + field_bytes(3, b"FAKE_GEMINI_THOUGHT_SIG_MATRIX")
+            + field_text(6, "msg-m1")
+            + field_bytes(7, call1),
+        )
+    )
+    step2 = (
+        field_varint(1, 132)
+        + field_varint(4, 3)
+        + field_bytes(5, field_bytes(4, call1))
+        + field_bytes(
+            140,
+            field_bytes(1, field_text(1, "path") + field_text(2, '"auth.py"'))
+            + field_bytes(2, field_text(1, "def check(): return True")),
+        )
+    )
+    step3 = field_varint(1, 15) + field_varint(4, 3) + field_bytes(20, field_text(1, "Antigravity matrix reply."))
+    with closing(sqlite3.connect(str(agy_cli_home / "conversations" / f"{_AGY_CONV_ID}.db"))) as conn:
+        conn.executescript(
+            """
+            CREATE TABLE trajectory_meta (trajectory_id TEXT PRIMARY KEY, cascade_id TEXT NOT NULL, trajectory_type INTEGER NOT NULL, source INTEGER NOT NULL);
+            CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER NOT NULL, status INTEGER NOT NULL, has_subtrajectory INTEGER NOT NULL DEFAULT 0, metadata BLOB, error_details BLOB, permissions BLOB, task_details BLOB, render_info BLOB, step_payload BLOB NOT NULL, step_format INTEGER NOT NULL DEFAULT 0);
+            CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB NOT NULL);
+            CREATE TABLE executor_metadata (id TEXT PRIMARY KEY, data BLOB NOT NULL);
+            CREATE TABLE parent_references (id TEXT PRIMARY KEY, data BLOB NOT NULL);
+            CREATE TABLE trajectory_metadata_blob (id TEXT PRIMARY KEY, data BLOB NOT NULL);
+            CREATE TABLE battle_mode_infos (id TEXT PRIMARY KEY, data BLOB NOT NULL);
+            """
+        )
+        conn.execute("INSERT INTO trajectory_meta VALUES (?, ?, 4, 17)", (_AGY_TRAJ_ID, _AGY_CONV_ID))
+        conn.execute("INSERT INTO trajectory_metadata_blob VALUES ('main', ?)", (meta_blob,))
+        conn.executemany(
+            "INSERT INTO steps (idx, step_type, status, has_subtrajectory, metadata, step_payload, step_format) VALUES (?, ?, 3, 0, ?, ?, 0)",
+            [(0, 14, None, step0), (1, 15, None, step1), (2, 132, field_bytes(4, call1), step2), (3, 15, None, step3)],
+        )
+        conn.commit()
+
+    adapters: dict[HarnessId, IHarnessAdapter] = {
+        "claude": ClaudeAdapter(claude_home=claude_home),
+        "codex": CodexAdapter(codex_home=codex_home),
+        "antigravity": AntigravityAdapter(
+            antigravity_cli_home=agy_cli_home,
+            antigravity_home=agy_app_home,
+            cli_version_probe=lambda: "agy 1.4.12",
+        ),
+        "opencode": OpenCodeAdapter(
+            opencode_db_path=oc_home / "missing.db",
+            bundles_dir=oc_home / "bundles",
+            cli_bridge=_OfflineOpenCodeBridge(),
+        ),
+    }
+    seeds: dict[HarnessId, str] = {
+        "claude": "11111111-1111-4111-8111-111111111111",
+        "codex": "22222222-2222-4222-8222-222222222222",
+        "antigravity": _AGY_CONV_ID,
+        "opencode": "ses_88888888888848888888888888888888",
+    }
+    return adapters, seeds, archives
+
+
+def test_all_sixteen_routes_preserve_chronological_provenance(tmp_path: Path) -> None:
+    adapters, seeds, archives = _seed_four_harness_env(tmp_path)
+    service = TransferService(
+        adapters=adapters,
+        config=RehitchConfig(),
+        journal_factory=lambda: FileTransactionJournal(archives),
+    )
+    completed = 0
+    for src in HARNESS_IDS:
+        for dst in HARNESS_IDS:
+            outcome = service.transfer(
+                seeds[src],
+                src,
+                TransferOptions(target_harness=dst),
+            )
+            assert outcome.verification.verified is True
+            re_read = adapters[dst].read_session(outcome.target_path)
+            assert re_read.origin_chain
+            assert re_read.origin_chain[-1].source_harness == src
+            completed += 1
+    assert completed == 16
+
+
+def test_all_sixteen_routes_strip_cryptographic_signatures(tmp_path: Path) -> None:
+    adapters, seeds, archives = _seed_four_harness_env(tmp_path)
+    service = TransferService(
+        adapters=adapters,
+        config=RehitchConfig(),
+        journal_factory=lambda: FileTransactionJournal(archives),
+    )
+    for src in HARNESS_IDS:
+        for dst in HARNESS_IDS:
+            outcome = service.transfer(
+                seeds[src],
+                src,
+                TransferOptions(target_harness=dst),
+            )
+            raw = Path(outcome.target_path).read_bytes()
+            for sentinel in _SIGNATURE_SENTINELS:
+                assert sentinel not in raw
+
+
+def test_multi_hop_chains_preserve_origin_without_nesting(tmp_path: Path) -> None:
+    adapters, seeds, archives = _seed_four_harness_env(tmp_path)
+    service = TransferService(
+        adapters=adapters,
+        config=RehitchConfig(),
+        journal_factory=lambda: FileTransactionJournal(archives),
+    )
+    stacked_prefix = re.compile(r"rehitch__(?:claude|codex|antigravity|opencode)__rehitch__")
+    chains_checked = 0
+
+    for h1 in HARNESS_IDS:
+        for h2 in HARNESS_IDS:
+            hop1 = service.transfer(seeds[h1], h1, TransferOptions(target_harness=h2))
+            assert hop1.verification.verified is True
+            for h3 in HARNESS_IDS:
+                hop2 = service.transfer(hop1.target_path, h2, TransferOptions(target_harness=h3))
+                assert hop2.verification.verified is True
+                final_session = adapters[h3].read_session(hop2.target_path)
+                assert len(final_session.origin_chain) == 2
+                assert [stamp.source_harness for stamp in final_session.origin_chain] == [h1, h2]
+                for ev in final_session.events:
+                    if isinstance(ev, (UserMessageEvent, AssistantMessageEvent)):
+                        assert "<rehitch-origin" not in ev.text
+                        assert "<rehitch-event" not in ev.text
+                    if isinstance(ev, ToolExchangeEvent):
+                        assert not stacked_prefix.search(ev.tool_name)
+                chains_checked += 1
+    assert chains_checked == 64
+
+    # Full 4-harness chain: antigravity -> claude -> codex -> opencode.
+    s1 = service.transfer(seeds["antigravity"], "antigravity", TransferOptions(target_harness="claude"))
+    s2 = service.transfer(s1.target_path, "claude", TransferOptions(target_harness="codex"))
+    s3 = service.transfer(s2.target_path, "codex", TransferOptions(target_harness="opencode"))
+    end_session = adapters["opencode"].read_session(s3.target_path)
+    assert [stamp.source_harness for stamp in end_session.origin_chain] == [
+        "antigravity",
+        "claude",
+        "codex",
+    ]
+

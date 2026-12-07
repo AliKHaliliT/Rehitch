@@ -1,0 +1,719 @@
+import json
+from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Literal
+
+from rehitch.adapters.filesystem import read_bounded_bytes
+from rehitch.domain.exceptions import CorruptSessionError
+from rehitch.domain.schemas.events import (
+    AssistantMessageEvent,
+    CompactionEvent,
+    MediaAttachment,
+    ReasoningSummaryEvent,
+    StateSwitchEvent,
+    SubagentRunEvent,
+    SubagentStepSummary,
+    TimelineEvent,
+    ToolExchangeEvent,
+    UserMessageEvent,
+)
+from rehitch.domain.schemas.provenance import OriginStamp, ProvenanceRef
+from rehitch.domain.schemas.sessions import CanonicalSession
+from rehitch.services.formatting import decode_tool_name, extract_embedded_rehitch_items
+
+_SIGNATURE_KEYS = ("providerState", "providerResultState", "encrypted", "signature", "thoughtSignature")
+
+
+def _as_map(value: object) -> Mapping[str, object]:
+    return value if isinstance(value, Mapping) else {}
+
+
+def _as_list(value: object) -> list[object]:
+    return value if isinstance(value, list) else []
+
+
+def _ms_to_iso(value: object) -> str | None:
+    if isinstance(value, (int, float)) and value > 0:
+        seconds = float(value) / 1000.0 if value > 10_000_000_000 else float(value)
+        return datetime.fromtimestamp(seconds, tz=UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return None
+
+
+def _location_path(loc: object) -> str | None:
+    if isinstance(loc, Mapping) and isinstance(loc.get("path"), str):
+        return str(loc["path"])
+    if isinstance(loc, str) and loc.strip():
+        return loc.strip()
+    return None
+
+
+def _model_ref(raw: object) -> tuple[str | None, str | None]:
+    if not isinstance(raw, Mapping):
+        return None, None
+    mid = raw.get("id") or raw.get("modelID")
+    pid = raw.get("providerID") or raw.get("provider")
+    return (
+        str(mid).strip() if isinstance(mid, str) and mid.strip() else None,
+        str(pid).strip() if isinstance(pid, str) and pid.strip() else None,
+    )
+
+
+def _has_opaque_state(mapping: Mapping[str, object]) -> bool:
+    for key in _SIGNATURE_KEYS:
+        if key in mapping and mapping[key]:
+            return True
+    state = mapping.get("state")
+    if isinstance(state, Mapping):
+        return any(k in state and bool(state[k]) for k in _SIGNATURE_KEYS)
+    return False
+
+
+def _canonical_args(raw: object) -> str:
+    if isinstance(raw, dict):
+        return json.dumps(raw, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+    return json.dumps({"input": str(raw)}, ensure_ascii=False, separators=(",", ":"))
+
+
+class _OpenCodeParser:
+    def __init__(self, session_id: str) -> None:
+        self.session_id = session_id
+        self.events: list[TimelineEvent] = []
+        self.origins: list[OriginStamp] = []
+        self.consumed_subagents: set[str] = set()
+        self.inferred_switch_ids: set[int] = set()
+        self.turn_index = -1
+        self.primary_model: str | None = None
+        self.primary_provider: str | None = None
+        self.current_model: str | None = None
+        self.current_agent: str | None = None
+        self.current_cwd: str | None = None
+
+    def _absorb_embedded(self, text: str, turn_idx: int) -> str:
+        orgs, embedded, cleaned = extract_embedded_rehitch_items(text)
+        for stamp in orgs:
+            if stamp not in self.origins:
+                self.origins.append(stamp)
+        for ev in embedded:
+            self.events.append(ev.model_copy(update={"turn_index": turn_idx}))
+            if isinstance(ev, SubagentRunEvent):
+                self.consumed_subagents.add(ev.subagent_id)
+        return cleaned
+
+    def handle_v2_user(self, rec_idx: int, msg: Mapping[str, object]) -> None:
+        ts = _ms_to_iso(_as_map(msg.get("time")).get("created"))
+        next_turn = max(0, self.turn_index + 1)
+        cleaned = self._absorb_embedded(str(msg.get("text") or ""), next_turn)
+        self.turn_index = next_turn
+        raw_files = _as_list(msg.get("files"))
+        attachments = tuple(
+            MediaAttachment(
+                mime_type=str(f.get("mime") or "application/octet-stream"),
+                base64_data=str(f.get("data") or ""),
+                filename=str(f["name"]) if isinstance(f.get("name"), str) else None,
+            )
+            for f in raw_files
+            if isinstance(f, Mapping) and isinstance(f.get("data"), str)
+        )
+        self.events.append(
+            UserMessageEvent(
+                text=cleaned,
+                attachments=attachments,
+                timestamp=ts,
+                turn_index=next_turn,
+                provenance=ProvenanceRef(
+                    source_harness="opencode",
+                    source_session_id=self.session_id,
+                    record_index=rec_idx,
+                    native_record_type="user",
+                    native_id=str(msg.get("id") or ""),
+                ),
+            )
+        )
+
+    def _extract_tool_output(
+        self,
+        state: Mapping[str, object],
+        status: str,
+    ) -> tuple[str, tuple[MediaAttachment, ...], bool]:
+        if status == "error":
+            err = state.get("error")
+            msg_text = str(err.get("message") if isinstance(err, Mapping) else err or "")
+            return msg_text, (), True
+        blocks = _as_list(state.get("content"))
+        texts: list[str] = []
+        files: list[MediaAttachment] = []
+        for b in blocks:
+            if not isinstance(b, Mapping):
+                continue
+            if b.get("type") == "text" and isinstance(b.get("text"), str):
+                texts.append(b["text"])
+            elif b.get("type") == "file" and isinstance(b.get("uri"), str):
+                uri = str(b["uri"])
+                if ";base64," in uri:
+                    files.append(
+                        MediaAttachment(
+                            mime_type=str(b.get("mime") or "application/octet-stream"),
+                            base64_data=uri.split(";base64,", 1)[1],
+                            filename=str(b["name"]) if isinstance(b.get("name"), str) else None,
+                        )
+                    )
+        return "\n".join(texts), tuple(files), False
+
+    def _handle_tool_part(
+        self,
+        rec_idx: int,
+        block_idx: int,
+        part: Mapping[str, object],
+        ts: str | None,
+    ) -> None:
+        state = _as_map(part.get("state"))
+        status = str(state.get("status") or "completed")
+        raw_name = str(part.get("name") or "tool")
+        call_id = str(part.get("id") or f"oc-call-{rec_idx}-{block_idx}")
+        args_json = _canonical_args(state.get("input", {}))
+
+        raw_out, attachments, is_err = self._extract_tool_output(state, status)
+        src_harness, decoded_name, clean_out = decode_tool_name(raw_name, "opencode", raw_out)
+        native_type = "incomplete_tool_call" if status in {"streaming", "running"} else "tool"
+        t_map = _as_map(part.get("time"))
+        self.events.append(
+            ToolExchangeEvent(
+                call_id=call_id,
+                tool_name=decoded_name,
+                source_harness=src_harness,
+                arguments_json=args_json,
+                output_text=clean_out,
+                output_attachments=attachments,
+                is_error=is_err or status in {"streaming", "running"},
+                timestamp=_ms_to_iso(t_map.get("created")) or ts,
+                completed_at=_ms_to_iso(t_map.get("completed")),
+                turn_index=max(0, self.turn_index),
+                provenance=ProvenanceRef(
+                    source_harness="opencode",
+                    source_session_id=self.session_id,
+                    record_index=rec_idx,
+                    block_index=block_idx,
+                    native_record_type=native_type,
+                    native_id=call_id,
+                ),
+            )
+        )
+
+    def _record_assistant_model(self, rec_idx: int, msg: Mapping[str, object], ts: str | None) -> tuple[str | None, str | None]:
+        model_id, provider_id = _model_ref(msg.get("model"))
+        if model_id:
+            if self.primary_model is None:
+                self.primary_model = model_id
+            if self.current_model and self.current_model != model_id:
+                sw = StateSwitchEvent(
+                    switch_type="model",
+                    previous_value=self.current_model,
+                    new_value=model_id,
+                    timestamp=ts,
+                    turn_index=max(0, self.turn_index),
+                    provenance=ProvenanceRef(
+                        source_harness="opencode",
+                        source_session_id=self.session_id,
+                        record_index=rec_idx,
+                        native_record_type="assistant_model_change",
+                    ),
+                )
+                self.events.append(sw)
+                self.inferred_switch_ids.add(id(sw))
+            self.current_model = model_id
+        if provider_id and self.primary_provider is None:
+            self.primary_provider = provider_id
+        return model_id, provider_id
+
+    def _handle_assistant_block(
+        self,
+        rec_idx: int,
+        b_idx: int,
+        block: Mapping[str, object],
+        model_id: str | None,
+        provider_id: str | None,
+        ts: str | None,
+        msg_id: str,
+    ) -> None:
+        btype = block.get("type")
+        if btype == "reasoning":
+            self.events.append(
+                ReasoningSummaryEvent(
+                    summary_text=str(block.get("text") or ""),
+                    opaque_signature_omitted=_has_opaque_state(block),
+                    model=model_id,
+                    timestamp=ts,
+                    turn_index=max(0, self.turn_index),
+                    provenance=ProvenanceRef(
+                        source_harness="opencode",
+                        source_session_id=self.session_id,
+                        record_index=rec_idx,
+                        block_index=b_idx,
+                        native_record_type="reasoning",
+                    ),
+                )
+            )
+        elif btype == "tool":
+            self._handle_tool_part(rec_idx, b_idx, block, ts)
+        elif btype == "text":
+            cleaned = self._absorb_embedded(str(block.get("text") or ""), max(0, self.turn_index))
+            if cleaned:
+                self.events.append(
+                    AssistantMessageEvent(
+                        text=cleaned,
+                        model=model_id,
+                        provider=provider_id,
+                        timestamp=ts,
+                        turn_index=max(0, self.turn_index),
+                        provenance=ProvenanceRef(
+                            source_harness="opencode",
+                            source_session_id=self.session_id,
+                            record_index=rec_idx,
+                            block_index=b_idx,
+                            native_record_type="assistant",
+                            native_id=msg_id,
+                        ),
+                    )
+                )
+
+    def handle_v2_assistant(self, rec_idx: int, msg: Mapping[str, object]) -> None:
+        ts = _ms_to_iso(_as_map(msg.get("time")).get("created"))
+        model_id, provider_id = self._record_assistant_model(rec_idx, msg, ts)
+        if _has_opaque_state(msg):
+            self.events.append(
+                ReasoningSummaryEvent(
+                    summary_text="",
+                    opaque_signature_omitted=True,
+                    model=model_id,
+                    timestamp=ts,
+                    turn_index=max(0, self.turn_index),
+                    provenance=ProvenanceRef(
+                        source_harness="opencode",
+                        source_session_id=self.session_id,
+                        record_index=rec_idx,
+                        native_record_type="provider_state_stripped",
+                    ),
+                )
+            )
+
+        msg_id = str(msg.get("id") or "")
+        for b_idx, block in enumerate(_as_list(msg.get("content"))):
+            if isinstance(block, Mapping):
+                self._handle_assistant_block(rec_idx, b_idx, block, model_id, provider_id, ts, msg_id)
+
+    def handle_v2_control_or_shell(self, rec_idx: int, mtype: str, msg: Mapping[str, object]) -> None:
+        ts = _ms_to_iso(_as_map(msg.get("time")).get("created"))
+        if mtype == "compaction":
+            self.events.append(
+                CompactionEvent(
+                    summary_text=str(msg.get("summary") or ""),
+                    recent_context=str(msg.get("recent") or ""),
+                    auto=(msg.get("reason") != "manual"),
+                    timestamp=ts,
+                    turn_index=max(0, self.turn_index),
+                    provenance=ProvenanceRef(
+                        source_harness="opencode",
+                        source_session_id=self.session_id,
+                        record_index=rec_idx,
+                        native_record_type="compaction",
+                    ),
+                )
+            )
+        elif mtype == "model-switched":
+            new_m, _ = _model_ref(msg.get("model"))
+            prev_m, _ = _model_ref(msg.get("previous"))
+            if new_m:
+                self.current_model = new_m
+                self.events.append(
+                    StateSwitchEvent(
+                        switch_type="model",
+                        previous_value=prev_m,
+                        new_value=new_m,
+                        timestamp=ts,
+                        turn_index=max(0, self.turn_index),
+                        provenance=ProvenanceRef(
+                            source_harness="opencode",
+                            source_session_id=self.session_id,
+                            record_index=rec_idx,
+                            native_record_type="model-switched",
+                        ),
+                    )
+                )
+        elif mtype == "agent-switched":
+            agent = str(msg.get("agent") or "")
+            if agent:
+                self.current_agent = agent
+                prev_raw = msg.get("previous")
+                self.events.append(
+                    StateSwitchEvent(
+                        switch_type="agent_mode",
+                        previous_value=str(prev_raw) if isinstance(prev_raw, str) else None,
+                        new_value=agent,
+                        timestamp=ts,
+                        turn_index=max(0, self.turn_index),
+                        provenance=ProvenanceRef(
+                            source_harness="opencode",
+                            source_session_id=self.session_id,
+                            record_index=rec_idx,
+                            native_record_type="agent-switched",
+                        ),
+                    )
+                )
+        elif mtype == "location-switched":
+            new_cwd = _location_path(msg.get("location"))
+            prev_cwd = _location_path(_as_map(msg.get("previous")).get("location"))
+            if new_cwd:
+                self.current_cwd = new_cwd
+                self.events.append(
+                    StateSwitchEvent(
+                        switch_type="cwd",
+                        previous_value=prev_cwd,
+                        new_value=new_cwd,
+                        timestamp=ts,
+                        turn_index=max(0, self.turn_index),
+                        provenance=ProvenanceRef(
+                            source_harness="opencode",
+                            source_session_id=self.session_id,
+                            record_index=rec_idx,
+                            native_record_type="location-switched",
+                        ),
+                    )
+                )
+        elif mtype == "shell":
+            out_map = _as_map(msg.get("output"))
+            exit_code = msg.get("exit")
+            is_err = msg.get("status") == "killed" or (isinstance(exit_code, int) and exit_code != 0)
+            self.events.append(
+                ToolExchangeEvent(
+                    call_id=str(msg.get("shellID") or f"sh_{rec_idx}"),
+                    tool_name="opencode_shell",
+                    source_harness="opencode",
+                    arguments_json=json.dumps({"command": str(msg.get("command") or "")}, ensure_ascii=False, separators=(",", ":")),
+                    output_text=str(out_map.get("output") or ""),
+                    is_error=is_err,
+                    timestamp=ts,
+                    turn_index=max(0, self.turn_index),
+                    provenance=ProvenanceRef(
+                        source_harness="opencode",
+                        source_session_id=self.session_id,
+                        record_index=rec_idx,
+                        native_record_type="shell",
+                    ),
+                )
+            )
+
+    def _handle_legacy_part(
+        self,
+        rec_idx: int,
+        b_idx: int,
+        part: Mapping[str, object],
+        model_id: str | None,
+        provider_id: str | None,
+        ts: str | None,
+    ) -> None:
+        ptype = part.get("type")
+        if ptype == "reasoning":
+            self.events.append(
+                ReasoningSummaryEvent(
+                    summary_text=str(part.get("text") or ""),
+                    opaque_signature_omitted=_has_opaque_state(part),
+                    model=model_id,
+                    timestamp=ts,
+                    turn_index=max(0, self.turn_index),
+                    provenance=ProvenanceRef(
+                        source_harness="opencode",
+                        source_session_id=self.session_id,
+                        record_index=rec_idx,
+                        block_index=b_idx,
+                        native_record_type="legacy_reasoning",
+                    ),
+                )
+            )
+        elif ptype == "tool":
+            st = _as_map(part.get("state"))
+            out_str = str(st.get("output") or st.get("error") or "")
+            src_h, dec_tool, clean_out = decode_tool_name(
+                str(part.get("tool") or "tool"), "opencode", out_str
+            )
+            self.events.append(
+                ToolExchangeEvent(
+                    call_id=str(part.get("callID") or f"oc-leg-{rec_idx}-{b_idx}"),
+                    tool_name=dec_tool,
+                    source_harness=src_h,
+                    arguments_json=_canonical_args(st.get("input", {})),
+                    output_text=clean_out,
+                    is_error=(st.get("status") == "error"),
+                    timestamp=ts,
+                    turn_index=max(0, self.turn_index),
+                    provenance=ProvenanceRef(
+                        source_harness="opencode",
+                        source_session_id=self.session_id,
+                        record_index=rec_idx,
+                        block_index=b_idx,
+                        native_record_type="legacy_tool",
+                    ),
+                )
+            )
+        elif ptype == "text":
+            cleaned = self._absorb_embedded(str(part.get("text") or ""), max(0, self.turn_index))
+            if cleaned:
+                self.events.append(
+                    AssistantMessageEvent(
+                        text=cleaned,
+                        model=model_id,
+                        provider=provider_id,
+                        timestamp=ts,
+                        turn_index=max(0, self.turn_index),
+                        provenance=ProvenanceRef(
+                            source_harness="opencode",
+                            source_session_id=self.session_id,
+                            record_index=rec_idx,
+                            block_index=b_idx,
+                            native_record_type="legacy_assistant",
+                        ),
+                    )
+                )
+
+    def handle_legacy_message(self, rec_idx: int, msg: Mapping[str, object]) -> None:
+        info = _as_map(msg.get("info"))
+        parts = _as_list(msg.get("parts"))
+        role = str(info.get("role") or "")
+        ts = _ms_to_iso(_as_map(info.get("time")).get("created"))
+        if role == "user":
+            texts = [str(p.get("text") or "") for p in parts if isinstance(p, Mapping) and p.get("type") == "text"]
+            next_turn = max(0, self.turn_index + 1)
+            cleaned = self._absorb_embedded("\n".join(texts), next_turn)
+            self.turn_index = next_turn
+            self.events.append(
+                UserMessageEvent(
+                    text=cleaned,
+                    timestamp=ts,
+                    turn_index=next_turn,
+                    provenance=ProvenanceRef(
+                        source_harness="opencode",
+                        source_session_id=self.session_id,
+                        record_index=rec_idx,
+                        native_record_type="legacy_user",
+                    ),
+                )
+            )
+            return
+
+        model_id = str(info.get("modelID") or "") or None
+        provider_id = str(info.get("providerID") or "") or None
+        if model_id and self.primary_model is None:
+            self.primary_model = model_id
+        if provider_id and self.primary_provider is None:
+            self.primary_provider = provider_id
+        for b_idx, part in enumerate(parts):
+            if isinstance(part, Mapping):
+                self._handle_legacy_part(rec_idx, b_idx, part, model_id, provider_id, ts)
+
+
+def _child_to_subagent_run(
+    parent_session_id: str,
+    child_id: str,
+    child_bundle: Mapping[str, object],
+    rec_index: int,
+    turn_index: int,
+) -> SubagentRunEvent:
+    child_session = parse_opencode_bundle(
+        bundle=child_bundle,
+        source_path=f"opencode-child:{child_id}",
+        source_sha256="0" * 64,
+        children=(),
+    )
+    prompt = next(
+        (ev.text for ev in child_session.events if isinstance(ev, UserMessageEvent)),
+        child_session.title or child_id,
+    )
+    final_output = next(
+        (ev.text for ev in reversed(child_session.events) if isinstance(ev, AssistantMessageEvent)),
+        "",
+    )
+    steps = tuple(
+        SubagentStepSummary(
+            tool_name=ev.tool_name,
+            arguments_preview=ev.arguments_json[:160],
+            output_preview=ev.output_text[:160],
+            is_error=ev.is_error,
+        )
+        for ev in child_session.events
+        if isinstance(ev, ToolExchangeEvent)
+    )
+    status: Literal["completed", "failed"] = "failed" if any(s.is_error for s in steps) and not final_output else "completed"
+    return SubagentRunEvent(
+        subagent_id=child_id,
+        role_or_name=child_session.title or "opencode-subagent",
+        model=child_session.primary_model,
+        prompt=prompt,
+        status=status,
+        tool_steps=steps,
+        final_output=final_output,
+        timestamp=child_session.started_at,
+        completed_at=child_session.updated_at,
+        turn_index=turn_index,
+        provenance=ProvenanceRef(
+            source_harness="opencode",
+            source_session_id=parent_session_id,
+            record_index=rec_index,
+            native_record_type="opencode_child_session",
+            native_id=child_id,
+        ),
+    )
+
+
+def parse_opencode_bundle(
+    bundle: Mapping[str, object],
+    source_path: str,
+    source_sha256: str,
+    children: Sequence[tuple[str, Mapping[str, object]]] = (),
+) -> CanonicalSession:
+
+    """
+
+    Parse an OpenCode 2.0 `SessionTransfer.Data` dictionary or legacy 1.x export into a `CanonicalSession`.
+
+
+    Parameters
+    ----------
+    bundle : Mapping[str, object]
+        Parsed OpenCode JSON dictionary containing `info` and `messages`.
+    source_path : str
+        Originating file path or `opencode.db#<session_id>` locator.
+    source_sha256 : str
+        SHA-256 hex digest of the originating JSON or DB payload.
+    children : Sequence[tuple[str, Mapping[str, object]]]
+        Direct child subagent bundles linked via `parentID`.
+
+
+    Returns
+    -------
+    session : CanonicalSession
+        Ordered canonical session ready for normalization and cross-harness emission.
+
+
+    Raises
+    ------
+    CorruptSessionError
+        When the bundle lacks required `info` or `messages` structures.
+
+    """
+
+    info = bundle.get("info")
+    messages = bundle.get("messages")
+    if not isinstance(info, Mapping) or not isinstance(messages, list):
+        raise CorruptSessionError(f"OpenCode payload missing info/messages: {source_path}")
+
+    session_id = str(info.get("id") or Path(source_path).stem)
+    cwd = _location_path(info.get("location")) or (
+        str(info["directory"]) if isinstance(info.get("directory"), str) else None
+    )
+    title_raw = info.get("title")
+    title = str(title_raw).strip() if isinstance(title_raw, str) and title_raw.strip() else None
+    t_info = _as_map(info.get("time"))
+    started_at = _ms_to_iso(t_info.get("created"))
+    updated_at = _ms_to_iso(t_info.get("updated")) or started_at
+
+    parser = _OpenCodeParser(session_id=session_id)
+    parser.current_cwd = cwd
+    for idx, msg in enumerate(messages):
+        if not isinstance(msg, Mapping):
+            continue
+        if "info" in msg and "parts" in msg:
+            parser.handle_legacy_message(idx, msg)
+        else:
+            mtype = str(msg.get("type") or "")
+            if mtype == "user":
+                parser.handle_v2_user(idx, msg)
+            elif mtype == "assistant":
+                parser.handle_v2_assistant(idx, msg)
+            elif mtype in {"compaction", "model-switched", "agent-switched", "location-switched", "shell"}:
+                parser.handle_v2_control_or_shell(idx, mtype, msg)
+
+    for c_idx, (cid, child_bundle) in enumerate(children):
+        if cid not in parser.consumed_subagents:
+            parser.events.append(
+                _child_to_subagent_run(
+                    parent_session_id=session_id,
+                    child_id=cid,
+                    child_bundle=child_bundle,
+                    rec_index=len(messages) + c_idx,
+                    turn_index=max(0, parser.turn_index),
+                )
+            )
+
+    explicit_switches = {
+        (ev.switch_type, ev.new_value)
+        for ev in parser.events
+        if isinstance(ev, StateSwitchEvent) and id(ev) not in parser.inferred_switch_ids
+    }
+    filtered_events = tuple(
+        ev
+        for ev in parser.events
+        if not (
+            isinstance(ev, StateSwitchEvent)
+            and id(ev) in parser.inferred_switch_ids
+            and (ev.switch_type, ev.new_value) in explicit_switches
+        )
+    )
+    return CanonicalSession(
+        session_id=session_id,
+        source_harness="opencode",
+        source_path=source_path,
+        source_sha256=source_sha256,
+        cwd=cwd,
+        title=title,
+        started_at=started_at,
+        updated_at=updated_at,
+        origin_chain=tuple(parser.origins),
+        primary_model=parser.primary_model,
+        primary_provider=parser.primary_provider,
+        events=filtered_events,
+        raw_record_count=len(messages),
+    )
+
+
+def read_opencode_bundle_file(path: Path, max_source_bytes: int) -> CanonicalSession:
+
+    """
+
+    Read and parse an OpenCode standalone `.json` session bundle from disk cleanly.
+
+
+    Parameters
+    ----------
+    path : Path
+        Filesystem path to the OpenCode bundle JSON file.
+    max_source_bytes : int
+        Maximum permitted file byte limit.
+
+
+    Returns
+    -------
+    session : CanonicalSession
+        Parsed canonical session derived from the JSON bundle.
+
+
+    Raises
+    ------
+    CorruptSessionError
+        When the file cannot be read, parsed as JSON, or fails schema validation.
+
+    """
+
+    raw, sha_hex = read_bounded_bytes(path, max_source_bytes=max_source_bytes)
+    try:
+        loaded = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise CorruptSessionError(f"Invalid OpenCode bundle JSON in {path}: {exc}") from exc
+    if not isinstance(loaded, Mapping):
+        raise CorruptSessionError(f"OpenCode bundle root must be a JSON object: {path}")
+    return parse_opencode_bundle(
+        bundle=loaded,
+        source_path=str(path),
+        source_sha256=sha_hex,
+    )

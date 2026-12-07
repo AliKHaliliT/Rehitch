@@ -1,0 +1,173 @@
+{
+  "schemaVersion": "v2",
+  "info": {
+    "id": "ses_88888888888848888888888888888888",
+    "title": "OpenCode Auth & Lock Review",
+    "location": {
+      "type": "directory",
+      "path": "/workspace/demo"
+    },
+    "time": {
+      "created": 1796637600000,
+      "updated": 1796637660000
+    }
+  },
+  "messages": [
+    {
+      "id": "msg_0001",
+      "type": "user",
+      "time": {
+        "created": 1796637600000
+      },
+      "text": "Review the OpenCode session locking diagram and check tests.",
+      "files": [
+        {
+          "name": "diagram.png",
+          "mime": "image/png",
+          "data": "c3ludGhldGljLXBuZw==",
+          "source": {
+            "type": "inline"
+          }
+        }
+      ]
+    },
+    {
+      "id": "msg_0002",
+      "type": "assistant",
+      "time": {
+        "created": 1796637610000,
+        "completed": 1796637615000
+      },
+      "model": {
+        "id": "opencode-sonnet-4",
+        "providerID": "anthropic"
+      },
+      "agent": "build",
+      "providerState": {
+        "signature": "FAKE_OPENCODE_PROV_STATE_MSG"
+      },
+      "content": [
+        {
+          "type": "reasoning",
+          "text": "Checking lock acquisition order across adapters.",
+          "providerState": {
+            "encrypted": "FAKE_OPENCODE_PROV_STATE_REASONING"
+          }
+        },
+        {
+          "type": "tool",
+          "id": "oc-call-1",
+          "name": "read",
+          "executed": true,
+          "time": {
+            "created": 1796637611000,
+            "completed": 1796637612000
+          },
+          "state": {
+            "status": "completed",
+            "input": {
+              "path": "src/lock.py"
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "Lock acquired cleanly."
+              }
+            ],
+            "providerState": {
+              "opaque": "FAKE_OPENCODE_PROV_STATE_TOOL"
+            }
+          }
+        },
+        {
+          "type": "text",
+          "text": "Confirmed initial lock flow."
+        }
+      ]
+    },
+    {
+      "id": "msg_0003",
+      "type": "model-switched",
+      "time": {
+        "created": 1796637620000
+      },
+      "model": {
+        "id": "opencode-opus-4",
+        "providerID": "anthropic"
+      },
+      "previous": {
+        "id": "opencode-sonnet-4",
+        "providerID": "anthropic"
+      }
+    },
+    {
+      "id": "msg_0004",
+      "type": "agent-switched",
+      "time": {
+        "created": 1796637621000
+      },
+      "agent": "plan",
+      "previous": "build"
+    },
+    {
+      "id": "msg_0005",
+      "type": "shell",
+      "time": {
+        "created": 1796637625000
+      },
+      "shellID": "sh_01",
+      "command": "pytest -q",
+      "status": "exited",
+      "exit": 0,
+      "output": {
+        "output": "12 passed",
+        "cursor": 0,
+        "size": 9,
+        "truncated": false
+      }
+    },
+    {
+      "id": "msg_0006",
+      "type": "compaction",
+      "status": "completed",
+      "reason": "auto",
+      "time": {
+        "created": 1796637630000,
+        "completed": 1796637630000
+      },
+      "model": {
+        "id": "opencode-opus-4",
+        "providerID": "anthropic"
+      },
+      "summary": "Earlier lock read checks passed.",
+      "recent": ""
+    },
+    {
+      "id": "msg_0007",
+      "type": "user",
+      "time": {
+        "created": 1796637640000
+      },
+      "text": "Summarize final lock status."
+    },
+    {
+      "id": "msg_0008",
+      "type": "assistant",
+      "time": {
+        "created": 1796637645000,
+        "completed": 1796637650000
+      },
+      "model": {
+        "id": "opencode-opus-4",
+        "providerID": "anthropic"
+      },
+      "agent": "plan",
+      "content": [
+        {
+          "type": "text",
+          "text": "All lock checks and tests are passing."
+        }
+      ]
+    }
+  ]
+}

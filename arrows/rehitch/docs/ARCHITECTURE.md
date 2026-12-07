@@ -1,6 +1,6 @@
 # Architecture
 
-`rehitch` follows a hexagonal layout built inside `src/rehitch/` behind `import-linter` layer contracts. Phase 4 adds the bidirectional Google Antigravity adapter alongside bounded pure-Python protobuf wire codecs and brain/knowledge store readers.
+`rehitch` follows a hexagonal layout built inside `src/rehitch/` behind `import-linter` layer contracts. Phase 5 adds the OpenCode adapter alongside full sixteen-route and multi-hop transfer verification.
 
 ## Layout
 
@@ -65,7 +65,8 @@ rehitch/
 │           ├── harnesses/
 │           │   ├── antigravity/ # Antigravity protobuf wire codec, SQLite WAL reader/installer, brain & knowledge IO
 │           │   ├── claude/ # Claude Code graph walker, subagent, todo/plan, memory, reader/writer
-│           │   └── codex/  # OpenAI Codex dual-mode rollout reader, subagent, memory, writer
+│           │   ├── codex/  # OpenAI Codex dual-mode rollout reader, subagent, memory, writer
+│           │   └── opencode/ # OpenCode read-only SQLite reader, v2 bundle codec, and CLI bridge
 │           └── registry/   # Harness adapter registry and plugin wiring
 └── tests/
     ├── fixtures/           # Synthetic linguist-generated transcripts for offline test suites
@@ -82,8 +83,10 @@ rehitch/
             │   │   │   └── test_antigravity_adapter.py
             │   │   ├── claude/
             │   │   │   └── test_claude_adapter.py
-            │   │   └── codex/
-            │   │       └── test_codex_adapter.py
+            │   │   ├── codex/
+            │   │   │   └── test_codex_adapter.py
+            │   │   └── opencode/
+            │   │       └── test_opencode_adapter.py
             │   └── registry/
             │       └── test_harness_registry.py
             └── services/
@@ -107,4 +110,4 @@ All tests run strictly offline under `pytest-socket` (`--allow-hosts=127.0.0.1,:
 - Package door and logging hygiene: [package root](../src/rehitch/__init__.py)
 - Domain schema definitions: [event schemas](../src/rehitch/domain/schemas/events/event.py)
 - Service docstring rhythm and orchestrator: [transfer service](../src/rehitch/services/transfer/transfer_service.py)
-- Harness adapter architecture: [Claude adapter](../src/rehitch/adapters/harnesses/claude/adapter.py), [Codex adapter](../src/rehitch/adapters/harnesses/codex/adapter.py), and [Antigravity adapter](../src/rehitch/adapters/harnesses/antigravity/adapter.py)
+- Harness adapter architecture: [Claude adapter](../src/rehitch/adapters/harnesses/claude/adapter.py), [Codex adapter](../src/rehitch/adapters/harnesses/codex/adapter.py), [Antigravity adapter](../src/rehitch/adapters/harnesses/antigravity/adapter.py), and [OpenCode adapter](../src/rehitch/adapters/harnesses/opencode/adapter.py)
