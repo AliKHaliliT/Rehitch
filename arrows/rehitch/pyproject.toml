@@ -1,0 +1,120 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "rehitch"
+# An arrow serves an inquiry rather than consumers: it versions no releases.
+version = "0.0.1"
+description = "Cross-harness session converter preserving full chronological provenance across Claude Code, Codex, Antigravity, and OpenCode."
+readme = "README.md"
+# The style's floor rather than a stack binding. The exemplars name a class in its own annotations
+# unquoted, which only deferred annotations allow, so a project on an older interpreter is off the style.
+requires-python = ">=3.14"
+license = "MIT"
+authors = [
+    { name = "Ali Khalili Tazehkandgheshlagh" },
+]
+keywords = [
+    "ai-agents",
+    "session-migration",
+    "claude-code",
+    "codex",
+    "antigravity",
+    "opencode",
+]
+classifiers = [
+    "Intended Audience :: Developers",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.14",
+    "Typing :: Typed",
+]
+dependencies = [
+    "pydantic>=2",
+    # Stack binding: cross-platform interactive terminal prompt picker for the CLI facade.
+    "questionary>=2.0",
+]
+
+[dependency-groups]
+dev = [
+    "hypothesis",
+    "pytest",
+    "pytest-randomly",
+    "pytest-socket",
+    "codespell",
+    "ruff",
+    "mypy",
+    "import-linter",
+]
+
+[project.scripts]
+rehitch = "rehitch.__main__:main"
+
+[project.urls]
+Repository = "https://github.com/AliKHaliliT/rehitch-inquiry"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/rehitch"]
+
+[tool.isort]
+known_first_party = ["rehitch"]
+src_paths = ["src", "tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py314"
+
+[tool.ruff.lint]
+select = ["E", "F", "B", "UP", "Q", "PGH", "PERF", "C4", "S", "RET504", "D101", "D102", "D103", "D107", "C901", "PLR0915", "PLR1702", "T20", "FIX"]
+ignore = ["E501", "S105", "S106"]
+preview = true
+explicit-preview-rules = true
+
+[tool.ruff.lint.mccabe]
+max-complexity = 10
+
+[tool.ruff.lint.pylint]
+max-nested-blocks = 5
+max-statements = 50
+
+[tool.ruff.lint.per-file-ignores]
+"__init__.py" = ["F401"]
+"src/rehitch/domain/interfaces/*.py" = ["D102"]
+"tests/**" = ["D101", "D102", "D103", "D107", "S101"]
+"scripts/*.py" = ["T201"]
+"src/rehitch/facade/cli/*.py" = ["T201"]
+
+[tool.importlinter]
+root_packages = ["rehitch"]
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "The Phase 0 package root stays pure"
+type = "forbidden"
+source_modules = ["rehitch"]
+forbidden_modules = [
+    # Stack binding: terminal prompt UI and SQLite/subprocess IO stay outside the package root door.
+    "questionary",
+    "sqlite3",
+    "subprocess",
+]
+
+[tool.mypy]
+python_version = "3.14"
+strict = true
+explicit_package_bases = true
+mypy_path = "src"
+# Stack binding: domain and facade schemas validate with pydantic.
+plugins = ["pydantic.mypy"]
+implicit_reexport = true
+
+# Stack binding: questionary ships partial stub metadata on some platforms.
+[[tool.mypy.overrides]]
+module = "questionary.*"
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--allow-hosts=127.0.0.1,::1 --allow-unix-socket --import-mode=importlib"
+filterwarnings = ["error"]

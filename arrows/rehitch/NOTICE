@@ -1,0 +1,10 @@
+MIT License: Clean-Room Format Reference Attributions
+
+Copyright (c) 2026 Ali Khalili Tazehkandgheshlagh
+
+`rehitch` is an independent clean-room Python implementation created using `My-Styles` (`Keel` + `Quiver`) architectural templates.
+
+Binary, SQLite, and JSONL schema details across coding harnesses were cross-checked against public documentation and the following MIT-licensed open-source reference repositories (zero runtime dependencies or code copied):
+
+1. `session-migrate` (MIT License): https://github.com/nicobailon/session-migrate (format specifications for Claude Code, OpenAI Codex, Google Antigravity, and OpenCode)
+2. `cli-continues` (MIT License): https://github.com/yossief/cli-continues (parser format notes across terminal AI coding agents)
