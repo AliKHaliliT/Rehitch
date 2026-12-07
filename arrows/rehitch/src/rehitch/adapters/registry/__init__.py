@@ -1,0 +1,1 @@
+from rehitch.adapters.registry.harness_registry import HarnessRegistry

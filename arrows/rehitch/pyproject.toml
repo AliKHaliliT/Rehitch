@@ -87,6 +87,7 @@ max-statements = 50
 
 [tool.importlinter]
 root_packages = [
+    "rehitch.adapters",
     "rehitch.core",
     "rehitch.domain",
     "rehitch.services",
@@ -98,7 +99,8 @@ name = "The core stays inside the ports"
 type = "forbidden"
 source_modules = ["rehitch.domain", "rehitch.services"]
 forbidden_modules = [
-    # Stack binding: terminal prompt UI and SQLite/subprocess IO stay outside domain and services.
+    "rehitch.adapters",
+    # Stack binding: terminal prompt UI and SQLite/subprocess IO stay in adapters and facade.
     "questionary",
     "sqlite3",
     "subprocess",

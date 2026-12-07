@@ -1,6 +1,6 @@
 # Architecture
 
-`rehitch` follows a hexagonal layout built inside `src/rehitch/` behind `import-linter` layer contracts. Phase 1 populates the cross-cutting core helpers, domain exception hierarchy, frozen Pydantic event and transfer schemas, port protocols, and canonical XML provenance formatter.
+`rehitch` follows a hexagonal layout built inside `src/rehitch/` behind `import-linter` layer contracts. Phase 2 implements the normalization pipeline, transfer orchestrator, cross-platform filesystem transaction journal, OS path codecs, and harness registry.
 
 ## Layout
 
@@ -27,7 +27,7 @@ rehitch/
 │   ├── CONVENTIONS.md      # Frozen document species rules
 │   ├── EDITIONS.md         # Frozen edition cutting rules
 │   ├── GATE.md             # Frozen CI verification rules
-│   ├── INVARIANTS.md       # Mechanical and reviewable guarantees
+│   ├── INVARIANTS.md     # Mechanical and reviewable guarantees
 │   ├── LANDING.md          # Frozen landing discipline
 │   ├── LIVING.md           # Frozen living document constraints
 │   ├── PROSE.md            # Frozen prose style law
@@ -55,25 +55,45 @@ rehitch/
 │       │   ├── exceptions/ # Domain exception hierarchy with CLI exit codes
 │       │   ├── interfaces/ # Runtime-checkable port protocols
 │       │   └── schemas/    # Immutable Pydantic domain models
-│       └── services/
-│           └── formatting/ # Base64url XML provenance codec and tool prefixing
+│       ├── services/
+│       │   ├── catalog/    # Catalog refresh and metadata query service
+│       │   ├── formatting/ # Base64url XML provenance codec and tool prefixing
+│       │   ├── normalization/ # Turn-boundary trimmer and offline window fitter
+│       │   └── transfer/   # Atomic transfer pipeline and parity verifier
+│       └── adapters/
+│           ├── filesystem/ # 3-OS path resolution, atomic transaction journal, bounded JSONL
+│           └── registry/   # Harness adapter registry and plugin wiring
 └── tests/
     └── src/
         └── rehitch/
             ├── test_package.py
+            ├── adapters/
+            │   ├── filesystem/
+            │   │   ├── test_atomic_fs.py
+            │   │   ├── test_jsonl_io.py
+            │   │   └── test_os_paths.py
+            │   └── registry/
+            │       └── test_harness_registry.py
             └── services/
-                └── formatting/
-                    └── test_provenance_formatter.py
+                ├── catalog/
+                │   └── test_catalog_service.py
+                ├── formatting/
+                │   └── test_provenance_formatter.py
+                ├── normalization/
+                │   ├── test_turn_boundary.py
+                │   └── test_window_fitter.py
+                └── transfer/
+                    └── test_transfer_service.py
 ```
 
 ## Testing
 
-All tests run strictly offline under `pytest-socket` (`--allow-hosts=127.0.0.1,::1 --allow-unix-socket`), deterministically randomized by `pytest-randomly`, and with zero runtime module patching or mocking. Serialization and provenance round-trips are exercised using derandomized Hypothesis property strategies.
+All tests run strictly offline under `pytest-socket` (`--allow-hosts=127.0.0.1,::1 --allow-unix-socket`), deterministically randomized by `pytest-randomly`, and with zero runtime module patching or mocking. Transfer pipeline tests inject hand-written in-memory `IHarnessAdapter` and `ICatalogStore` implementations through constructors and explicit environment mappings.
 
 ## Exemplars
 
 - Package door and logging hygiene: [package root](../src/rehitch/__init__.py)
-- Subpackage re-export door: [events door](../src/rehitch/domain/schemas/events/__init__.py)
 - Domain schema definitions: [event schemas](../src/rehitch/domain/schemas/events/event.py)
 - Port protocol contract: [harness protocol](../src/rehitch/domain/interfaces/harness.py)
-- Service docstring rhythm and property testing: [provenance formatter](../src/rehitch/services/formatting/provenance_formatter.py) and [provenance tests](../tests/src/rehitch/services/formatting/test_provenance_formatter.py)
+- Normalization and orchestrator services: [turn boundary](../src/rehitch/services/normalization/turn_boundary.py) and [transfer service](../src/rehitch/services/transfer/transfer_service.py)
+- Filesystem transaction journal: [atomic filesystem](../src/rehitch/adapters/filesystem/atomic_fs.py)

@@ -1,0 +1,270 @@
+import os
+import tempfile
+import uuid
+from collections.abc import Callable
+from pathlib import Path
+
+from rehitch.core.logging import get_package_logger
+from rehitch.domain.exceptions import TargetConflictError
+from rehitch.domain.interfaces import ITransactionJournal
+
+
+class FileTransactionJournal(ITransactionJournal):
+
+    """
+
+    Cross-platform atomic filesystem journal supporting exclusive writes, backups, and rollback.
+
+    """
+
+    def __init__(self, archive_dir: Path) -> None:
+
+        """
+
+        Initialize an isolated filesystem transaction journal for one transfer.
+
+
+        Parameters
+        ----------
+        archive_dir : Path
+            Directory holding overflow Markdown archives created during fitting.
+
+
+        Returns
+        -------
+        None.
+
+
+        Raises
+        ------
+        None.
+
+        """
+
+        self._archive_dir = archive_dir
+        self._logger = get_package_logger("adapters.filesystem")
+        self._created: list[Path] = []
+        self._backups: list[tuple[Path, Path]] = []
+        self._cleanups: list[Callable[[], None]] = []
+        self._committed = False
+
+    def _write_atomic(self, target: Path, data: bytes) -> None:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                dir=str(target.parent),
+                prefix=".rehitch-tmp-",
+                delete=False,
+            ) as handle:
+                tmp_path = Path(handle.name)
+                handle.write(data)
+                handle.flush()
+                os.fsync(handle.fileno())
+            if os.name != "nt":
+                os.chmod(tmp_path, 0o600)
+            tmp_path.replace(target)
+            tmp_path = None
+        finally:
+            if tmp_path is not None and tmp_path.exists():
+                tmp_path.unlink(missing_ok=True)
+
+    def write_bytes_exclusive(self, path: str, data: bytes) -> None:
+
+        """
+
+        Atomically write `data` to `path` only if `path` does not already exist.
+
+
+        Parameters
+        ----------
+        path : str
+            Destination file path to create exclusively.
+        data : bytes
+            Raw UTF-8 or binary bytes to write atomically.
+
+
+        Returns
+        -------
+        None.
+
+
+        Raises
+        ------
+        TargetConflictError
+            When `path` already exists on disk.
+
+        """
+
+        target = Path(path)
+        if target.exists():
+            raise TargetConflictError(f"Target path already exists: {path}")
+        self._write_atomic(target, data)
+        self._created.append(target)
+
+    def replace_bytes_with_backup(self, path: str, data: bytes) -> None:
+
+        """
+
+        Atomically replace `path`, preserving a restorable backup if it already exists.
+
+
+        Parameters
+        ----------
+        path : str
+            Destination file path to create or replace.
+        data : bytes
+            Replacement bytes written through temporary file staging.
+
+
+        Returns
+        -------
+        None.
+
+
+        Raises
+        ------
+        None.
+
+        """
+
+        target = Path(path)
+        if target.exists():
+            backup = target.with_name(f"{target.name}.rehitch-bak-{uuid.uuid4().hex[:8]}")
+            self._write_atomic(backup, target.read_bytes())
+            self._backups.append((backup, target))
+        else:
+            self._created.append(target)
+        self._write_atomic(target, data)
+
+    def write_archive(self, archive_name: str, content: str) -> str:
+
+        """
+
+        Persist full overflow transcript Markdown in `archive_dir` under a rollback-safe path.
+
+
+        Parameters
+        ----------
+        archive_name : str
+            Suggested filename stem inside `archive_dir`.
+        content : str
+            Full UTF-8 archival Markdown body.
+
+
+        Returns
+        -------
+        archive_path : str
+            Absolute filesystem path of the written archival file.
+
+
+        Raises
+        ------
+        None.
+
+        """
+
+        safe_name = Path(archive_name).name
+        candidate = self._archive_dir / safe_name
+        if candidate.exists():
+            stem = candidate.stem
+            suffix = candidate.suffix or ".md"
+            candidate = self._archive_dir / f"{stem}-{uuid.uuid4().hex[:8]}{suffix}"
+        self._write_atomic(candidate, content.encode("utf-8"))
+        self._created.append(candidate)
+        return str(candidate)
+
+    def register_cleanup(self, callback: Callable[[], None]) -> None:
+
+        """
+
+        Register a rollback callback invoked if the transfer is aborted or rolled back.
+
+
+        Parameters
+        ----------
+        callback : Callable[[], None]
+            Zero-argument cleanup callable executed in LIFO order upon rollback.
+
+
+        Returns
+        -------
+        None.
+
+
+        Raises
+        ------
+        None.
+
+        """
+
+        self._cleanups.append(callback)
+
+    def commit(self) -> None:
+
+        """
+
+        Finalize the transaction by deleting temporary rollback backups.
+
+
+        Parameters
+        ----------
+        None.
+
+
+        Returns
+        -------
+        None.
+
+
+        Raises
+        ------
+        None.
+
+        """
+
+        for backup, _ in self._backups:
+            backup.unlink(missing_ok=True)
+        self._backups.clear()
+        self._created.clear()
+        self._cleanups.clear()
+        self._committed = True
+
+    def rollback(self) -> None:
+
+        """
+
+        Revert all created targets, restore backups byte for byte, and invoke registered cleanups.
+
+
+        Parameters
+        ----------
+        None.
+
+
+        Returns
+        -------
+        None.
+
+
+        Raises
+        ------
+        None.
+
+        """
+
+        if self._committed:
+            return
+        for callback in reversed(self._cleanups):
+            try:
+                callback()
+            except Exception as exc:
+                self._logger.warning("Cleanup callback failed during rollback: %s", exc)
+        for backup, target in reversed(self._backups):
+            if backup.exists():
+                backup.replace(target)
+        for created in reversed(self._created):
+            created.unlink(missing_ok=True)
+        self._backups.clear()
+        self._created.clear()
+        self._cleanups.clear()
