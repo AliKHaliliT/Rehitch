@@ -40,4 +40,5 @@ Run all five commands inside `arrows/rehitch/` before landing a branch on `main`
 | [0003. Cut transfers at the last settled turn boundary](docs/decisions/0003-cut-transfers-at-the-last-settled-turn-boundary.md) | record | Settled-turn cutoff and incomplete tool trimming |
 | [0004. Archive overflow turns offline instead of LLM summary](docs/decisions/0004-archive-overflow-turns-offline-instead-of-llm-summary.md) | record | Offline token fitting and Markdown overflow archival |
 | [0005. Import OpenCode bundles via public CLI and never write private SQLite tables](docs/decisions/0005-import-opencode-via-public-cli-not-direct-sqlite.md) | record | Read-only OpenCode SQLite and CLI bundle imports |
+| [0006. Test stated invariants across all sixteen routes and three operating systems](docs/decisions/0006-test-invariants-across-sixteen-routes-and-three-oses.md) | record | Cross-route matrix, chain, and OS codec verification law |
 | [inherited decisions](docs/inherited/) | record | Frozen upstream `Keel` decision records `0001` through `0147` |
