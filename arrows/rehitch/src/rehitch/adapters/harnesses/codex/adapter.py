@@ -92,6 +92,18 @@ class CodexAdapter(IHarnessAdapter):
 
     Bidirectional harness adapter reading and writing OpenAI Codex rollout sessions.
 
+
+    Usage
+    -----
+    Point at a Codex home directory (or omit to resolve the host default) and call
+    `list_sessions`, `read_session`, or `write_session`.
+    ```python
+    from rehitch.adapters.harnesses.codex import CodexAdapter
+
+    adapter = CodexAdapter()
+    sessions = adapter.list_sessions()
+    ```
+
     """
 
     def __init__(self, codex_home: Path | None = None, config: RehitchConfig | None = None) -> None:
@@ -140,7 +152,7 @@ class CodexAdapter(IHarnessAdapter):
 
         Returns
         -------
-        harness : HarnessId
+        HarnessId
             Literal `"codex"`.
 
 
@@ -312,7 +324,7 @@ class CodexAdapter(IHarnessAdapter):
 
         Returns
         -------
-        session : CanonicalSession
+        CanonicalSession
             Canonical timeline parsed from Codex records and sidecars.
 
 
@@ -363,7 +375,7 @@ class CodexAdapter(IHarnessAdapter):
 
         Returns
         -------
-        written : WrittenTarget
+        WrittenTarget
             Created rollout path, sidecars, and `codex resume` command.
 
 

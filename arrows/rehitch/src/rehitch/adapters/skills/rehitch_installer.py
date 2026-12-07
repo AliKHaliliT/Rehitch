@@ -52,6 +52,18 @@ class RehitchSkillInstaller(ISkillInstaller):
 
     Managed installer creating and safely uninstalling `/rehitch` `SKILL.md` files across harnesses.
 
+
+    Usage
+    -----
+    Instantiate with resolved host paths and call `install_all` or
+    `uninstall_all`; unmanaged user files lacking the sentinel comment stay untouched.
+    ```python
+    from rehitch.adapters.skills import RehitchSkillInstaller
+
+    installer = RehitchSkillInstaller()
+    actions = installer.install_all(dry_run=True)
+    ```
+
     """
 
     def __init__(self, paths: RehitchPaths | None = None) -> None:

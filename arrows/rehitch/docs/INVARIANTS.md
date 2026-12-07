@@ -1,11 +1,15 @@
 # Invariants
 
+What must stay true about this product, one row per claim, each bound to the holder that refuses a violation and graded by what its green is worth. The rulebook's section on the invariants ledger defines the columns and the five rungs; the docs audit holds that every holder is in the tree and prints every claim held by review alone on every run, and whether a claim is true stays with review.
+
 | Claim | Held by | Rung |
-|---|---|---|
+| --- | --- | --- |
 | A word spelled in the other variety in living prose is named on every run where codespell is installed. | `scripts/audit_docs.py` "en-GB_to_en-US" | advised |
 | No tracked text file carries an invisible character, a generated file apart. | `scripts/audit_docs.py` "check_invisible" | impossible |
+| No tracked text file holds a byte outside UTF-8, a generated file apart. | `scripts/audit_docs.py` "check_encoding" | impossible |
 | No comment in the tree defers work with a marker. | `pyproject.toml` "FIX" | impossible |
 | The domain and the services never import the facade, an adapter, questionary, sqlite3, or subprocess. | `pyproject.toml` "The core stays inside the ports" | impossible |
+| Dependencies point one way, from the facade through the services to the domain, never back. | `pyproject.toml` "The Dependency Rule points one way" | impossible |
 | No module in the package imports a Unix-only standard-library module. | `tests/src/rehitch/test_package.py` "test_no_module_imports_a_unix_only_stdlib_module" | listed cases |
 | No suite replaces a collaborator by patching a module's internals. | `scripts/audit_docs.py` "module mocking is banned" | impossible |
 | Every `<rehitch-origin>` and `<rehitch-event>` block unwraps back to its exact domain event across multi-hop conversions without nested wrapping. | `tests/src/rehitch/services/formatting/test_provenance_formatter.py` "test_property_rehitch_blocks_round_trip_without_nesting" | generated cases |
@@ -13,5 +17,10 @@
 | Every unfinished trailing tool call or dangling user prompt is trimmed to a settled turn boundary with an explicit interrupted-turn marker. | `tests/src/rehitch/services/normalization/test_turn_boundary.py` "test_property_normalized_timeline_ends_on_settled_turn" | generated cases |
 | A failed post-write verification rolls back every created file and restores every modified backup byte for byte. | `tests/src/rehitch/services/transfer/test_transfer_service.py` "test_failed_verification_rolls_back_all_target_writes" | listed cases |
 | Private or cryptographic reasoning signatures never enter a written target session on any of the sixteen routes. | `tests/src/rehitch/services/transfer/test_transfer_service.py` "test_all_sixteen_routes_strip_cryptographic_signatures" | listed cases |
+| A broken plugin candidate found during discovery is logged and skipped, never fatal. | `tests/src/rehitch/adapters/registry/test_harness_registry.py` "test_broken_plugin_candidate_is_logged_and_skipped_without_failing" | listed cases |
+| Invalid port injections into the fluent builder fail immediately with TypeError at wiring time. | `tests/src/rehitch/facade/engine/test_engine.py` "test_builder_rejects_invalid_port_injections_at_wiring_time" | listed cases |
 | An upstream entry carries no address, URL, email, or absolute path. | `scripts/audit_docs.py` "check_upstream_entry" | impossible |
-| Architecture and invariants prose reflect verified on-disk modules rather than planned symbols. | review | review |
+| An aligned project keeps a record that names its commit, the files its style carries verbatim as the alignment left them, and its alignment within the horizon or postponed in writing by an entry that names the aligned commit. | `scripts/audit_docs.py` "check_alignment" | impossible |
+| A project whose last commit carries its style's records carries its upstream file. | `scripts/audit_docs.py` "check_upstream_kept" | impossible |
+| An edition below the snapshot holds no path the workshop withholds, and its silent version names nothing of the style. | `scripts/cut_edition.py` "prove_silent" | listed cases |
+| A file stripped for an edition differs from its source in comments and docstrings alone. | `scripts/cut_edition.py` "prove_strips" | listed cases |

@@ -592,7 +592,7 @@ def parse_opencode_bundle(
 
     Returns
     -------
-    session : CanonicalSession
+    CanonicalSession
         Ordered canonical session ready for normalization and cross-harness emission.
 
 
@@ -694,7 +694,7 @@ def read_opencode_bundle_file(path: Path, max_source_bytes: int) -> CanonicalSes
 
     Returns
     -------
-    session : CanonicalSession
+    CanonicalSession
         Parsed canonical session derived from the JSON bundle.
 
 

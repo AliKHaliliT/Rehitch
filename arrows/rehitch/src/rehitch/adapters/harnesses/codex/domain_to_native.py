@@ -278,7 +278,7 @@ def write_codex_session(
 
     Returns
     -------
-    written : WrittenTarget
+    WrittenTarget
         Rollout file path, sidecars, UUIDv4 target ID, and `codex resume` command.
 
 

@@ -1,9 +1,12 @@
 from collections.abc import Callable
 
+from rehitch.core.logging import get_package_logger
 from rehitch.core.plugins import discover_adapter_entry_points
 from rehitch.domain.exceptions import SessionNotFoundError
 from rehitch.domain.interfaces import IHarnessAdapter
 from rehitch.domain.schemas.provenance import HarnessId
+
+logger = get_package_logger("adapters.registry")
 
 
 class HarnessRegistry:
@@ -11,6 +14,20 @@ class HarnessRegistry:
     """
 
     Registry holding built-in and entry-point harness adapters keyed by canonical identifier.
+
+
+    Usage
+    -----
+    Register built-in adapters explicitly or discover third-party entry points
+    with per-plugin fault isolation.
+    ```python
+    from rehitch.adapters.harnesses.claude import ClaudeAdapter
+    from rehitch.adapters.registry import HarnessRegistry
+
+    registry = HarnessRegistry()
+    registry.register(ClaudeAdapter())
+    adapter = registry.get("claude")
+    ```
 
     """
 
@@ -59,10 +76,13 @@ class HarnessRegistry:
 
         Raises
         ------
-        None.
+        TypeError
+            If `adapter` does not implement `IHarnessAdapter`.
 
         """
 
+        if not isinstance(adapter, IHarnessAdapter):
+            raise TypeError(f"adapter must implement IHarnessAdapter. Received: {adapter} with type {type(adapter)}")
         self._adapters[adapter.harness_id()] = adapter
 
     def get(self, harness_id: HarnessId) -> IHarnessAdapter:
@@ -80,7 +100,7 @@ class HarnessRegistry:
 
         Returns
         -------
-        adapter : IHarnessAdapter
+        IHarnessAdapter
             Registered adapter implementation.
 
 
@@ -163,7 +183,7 @@ class HarnessRegistry:
 
         Returns
         -------
-        adapter : IHarnessAdapter | None
+        IHarnessAdapter | None
             Owning adapter, or `None` when no registered adapter claims the path.
 
 
@@ -177,6 +197,49 @@ class HarnessRegistry:
             if adapter.owns_path(path):
                 return adapter
         return None
+
+    def register_plugin_candidates(self, candidates: tuple[tuple[str, object], ...]) -> int:
+
+        """
+
+        Construct and register candidate plugin adapters while logging and skipping broken entries.
+
+
+        Parameters
+        ----------
+        candidates : tuple[tuple[str, object], ...]
+            Pairs of entry-point name and loaded adapter object or zero-argument factory.
+
+
+        Returns
+        -------
+        loaded_count : int
+            Count of valid plugin adapters registered.
+
+
+        Raises
+        ------
+        None.
+
+        """
+
+        count = 0
+        for name, plugin_obj in candidates:
+            try:
+                candidate: object = (
+                    plugin_obj()
+                    if callable(plugin_obj) and not isinstance(plugin_obj, IHarnessAdapter)
+                    else plugin_obj
+                )
+            except Exception:
+                logger.exception("Skipping plugin '%s': failed to construct adapter", name)
+                continue
+            if not isinstance(candidate, IHarnessAdapter):
+                logger.warning("Skipping plugin '%s': object does not implement IHarnessAdapter", name)
+                continue
+            self.register(candidate)
+            count += 1
+        return count
 
     def load_entry_points(self, group: str = "rehitch.harnesses") -> int:
 
@@ -203,13 +266,7 @@ class HarnessRegistry:
 
         """
 
-        count = 0
-        for _, plugin_obj in discover_adapter_entry_points(group=group):
-            candidate: object = plugin_obj() if isinstance(plugin_obj, type) or callable(plugin_obj) else plugin_obj
-            if isinstance(candidate, IHarnessAdapter):
-                self.register(candidate)
-                count += 1
-        return count
+        return self.register_plugin_candidates(discover_adapter_entry_points(group=group))
 
 
 AdapterFactory = Callable[[], IHarnessAdapter]

@@ -125,7 +125,7 @@ def verify_round_trip(
 
     Returns
     -------
-    report : VerificationReport
+    VerificationReport
         Detailed verification outcome recording expected versus observed counts and warnings.
 
 
@@ -173,6 +173,19 @@ class TransferService:
     """
 
     Orchestrate source resolution, boundary trimming, window fitting, writing, and atomic rollback.
+
+
+    Usage
+    -----
+    Wire with a mapping of `IHarnessAdapter` instances, a `RehitchConfig`, and
+    a transaction journal factory, then invoke `transfer` with `TransferOptions`.
+    ```python
+    from rehitch.domain.schemas.transfers import TransferOptions
+    from rehitch.services.transfer import TransferService
+
+    service = TransferService(adapters=adapters, config=config, journal_factory=make_journal)
+    outcome = service.transfer("11111111", None, TransferOptions(target_harness="codex"))
+    ```
 
     """
 
@@ -362,7 +375,7 @@ class TransferService:
 
         Returns
         -------
-        outcome : TransferOutcome
+        TransferOutcome
             Complete transfer report, counts, verification result, and native resume command.
 
 

@@ -60,7 +60,7 @@ def read_claude_todos_and_plans(
 
     """
 
-    Read Claude todo JSON files and referenced plans associated with `session_id`.
+    Read Claude task-list JSON files and referenced plans associated with `session_id`.
 
 
     Parameters
@@ -158,7 +158,7 @@ def write_claude_todo_sidecar(
 
     """
 
-    Persist a native Claude Code todo JSON sidecar for `target_session_id`.
+    Persist a native Claude Code task-list JSON sidecar for `target_session_id`.
 
 
     Parameters

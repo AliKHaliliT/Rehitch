@@ -11,6 +11,18 @@ class CatalogService:
 
     Application service refreshing and querying lightweight cross-harness session catalogs.
 
+
+    Usage
+    -----
+    Compose with any `ICatalogStore` and registered `IHarnessAdapter` sequence
+    to refresh metadata incrementally and run multi-token searches.
+    ```python
+    from rehitch.services.catalog import CatalogService
+
+    service = CatalogService(store=catalog_store, adapters=adapters)
+    counts = service.refresh()
+    ```
+
     """
 
     def __init__(self, store: ICatalogStore, adapters: Sequence[IHarnessAdapter]) -> None:

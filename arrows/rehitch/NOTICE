@@ -1,8 +1,8 @@
-MIT License: Clean-Room Format Reference Attributions
+Clean-Room Format Reference Attributions
 
 Copyright (c) 2026 Ali Khalili Tazehkandgheshlagh
 
-`rehitch` is an independent clean-room Python implementation created using `My-Styles` (`Keel` + `Quiver`) architectural templates.
+`rehitch` is an independent clean-room Python implementation.
 
 Binary, SQLite, and JSONL schema details across coding harnesses were cross-checked against public documentation and the following MIT-licensed open-source reference repositories (zero runtime dependencies or code copied):
 

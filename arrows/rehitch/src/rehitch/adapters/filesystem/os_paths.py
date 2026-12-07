@@ -139,7 +139,7 @@ def resolve_path_strings(
 
     Returns
     -------
-    paths : RehitchPathStrings
+    RehitchPathStrings
         OS-formatted string paths for `rehitch` and all four target harnesses.
 
 
@@ -172,7 +172,7 @@ def resolve_paths(env: Mapping[str, str] | None = None) -> RehitchPaths:
 
     Returns
     -------
-    paths : RehitchPaths
+    RehitchPaths
         Host filesystem `Path` handles ready for adapter discovery and storage.
 
 

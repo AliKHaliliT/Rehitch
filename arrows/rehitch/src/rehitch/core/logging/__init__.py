@@ -1,1 +1,1 @@
-from rehitch.core.logging.logger import get_package_logger
+from rehitch.core.logging.logger import PACKAGE_LOGGER_NAME, get_package_logger

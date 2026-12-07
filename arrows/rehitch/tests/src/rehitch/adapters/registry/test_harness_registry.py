@@ -58,3 +58,34 @@ def test_harness_registry_lookup_and_plugin_group() -> None:
 
     with pytest.raises(SessionNotFoundError):
         registry.get("codex")
+
+
+def test_broken_plugin_candidate_is_logged_and_skipped_without_failing(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from rehitch.core.plugins import discover_adapter_entry_points
+
+    def _exploding_factory() -> object:
+        raise RuntimeError("broken plugin init")
+
+    registry = HarnessRegistry()
+    codex = _DummyAdapter("codex", "/codex/")
+    with caplog.at_level("WARNING", logger="rehitch.adapters.registry"):
+        loaded = registry.register_plugin_candidates(
+            (
+                ("bad_factory", _exploding_factory),
+                ("wrong_type", object()),
+                ("good_plugin", lambda: codex),
+            )
+        )
+
+    assert loaded == 1
+    assert registry.get("codex") is codex
+    assert "bad_factory" in caplog.text
+    assert "wrong_type" in caplog.text
+
+    with pytest.raises(TypeError):
+        registry.register("not-an-adapter")  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        discover_adapter_entry_points("   ")
+

@@ -27,7 +27,7 @@ class ArtifactSnapshotEvent(BaseModel):
 
     """
 
-    Chronological snapshot of a harness plan, todo list, walkthrough, or checklist artifact.
+    Chronological snapshot of a harness plan, task list, walkthrough, or checklist artifact.
 
     """
 

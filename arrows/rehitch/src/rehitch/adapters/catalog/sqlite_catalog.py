@@ -48,6 +48,19 @@ class SqliteCatalogStore(ICatalogStore):
 
     Incremental SQLite session metadata index storing zero message bodies.
 
+
+    Usage
+    -----
+    Point at a local SQLite path and call `upsert_descriptors` followed by
+    `search` to query metadata without reading full session transcripts.
+    ```python
+    from pathlib import Path
+    from rehitch.adapters.catalog import SqliteCatalogStore
+
+    store = SqliteCatalogStore(Path("catalog.db"))
+    matches = store.search(query="auth", harness="claude")
+    ```
+
     """
 
     def __init__(self, db_path: Path) -> None:

@@ -412,7 +412,7 @@ def read_claude_session(
 
     Returns
     -------
-    session : CanonicalSession
+    CanonicalSession
         Chronological domain session containing messages, tools, switches, subagents, todos, and memories.
 
 

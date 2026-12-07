@@ -15,6 +15,20 @@ class FileTransactionJournal(ITransactionJournal):
 
     Cross-platform atomic filesystem journal supporting exclusive writes, backups, and rollback.
 
+
+    Usage
+    -----
+    Stage every file write through one journal instance, then call `commit` once
+    post-write verification passes or `rollback` on any exception.
+    ```python
+    from pathlib import Path
+    from rehitch.adapters.filesystem import FileTransactionJournal
+
+    journal = FileTransactionJournal(Path("archives"))
+    journal.write_bytes_exclusive("out.jsonl", b"{}\n")
+    journal.commit()
+    ```
+
     """
 
     def __init__(self, archive_dir: Path) -> None:

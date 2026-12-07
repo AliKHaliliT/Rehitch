@@ -35,7 +35,7 @@ def select_transfer_interactively(
     Returns
     -------
     selection : tuple[SessionSummaryReport, HarnessId] | None
-        Chosen source summary and destination harness, or `None` when cancelled by the user.
+        Chosen source summary and destination harness, or `None` when canceled by the user.
 
 
     Raises

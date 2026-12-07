@@ -274,7 +274,7 @@ def write_claude_session(
 
     Returns
     -------
-    written : WrittenTarget
+    WrittenTarget
         Primary JSONL path, sidecars, fresh UUIDv4 session ID, and native resume command.
 
 

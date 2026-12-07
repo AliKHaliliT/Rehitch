@@ -93,3 +93,22 @@ def test_engine_providers_inspect_transfer_catalog_and_init(tmp_path: Path) -> N
     skill_report = engine.init_skills(dry_run=False)
     assert len(skill_report.actions) == 4
     assert all(act.status == "installed" for act in skill_report.actions)
+
+
+def test_builder_rejects_invalid_port_injections_at_wiring_time() -> None:
+    import pytest
+
+    builder = RehitchEngineBuilder()
+    with pytest.raises(TypeError):
+        builder.with_config("not-a-config")  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        builder.with_paths("not-paths")  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        builder.with_adapter("not-an-adapter")  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        builder.with_catalog_store("not-a-store")  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        builder.with_skill_installer("not-an-installer")  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        builder.with_entry_points("yes")  # type: ignore[arg-type]
+

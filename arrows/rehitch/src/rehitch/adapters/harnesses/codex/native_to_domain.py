@@ -441,7 +441,7 @@ def read_codex_session(
 
     Returns
     -------
-    session : CanonicalSession
+    CanonicalSession
         Ordered domain session with model/effort switches, reasoning summaries, plans, and memories.
 
 

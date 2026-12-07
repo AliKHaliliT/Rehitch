@@ -8,6 +8,19 @@ class RehitchConfig(BaseModel):
     Immutable runtime bounds and default per-harness token budgets for `rehitch`.
 
 
+    Usage
+    -----
+    Pass a `RehitchConfig` instance into `RehitchEngineBuilder.with_config` to
+    adjust file limits or default target token budgets without reading environment
+    variables at import time.
+    ```python
+    from rehitch import RehitchConfig
+
+    config = RehitchConfig(default_search_limit=50)
+    budget = config.budget_for("claude")
+    ```
+
+
     Attributes
     ----------
     max_source_bytes : int

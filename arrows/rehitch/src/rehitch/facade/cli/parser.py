@@ -26,7 +26,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     Returns
     -------
-    parser : argparse.ArgumentParser
+    argparse.ArgumentParser
         Configured root parser and subcommand definitions.
 
 
@@ -120,7 +120,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
 
     Returns
     -------
-    args : argparse.Namespace
+    argparse.Namespace
         Parsed argument namespace ready for CLI dispatch.
 
 

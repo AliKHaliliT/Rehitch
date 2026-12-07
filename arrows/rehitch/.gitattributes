@@ -10,8 +10,9 @@
 *.cmd text eol=crlf
 *.ps1 text eol=crlf
 
-# Replies recorded from a provider and kept as observed; the prose law does not read them.
-tests/fixtures/*.json linguist-generated
+# Synthetic harness fixtures are machine-shaped transcript artifacts kept outside prose audits.
+tests/fixtures/** linguist-generated
+
 # Common binary formats; never diff or normalize.
 *.png binary
 *.jpg binary
@@ -22,6 +23,3 @@ tests/fixtures/*.json linguist-generated
 *.woff2 binary
 *.mo binary
 *.db binary
-
-# Synthetic harness fixtures are machine-generated transcript artifacts kept outside prose audits.
-tests/fixtures/** linguist-generated

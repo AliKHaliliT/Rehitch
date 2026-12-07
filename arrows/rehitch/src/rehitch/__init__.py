@@ -2,6 +2,7 @@ import logging
 from importlib.metadata import PackageNotFoundError, version
 
 from rehitch.core.config import RehitchConfig
+from rehitch.core.logging import PACKAGE_LOGGER_NAME
 from rehitch.facade.engine import RehitchEngine, RehitchEngineBuilder
 from rehitch.facade.schemas import (
     ProviderStatusReport,
@@ -14,7 +15,7 @@ from rehitch.facade.schemas import (
     VerificationSummaryReport,
 )
 
-logging.getLogger("rehitch").addHandler(logging.NullHandler())
+logging.getLogger(PACKAGE_LOGGER_NAME).addHandler(logging.NullHandler())
 
 try:
     __version__ = version("rehitch")

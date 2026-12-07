@@ -1,44 +1,54 @@
-# Agent orientation
+# rehitch Agent Guide
 
-The `rehitch` package converts local AI coding-assistant sessions across Claude Code, OpenAI Codex, Google Antigravity, and OpenCode while keeping chronological provenance, subagents, artifacts, and memories intact.
-
-Every architectural layer sits under `src/rehitch/` behind enforced `import-linter` contracts.
-
-## Verify
-
-Run all five commands inside `arrows/rehitch/` before landing a branch on `main`:
-
-1. `python scripts/audit_docs.py --selftest && python scripts/cut_edition.py --selftest && python scripts/audit_docs.py`
-2. `ruff check . && lint-imports`
-3. `ruff check --select S105,S106 .`
-4. `mypy src tests`
-5. `pytest`
+rehitch is a Keel-style installable Python package and command-line tool, hosted as an arrow of the Rehitch inquiry, that converts local AI coding-assistant sessions across Claude Code, OpenAI Codex, Google Antigravity, and OpenCode while preserving chronological provenance, tool exchanges, subagents, artifacts, and memories. It is a full adaptation of the Keel template under that style's own law, and this guide is Keel's guide with the words rewritten. The permanent scope bound is local stores only; cloud or remote session stores stay outside this arrow. Anything temporary appears in STATE.md. This guide, [docs/RULES.md](docs/RULES.md), [docs/CONDUCT.md](docs/CONDUCT.md) and [docs/LANDING.md](docs/LANDING.md) are read to their ends before any work, and so are the rulebook, the gate, the state file, the map, the ledger and the baseline where the work touches what they govern; a document is read whole, never by its first and last lines, and the index below names every other document and when it is read.
 
 ## Documentation index
 
-| Document | Species | Purpose |
-|---|---|---|
-| [README](README.md) | overview | Package summary, installation, and CLI usage |
-| [STATE](STATE.md) | register | Living log of current and queued tasks |
-| [ARCHITECTURE](docs/ARCHITECTURE.md) | map | Module map, test contract, and exemplars |
-| [INVARIANTS](docs/INVARIANTS.md) | register | Mechanical and reviewable guarantees |
-| [UPSTREAM](docs/UPSTREAM.md) | register | Alignment pin against `Keel` and open upstream entries |
-| [ADOPTION](docs/ADOPTION.md) | rule | Template adoption and re-alignment law |
-| [BASELINE](docs/BASELINE.md) | rule | Required baseline files and trigger table |
-| [CONDUCT](docs/CONDUCT.md) | rule | Engineering verification discipline |
-| [CONVENTIONS](docs/CONVENTIONS.md) | rule | Document species rules and prose discipline |
-| [EDITIONS](docs/EDITIONS.md) | rule | Standalone edition cutting rules |
-| [GATE](docs/GATE.md) | rule | CI workflow gate specification |
-| [LANDING](docs/LANDING.md) | rule | Branch cleanup and merge rules |
-| [LIVING](docs/LIVING.md) | rule | Living document constraints |
-| [PROSE](docs/PROSE.md) | rule | Style, spelling, and prose hygiene rules |
-| [RECORDS](docs/RECORDS.md) | rule | Record immutability law |
-| [REPORTING](docs/REPORTING.md) | rule | Gate and check reporting rules |
-| [RULES](docs/RULES.md) | rule | Source, docstring, and test verification law |
-| [0001. Adopt the Keel style whole as this arrow's law](docs/decisions/0001-adopt-the-keel-style-whole-as-this-arrow-s-law.md) | record | Initial adoption of the `Keel` template |
-| [0002. Preserve non-portable events inline under one XML grammar](docs/decisions/0002-preserve-non-portable-events-inline-under-one-xml-grammar.md) | record | Base64url XML provenance envelope and tool-prefix design |
-| [0003. Cut transfers at the last settled turn boundary](docs/decisions/0003-cut-transfers-at-the-last-settled-turn-boundary.md) | record | Settled-turn cutoff and incomplete tool trimming |
-| [0004. Archive overflow turns offline instead of LLM summary](docs/decisions/0004-archive-overflow-turns-offline-instead-of-llm-summary.md) | record | Offline token fitting and Markdown overflow archival |
-| [0005. Import OpenCode bundles via public CLI and never write private SQLite tables](docs/decisions/0005-import-opencode-via-public-cli-not-direct-sqlite.md) | record | Read-only OpenCode SQLite and CLI bundle imports |
-| [0006. Test stated invariants across all sixteen routes and three operating systems](docs/decisions/0006-test-invariants-across-sixteen-routes-and-three-oses.md) | record | Cross-route matrix, chain, and OS codec verification law |
-| [inherited decisions](docs/inherited/) | record | Frozen upstream `Keel` decision records `0001` through `0147` |
+This is the single index of the project's technical documentation. A document that is not listed here does not exist as far as this project is concerned: when you create a document, register it here in the same change; when you remove one, delist it here.
+
+| Document | What it is and when to read it |
+| --- | --- |
+| [README.md](README.md) | Human-facing overview: philosophy, structure, and setup. |
+| [STATE.md](STATE.md) | Living project state (Now / Next / Deferred / Blocked). Read first, always. |
+| [docs/RULES.md](docs/RULES.md) | The hard rules of the tree, what its code, checks and records must satisfy. Frozen; do not edit. Read whole before any work. |
+| [docs/CONDUCT.md](docs/CONDUCT.md) | The hard rules of conduct, how a worker reads, writes, pauses and speaks in this tree. Frozen; do not edit. Read whole before any work. |
+| [docs/LANDING.md](docs/LANDING.md) | The hard rules of landing, how a change travels from its branch to main. Frozen; do not edit. Read whole before any work. |
+| [docs/GATE.md](docs/GATE.md) | The delivery gate, the closed list a change is weighed against before it is delivered. Frozen; do not edit. Read before delivering any change. |
+| [docs/ADOPTION.md](docs/ADOPTION.md) | Adopting this style, how an existing repository comes under the law and how a child re-aligns. Frozen; do not edit. Read when adopting or re-aligning. |
+| [docs/REPORTING.md](docs/REPORTING.md) | The upstream report, what a project sends its template, in what shape, and how an entry is resolved. Frozen; do not edit. Read before writing an upstream entry. |
+| [docs/EDITIONS.md](docs/EDITIONS.md) | Editions, the tiers a project is published at and the two versions of a tier, with the style named or not. Frozen; do not edit. Read before any part of the project is made public. |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | The annotated map of the whole package. Read before any structural change. |
+| [docs/INVARIANTS.md](docs/INVARIANTS.md) | What must stay true about the arrow, one row per claim with the holder that refuses a violation and the rung that says what its green is worth. Read before changing what the product promises; a change to a claim changes its row. |
+| [docs/CONVENTIONS.md](docs/CONVENTIONS.md) | The documentation rulebook's core: document species, the spine, the index contract, naming and code-level documentation; its parts are the rows below. Frozen; do not edit. Read before writing or changing any documentation. |
+| [docs/LIVING.md](docs/LIVING.md) | The rulebook's rules for living documents and the invariants ledger. Frozen; do not edit. Read before writing or changing a living document. |
+| [docs/RECORDS.md](docs/RECORDS.md) | The rulebook's rules for decision records. Frozen; do not edit. Read before writing a record. |
+| [docs/PROSE.md](docs/PROSE.md) | The prose law, the rulebook's rules for every tracked byte of prose. Frozen; do not edit. Read before writing prose. |
+| [docs/BASELINE.md](docs/BASELINE.md) | The repository baseline: always-present files, never-tracked files, and their modification rules. Read before adding, removing, or reshaping root-level or dot files. |
+| [docs/decisions/](docs/decisions/) | This arrow's own immutable decision records. Read the relevant record before revisiting a settled topic; never edit an accepted record beyond its status line and a dead link's target. |
+| [docs/inherited/](docs/inherited/) | Keel's decision records, carried whole and byte-identical at the alignment pin. Read for the reasoning behind every carried rule; never edited or added to here. |
+| [docs/UPSTREAM.md](docs/UPSTREAM.md) | What this arrow has for its style: improvements to offer and workarounds to confess, each an entry until re-alignment resolves it. Read before re-aligning. |
+
+There are no assistant-specific instruction files. Every assistant reads this file directly. If a tool genuinely cannot read AGENTS.md, give it a one-line shim that imports or points to this file and nothing more.
+
+## Commands
+
+- Install (editable): `pip install -e .` (Python 3.14+; add the tooling with `pip install --group dev`; if an import fails after the tree moves, check where the editable install points with `pip list` before debugging code)
+- Run the CLI: `rehitch providers` or `python -m rehitch --help`
+- Test: `pytest`
+- Lint: `ruff check . && lint-imports` (ruff checks style, docstring presence, and the function-shape limits; import-linter checks the Dependency Rule)
+- Type-check: `mypy src tests` (strict mode is configured in `pyproject.toml`)
+- Docs: `python scripts/audit_docs.py` (the living documents against the tree and the calendar)
+- Prove the audit itself: `python scripts/audit_docs.py --selftest` (every rule against a planted defect, because a check that never fires and a check that cannot fire look identical)
+- Cut an edition: `python scripts/cut_edition.py hand-made <destination>` (the tree a public repository receives, at a tier and in a version the editions document defines; `--silent` cuts the version that names nothing of the style)
+- Prove the edition tool: `python scripts/cut_edition.py --selftest` (every tier and version cut from a project of the tool's own making)
+
+The checks report at two levels. A failure is a verdict, it stops the
+command, and it means a rule the tool fully decides has been broken. A warning is
+advice, it leaves the exit status clean, and it comes from a check that cannot
+decide its own question and so is not allowed to gate. Advice is not noise and
+not optional reading. Every warning is looked at and then either fixed or
+dismissed in writing in the commit message of the change that produced it, so
+the judgment outlives the run that asked for it, and a warning is never
+silenced with a suppression comment to make a run look clean. A finding
+printed on every run by design, like a review row of the invariants ledger,
+was answered by the record that made it so and needs no repetition. The advisory checks here are the credential heuristics, run as `ruff check --select S105,S106 .`, which read any suggestive string as a possible secret and are wrong often enough that they cannot be a gate, the dependency audit, `pip-audit -r` over the declared dependencies and the development group as the workflow's step runs it, whose verdict follows the advisories the index has published by the day it runs and so changes with no change to the tree, which is why it advises and a finding is review's to fix or dismiss in writing, the docs audit's vocabulary advisory, which reads an honest domain term the same as a tell and so advises for review, its spelling advisory, which runs where codespell is installed over the files git tracks and no other, reads the project's own terms from `.codespellignore`, and names itself as not run elsewhere, and its form advisory, which counts the references a prose paragraph names and cannot tell an enumeration from an argument, so it advises a list or a table and gates nothing. Its splice advisory names a colon that opens a lowercase clause in a record main does not hold yet, because a list colon and a spliced one look alike to a machine, and it falls silent once the record has landed, since a defect found in a merged record stays. A check the tree gave nothing to run is named as not run, with what it needs, so a clean verdict never hides a check that never looked.

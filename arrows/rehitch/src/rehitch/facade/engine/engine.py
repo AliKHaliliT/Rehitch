@@ -25,6 +25,19 @@ class RehitchEngine:
 
     High-level synchronous Python facade orchestrating discovery, inspection, transfers, catalog search, and skill installation.
 
+
+    Usage
+    -----
+    Obtain a `RehitchEngine` through `RehitchEngineBuilder` so all ports are
+    validated at construction and all returned values are public facade reports.
+    ```python
+    from rehitch import RehitchEngineBuilder
+
+    engine = RehitchEngineBuilder().build()
+    for status in engine.providers():
+        print(status.harness, status.installed)
+    ```
+
     """
 
     def __init__(
@@ -203,7 +216,7 @@ class RehitchEngine:
 
         Returns
         -------
-        report : SessionInspectReport
+        SessionInspectReport
             Public inspection report for the resolved session.
 
 
@@ -266,7 +279,7 @@ class RehitchEngine:
 
         Returns
         -------
-        report : TransferReport
+        TransferReport
             Complete verified transfer summary including counts and native resume command.
 
 
@@ -388,7 +401,7 @@ class RehitchEngine:
 
         Returns
         -------
-        report : SkillInitReport
+        SkillInitReport
             Per-harness summary of installed, skipped, unchanged, or removed files.
 
 

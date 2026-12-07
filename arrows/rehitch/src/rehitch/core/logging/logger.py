@@ -1,5 +1,7 @@
 import logging
 
+PACKAGE_LOGGER_NAME = "rehitch"
+
 
 def get_package_logger(name: str | None = None) -> logging.Logger:
 
@@ -16,7 +18,7 @@ def get_package_logger(name: str | None = None) -> logging.Logger:
 
     Returns
     -------
-    logger : logging.Logger
+    logging.Logger
         Namespaced logger instance delegating propagation to the root `NullHandler`.
 
 
@@ -26,4 +28,4 @@ def get_package_logger(name: str | None = None) -> logging.Logger:
 
     """
 
-    return logging.getLogger("rehitch" if not name else f"rehitch.{name}")
+    return logging.getLogger(PACKAGE_LOGGER_NAME if not name else f"{PACKAGE_LOGGER_NAME}.{name}")

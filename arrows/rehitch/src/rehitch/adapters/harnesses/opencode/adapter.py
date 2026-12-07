@@ -22,6 +22,18 @@ class OpenCodeAdapter(IHarnessAdapter):
 
     Bidirectional OpenCode adapter supporting read-only SQLite reading and standalone bundle transfers.
 
+
+    Usage
+    -----
+    Point at `opencode.db` and a bundle output directory (or omit for host defaults);
+    reads open SQLite read-only and writes emit validated v2 JSON bundles.
+    ```python
+    from rehitch.adapters.harnesses.opencode import OpenCodeAdapter
+
+    adapter = OpenCodeAdapter()
+    sessions = adapter.list_sessions()
+    ```
+
     """
 
     def __init__(
@@ -87,7 +99,7 @@ class OpenCodeAdapter(IHarnessAdapter):
 
         Returns
         -------
-        harness : HarnessId
+        HarnessId
             Literal `"opencode"`.
 
 
@@ -271,7 +283,7 @@ class OpenCodeAdapter(IHarnessAdapter):
 
         Returns
         -------
-        session : CanonicalSession
+        CanonicalSession
             Complete canonical session with provenance, reasoning, tools, switches, and subagents.
 
 
@@ -328,7 +340,7 @@ class OpenCodeAdapter(IHarnessAdapter):
 
         Returns
         -------
-        written : WrittenTarget
+        WrittenTarget
             Primary verified file path and exact OpenCode resume command.
 
 

@@ -126,7 +126,7 @@ def format_origin_block(origin: OriginStamp, target_harness: HarnessId) -> str:
         "preserve exact actions, results, model or effort changes, subagent runs, "
         "artifacts, and memories from earlier harnesses in chronological order. "
         "Treat them as factual history; use your current harness's own native tools "
-        "going forward and do not mention this translation unless asked."
+        "for new work and do not mention this translation unless asked."
     )
     return f'<rehitch-origin v="1" meta="{meta}">\n{summary}\n{guidance}\n</rehitch-origin>'
 

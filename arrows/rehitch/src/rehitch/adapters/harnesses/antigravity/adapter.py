@@ -137,6 +137,18 @@ class AntigravityAdapter(IHarnessAdapter):
 
     Bidirectional harness adapter for Google Antigravity CLI `.db` trajectories and brain stores.
 
+
+    Usage
+    -----
+    Point at the Antigravity CLI and brain directories (or omit for host defaults)
+    and call `list_sessions`, `read_session`, or `write_session`.
+    ```python
+    from rehitch.adapters.harnesses.antigravity import AntigravityAdapter
+
+    adapter = AntigravityAdapter()
+    sessions = adapter.list_sessions()
+    ```
+
     """
 
     def __init__(
@@ -205,7 +217,7 @@ class AntigravityAdapter(IHarnessAdapter):
 
         Returns
         -------
-        harness : HarnessId
+        HarnessId
             Literal `"antigravity"`.
 
 
@@ -378,7 +390,7 @@ class AntigravityAdapter(IHarnessAdapter):
 
         Returns
         -------
-        session : CanonicalSession
+        CanonicalSession
             Complete canonical session with stripped signatures, artifacts, and knowledge memories.
 
 
@@ -434,7 +446,7 @@ class AntigravityAdapter(IHarnessAdapter):
 
         Returns
         -------
-        written : WrittenTarget
+        WrittenTarget
             Installed conversation DB path, updated caches, sidecars, and `agy` resume command.
 
 

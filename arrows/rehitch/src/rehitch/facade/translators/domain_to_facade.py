@@ -38,7 +38,7 @@ def descriptor_to_report(descriptor: SessionDescriptor) -> SessionSummaryReport:
 
     Returns
     -------
-    report : SessionSummaryReport
+    SessionSummaryReport
         Public facade session summary carrying identical fields.
 
 
@@ -109,7 +109,7 @@ def session_to_inspect_report(
 
     Returns
     -------
-    report : SessionInspectReport
+    SessionInspectReport
         Counts, token estimate, model history, and boundary-trim status.
 
 
@@ -168,7 +168,7 @@ def outcome_to_transfer_report(outcome: TransferOutcome) -> TransferReport:
 
     Returns
     -------
-    report : TransferReport
+    TransferReport
         Lossless public transfer summary preserving all counts and verification warnings.
 
 

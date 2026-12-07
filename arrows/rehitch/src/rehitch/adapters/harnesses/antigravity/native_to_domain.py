@@ -697,7 +697,7 @@ def read_antigravity_session(
 
     Returns
     -------
-    session : CanonicalSession
+    CanonicalSession
         Complete parsed canonical timeline with provenance, tools, artifacts, and memories.
 
 

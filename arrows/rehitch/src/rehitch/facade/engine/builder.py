@@ -18,7 +18,24 @@ class RehitchEngineBuilder:
 
     """
 
-    Fluent composition builder assembling a `RehitchEngine` with real or custom injected ports.
+    Guarded fluent builder assembling a `RehitchEngine` from real or custom injected ports.
+
+
+    Usage
+    -----
+    Every injected implementation is validated against its port Protocol at wiring
+    time so misconfigurations fail at build rather than mid-transfer. Omitted ports
+    fall back to the cross-platform local defaults resolved at `build()` time.
+    ```python
+    from rehitch import RehitchConfig, RehitchEngineBuilder
+
+    engine = (
+        RehitchEngineBuilder()
+        .with_config(RehitchConfig())
+        .with_entry_points(False)
+        .build()
+    )
+    ```
 
     """
 
@@ -67,16 +84,19 @@ class RehitchEngineBuilder:
 
         Returns
         -------
-        builder : RehitchEngineBuilder
+        RehitchEngineBuilder
             Self reference for chained builder calls.
 
 
         Raises
         ------
-        None.
+        TypeError
+            If `config` is not a `RehitchConfig`.
 
         """
 
+        if not isinstance(config, RehitchConfig):
+            raise TypeError(f"config must be a RehitchConfig. Received: {config} with type {type(config)}")
         self._config = config
         return self
 
@@ -95,16 +115,19 @@ class RehitchEngineBuilder:
 
         Returns
         -------
-        builder : RehitchEngineBuilder
+        RehitchEngineBuilder
             Self reference for chained builder calls.
 
 
         Raises
         ------
-        None.
+        TypeError
+            If `paths` is not a `RehitchPaths`.
 
         """
 
+        if not isinstance(paths, RehitchPaths):
+            raise TypeError(f"paths must be a RehitchPaths. Received: {paths} with type {type(paths)}")
         self._paths = paths
         return self
 
@@ -123,16 +146,19 @@ class RehitchEngineBuilder:
 
         Returns
         -------
-        builder : RehitchEngineBuilder
+        RehitchEngineBuilder
             Self reference for chained builder calls.
 
 
         Raises
         ------
-        None.
+        TypeError
+            If `adapter` does not implement `IHarnessAdapter`.
 
         """
 
+        if not isinstance(adapter, IHarnessAdapter):
+            raise TypeError(f"adapter must implement IHarnessAdapter. Received: {adapter} with type {type(adapter)}")
         self._custom_adapters[adapter.harness_id()] = adapter
         return self
 
@@ -151,16 +177,19 @@ class RehitchEngineBuilder:
 
         Returns
         -------
-        builder : RehitchEngineBuilder
+        RehitchEngineBuilder
             Self reference for chained builder calls.
 
 
         Raises
         ------
-        None.
+        TypeError
+            If `store` does not implement `ICatalogStore`.
 
         """
 
+        if not isinstance(store, ICatalogStore):
+            raise TypeError(f"store must implement ICatalogStore. Received: {store} with type {type(store)}")
         self._catalog_store = store
         return self
 
@@ -179,16 +208,21 @@ class RehitchEngineBuilder:
 
         Returns
         -------
-        builder : RehitchEngineBuilder
+        RehitchEngineBuilder
             Self reference for chained builder calls.
 
 
         Raises
         ------
-        None.
+        TypeError
+            If `installer` does not implement `ISkillInstaller`.
 
         """
 
+        if not isinstance(installer, ISkillInstaller):
+            raise TypeError(
+                f"installer must implement ISkillInstaller. Received: {installer} with type {type(installer)}"
+            )
         self._skill_installer = installer
         return self
 
@@ -207,16 +241,19 @@ class RehitchEngineBuilder:
 
         Returns
         -------
-        builder : RehitchEngineBuilder
+        RehitchEngineBuilder
             Self reference for chained builder calls.
 
 
         Raises
         ------
-        None.
+        TypeError
+            If `enabled` is not a `bool`.
 
         """
 
+        if not isinstance(enabled, bool):
+            raise TypeError(f"enabled must be a bool. Received: {enabled} with type {type(enabled)}")
         self._load_entry_points = enabled
         return self
 
@@ -234,7 +271,7 @@ class RehitchEngineBuilder:
 
         Returns
         -------
-        engine : RehitchEngine
+        RehitchEngine
             Ready-to-run synchronous facade engine.
 
 

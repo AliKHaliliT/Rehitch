@@ -91,6 +91,18 @@ class ClaudeAdapter(IHarnessAdapter):
 
     Bidirectional harness adapter reading and writing local Claude Code project transcripts.
 
+
+    Usage
+    -----
+    Point at a Claude configuration directory (or omit to resolve the host default)
+    and call `list_sessions`, `read_session`, or `write_session`.
+    ```python
+    from rehitch.adapters.harnesses.claude import ClaudeAdapter
+
+    adapter = ClaudeAdapter()
+    sessions = adapter.list_sessions()
+    ```
+
     """
 
     def __init__(self, claude_home: Path | None = None, config: RehitchConfig | None = None) -> None:
@@ -139,7 +151,7 @@ class ClaudeAdapter(IHarnessAdapter):
 
         Returns
         -------
-        harness : HarnessId
+        HarnessId
             Literal `"claude"`.
 
 
@@ -316,7 +328,7 @@ class ClaudeAdapter(IHarnessAdapter):
 
         Returns
         -------
-        session : CanonicalSession
+        CanonicalSession
             Canonical chronological timeline.
 
 
@@ -367,7 +379,7 @@ class ClaudeAdapter(IHarnessAdapter):
 
         Returns
         -------
-        written : WrittenTarget
+        WrittenTarget
             Created target metadata and `claude --resume` command.
 
 
