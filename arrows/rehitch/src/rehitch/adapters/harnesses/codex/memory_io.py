@@ -112,7 +112,8 @@ def read_codex_memories(
         raw, _ = read_bounded_bytes(memory_file, max_source_bytes=1_048_576)
     except CorruptSessionError:
         return []
-    text = _FENCED_BLOCK_RE.sub("", raw.decode("utf-8", errors="replace")).strip()
+    decoded = raw.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+    text = _FENCED_BLOCK_RE.sub("", decoded).strip()
     if not text:
         return []
     sections = _split_markdown_sections(text)

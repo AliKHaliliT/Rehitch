@@ -197,9 +197,9 @@ def test_claude_exit_plan_mode_anthropic_api_compliance_and_post_resume_sidecars
     codex_file = next((codex_home / "sessions").rglob("rollout-*.jsonl"))
     assert not claude.owns_path(str(codex_file))
 
-    # H6: ExitPlanMode inline plan and Write to plans/*.md are extracted as plan artifacts.
+    # H6: ExitPlanMode inline plan and Write to plans/*.md (including Windows CRLF) are extracted as plan artifacts.
     plan_file = claude_home / "plans" / "ref-plan.md"
-    plan_file.write_text("# Referenced Plan File\nStep 1", encoding="utf-8")
+    plan_file.write_bytes(b"# Referenced Plan File\r\nStep 1")
     sid = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
     proj_dir = claude_home / "projects" / "-workspace-demo"
     sess_file = proj_dir / f"{sid}.jsonl"

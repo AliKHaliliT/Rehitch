@@ -115,7 +115,7 @@ def read_brain_artifacts(antigravity_home: Path, session_id: str) -> list[Artifa
                 max_source_bytes=_MAX_BRAIN_ARTIFACT_BYTES,
                 reject_symlink=True,
             )
-            content = raw_bytes.decode("utf-8", errors="replace").strip()
+            content = raw_bytes.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n").strip()
         except CorruptSessionError:
             continue
         if not content:

@@ -52,7 +52,7 @@ def _parse_memory_file(path: Path, session_id: str) -> MemorySnapshotEvent | Non
         raw, _ = read_bounded_bytes(path, max_source_bytes=1_048_576)
     except CorruptSessionError:
         return None
-    text = raw.decode("utf-8", errors="replace")
+    text = raw.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
     cleaned = _FENCED_BLOCK_RE.sub("", text).strip()
     if not cleaned:
         return None

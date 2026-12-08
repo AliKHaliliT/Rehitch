@@ -177,7 +177,7 @@ def _read_plan_file_artifact(
         raw_bytes, _ = read_bounded_bytes(plan_file, max_source_bytes=4_194_304)
     except CorruptSessionError:
         return None
-    text = raw_bytes.decode("utf-8", errors="replace").strip()
+    text = raw_bytes.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n").strip()
     if not text or text in seen_bodies:
         return None
     seen_bodies.add(text)

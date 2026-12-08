@@ -88,7 +88,7 @@ def _read_knowledge_entry(
                     max_source_bytes=_MAX_KNOWLEDGE_BYTES,
                     reject_symlink=True,
                 )
-                body = md_bytes.decode("utf-8", errors="replace").strip()
+                body = md_bytes.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n").strip()
             except CorruptSessionError:
                 continue
             if body:
