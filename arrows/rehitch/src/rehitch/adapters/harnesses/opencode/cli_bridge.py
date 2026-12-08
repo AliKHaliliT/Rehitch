@@ -7,6 +7,14 @@ from typing import Protocol, runtime_checkable
 from rehitch.domain.exceptions import CorruptSessionError
 
 
+def _strip_json_preamble(stdout_text: str) -> str:
+    stripped = stdout_text.strip()
+    start = stripped.find("{")
+    if start > 0:
+        return stripped[start:]
+    return stripped
+
+
 @runtime_checkable
 class IOpenCodeCliBridge(Protocol):
 
@@ -137,16 +145,20 @@ class SubprocessOpenCodeBridge(IOpenCodeCliBridge):
         binary = self._binary()
         if binary is None:
             return None
-        proc = subprocess.run(  # noqa: S603  # user-configured harness binary executed without a shell
-            [binary, "--version"],
-            env=self._safe_env(),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            shell=False,
-            check=False,
-        )
+        try:
+            proc = subprocess.run(  # noqa: S603  # user-configured harness binary executed without a shell
+                [binary, "--version"],
+                env=self._safe_env(),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                shell=False,
+                check=False,
+                timeout=5,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return None
         if proc.returncode == 0 and proc.stdout.strip():
             return proc.stdout.strip().splitlines()[0]
         return None
@@ -172,23 +184,27 @@ class SubprocessOpenCodeBridge(IOpenCodeCliBridge):
         Raises
         ------
         CorruptSessionError
-            When OpenCode CLI binary is missing or exits with a non-zero status.
+            When OpenCode CLI binary is missing, times out, or exits with a non-zero status.
 
         """
 
         binary = self._binary()
         if binary is None:
             raise CorruptSessionError("OpenCode CLI binary is not available for standalone import.")
-        proc = subprocess.run(  # noqa: S603  # user-configured harness binary executed without a shell
-            [binary, "session", "import", str(bundle_path), "--standalone"],
-            env=self._safe_env(),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            shell=False,
-            check=False,
-        )
+        try:
+            proc = subprocess.run(  # noqa: S603  # user-configured harness binary executed without a shell
+                [binary, "session", "import", "--standalone", str(bundle_path)],
+                env=self._safe_env(),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                shell=False,
+                check=False,
+                timeout=30,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise CorruptSessionError(f"opencode session import failed to execute: {exc}") from exc
         if proc.returncode != 0:
             raise CorruptSessionError(
                 f"opencode session import failed ({proc.returncode}): {proc.stderr.strip()}"
@@ -216,25 +232,71 @@ class SubprocessOpenCodeBridge(IOpenCodeCliBridge):
         Raises
         ------
         CorruptSessionError
-            When OpenCode CLI binary is missing or export exits with a non-zero status.
+            When OpenCode CLI binary is missing, times out, or export exits with a non-zero status.
 
         """
 
         binary = self._binary()
         if binary is None:
             raise CorruptSessionError("OpenCode CLI binary is not available for standalone export.")
-        proc = subprocess.run(  # noqa: S603  # user-configured harness binary executed without a shell
-            [binary, "session", "export", session_id, "--standalone"],
-            env=self._safe_env(),
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            shell=False,
-            check=False,
-        )
+        try:
+            proc = subprocess.run(  # noqa: S603  # user-configured harness binary executed without a shell
+                [binary, "session", "export", "--standalone", session_id],
+                env=self._safe_env(),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                shell=False,
+                check=False,
+                timeout=30,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise CorruptSessionError(f"opencode session export failed to execute: {exc}") from exc
         if proc.returncode != 0 or not proc.stdout.strip():
             raise CorruptSessionError(
                 f"opencode session export failed ({proc.returncode}): {proc.stderr.strip()}"
             )
-        return proc.stdout
+        return _strip_json_preamble(proc.stdout)
+
+    def delete_session(self, session_id: str) -> None:
+
+        """
+
+        Best-effort rollback deletion for a newly imported OpenCode session via public CLI.
+
+
+        Parameters
+        ----------
+        session_id : str
+            OpenCode session identifier (`ses_...`) to remove on rollback.
+
+
+        Returns
+        -------
+        None.
+
+
+        Raises
+        ------
+        None.
+
+        """
+
+        binary = self._binary()
+        if binary is None:
+            return
+        try:
+            subprocess.run(  # noqa: S603  # user-configured harness binary executed without a shell
+                [binary, "session", "delete", session_id],
+                env=self._safe_env(),
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                shell=False,
+                check=False,
+                timeout=15,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            return

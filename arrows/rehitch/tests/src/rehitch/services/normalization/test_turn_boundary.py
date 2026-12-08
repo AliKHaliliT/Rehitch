@@ -156,3 +156,86 @@ def test_property_normalized_timeline_ends_on_settled_turn(
             and ev.is_error
             and ev.provenance.native_record_type == "incomplete_tool_call"
         )
+
+
+def test_turn_boundary_strict_mode_claude_wrapper_multi_dangling_and_mid_turn_tools() -> None:
+    from rehitch.domain.exceptions import TurnBoundaryError
+
+    # H4: strict=True raises TurnBoundaryError instead of truncating unsettled tails.
+    dangling_session = _session(
+        (
+            UserMessageEvent(text="Turn 0", turn_index=0, provenance=_ref(0)),
+            AssistantMessageEvent(text="Reply 0", turn_index=0, provenance=_ref(1)),
+            UserMessageEvent(text="Unanswered 1", turn_index=1, provenance=_ref(2)),
+            UserMessageEvent(text="Unanswered 2", turn_index=2, provenance=_ref(3)),
+        )
+    )
+    with pytest.raises(TurnBoundaryError):
+        normalize_turn_boundary(dangling_session, strict=True)
+
+    # H1: multiple consecutive dangling prompts are all trimmed in a loop.
+    trimmed_multi, discarded_multi = normalize_turn_boundary(dangling_session)
+    assert discarded_multi == 2
+    assert [ev.kind for ev in trimmed_multi.events] == [
+        "user_message",
+        "assistant_message",
+        "interrupted_turn",
+        "interrupted_turn",
+    ]
+
+    # H1: Claude Code's XML-wrapped slash command triggers exclude_current_turn.
+    wrapped_rehitch = _session(
+        (
+            UserMessageEvent(text="Turn 0", turn_index=0, provenance=_ref(0)),
+            AssistantMessageEvent(text="Done", turn_index=0, provenance=_ref(1)),
+            UserMessageEvent(text="<command-name>/rehitch</command-name> codex", turn_index=1, provenance=_ref(2)),
+            AssistantMessageEvent(text="Running rehitch", turn_index=1, provenance=_ref(3)),
+        )
+    )
+    trimmed_wrap, disc_wrap = normalize_turn_boundary(wrapped_rehitch, exclude_current_turn=True)
+    assert disc_wrap == 2
+    assert isinstance(trimmed_wrap.events[-1], InterruptedTurnEvent)
+    assert trimmed_wrap.events[-1].reason == "excluded_rehitch_turn"
+
+    # H1: earlier failed tool inside a settled turn is NOT falsely wiped.
+    settled_with_earlier_incomplete = _session(
+        (
+            UserMessageEvent(text="Try command", turn_index=0, provenance=_ref(0)),
+            ToolExchangeEvent(
+                call_id="old_c",
+                tool_name="Bash",
+                source_harness="claude",
+                arguments_json="{}",
+                output_text="",
+                is_error=True,
+                turn_index=0,
+                provenance=_ref(1, native_record_type="incomplete_tool_call"),
+            ),
+            AssistantMessageEvent(text="Recovered and succeeded.", turn_index=0, provenance=_ref(2)),
+        )
+    )
+    kept_settled, disc_settled = normalize_turn_boundary(settled_with_earlier_incomplete)
+    assert disc_settled == 0
+    assert len(kept_settled.events) == 3
+
+    # H1: a turn ending on a completed ToolExchangeEvent is considered settled.
+    completed_tool_tail = _session(
+        (
+            UserMessageEvent(text="Run check", turn_index=0, provenance=_ref(0)),
+            AssistantMessageEvent(text="Running.", turn_index=0, provenance=_ref(1)),
+            UserMessageEvent(text="Run again", turn_index=1, provenance=_ref(2)),
+            ToolExchangeEvent(
+                call_id="ok_c",
+                tool_name="Bash",
+                source_harness="claude",
+                arguments_json="{}",
+                output_text="0 failures",
+                is_error=False,
+                turn_index=1,
+                provenance=_ref(3, native_record_type="tool_result"),
+            ),
+        )
+    )
+    kept_tool, disc_tool = normalize_turn_boundary(completed_tool_tail)
+    assert disc_tool == 0
+    assert len(kept_tool.events) == 4

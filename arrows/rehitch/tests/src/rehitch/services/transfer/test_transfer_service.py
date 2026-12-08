@@ -333,7 +333,8 @@ def _seed_four_harness_env(tmp_path: Path) -> tuple[dict[HarnessId, IHarnessAdap
         + field_bytes(
             20,
             field_text(1, "Checking Antigravity lock file.")
-            + field_bytes(3, b"FAKE_GEMINI_THOUGHT_SIG_MATRIX")
+            + field_text(3, "Checking Antigravity thinking trace.")
+            + field_bytes(9, b"FAKE_GEMINI_THOUGHT_SIG_MATRIX")
             + field_text(6, "msg-m1")
             + field_bytes(7, call1),
         )
@@ -473,4 +474,66 @@ def test_multi_hop_chains_preserve_origin_without_nesting(tmp_path: Path) -> Non
         "claude",
         "codex",
     ]
+
+
+def test_transfer_service_cwd_override_with_explicit_id_and_utc_latest_sort(tmp_path: Path) -> None:
+    src_dir = tmp_path / "claude"
+    dst_dir = tmp_path / "codex"
+    archives = tmp_path / "archives"
+    src_dir.mkdir()
+
+    ref = ProvenanceRef(source_harness="claude", source_session_id="older111", record_index=0)
+    # Mixed ISO formats where ASCII sort gets ordering wrong: "...00Z" > "...00.999Z" in ASCII,
+    # and space-separated "2026-12-07 01:00:00+00:00" loses to "2026-12-07T00:00:00Z" in ASCII!
+    older = CanonicalSession(
+        session_id="older111",
+        source_harness="claude",
+        source_path=str(src_dir / "older111.json"),
+        source_sha256="1" * 64,
+        cwd="/workspace/original",
+        updated_at="2026-12-07T00:00:00Z",
+        events=(
+            UserMessageEvent(text="Older", turn_index=0, provenance=ref),
+            AssistantMessageEvent(text="Older reply", turn_index=0, provenance=ref),
+        ),
+        raw_record_count=2,
+    )
+    newer = CanonicalSession(
+        session_id="newer222",
+        source_harness="claude",
+        source_path=str(src_dir / "newer222.json"),
+        source_sha256="2" * 64,
+        cwd="/workspace/original",
+        updated_at="2026-12-07 01:00:00+00:00",
+        events=(
+            UserMessageEvent(text="Newer", turn_index=0, provenance=ref),
+            AssistantMessageEvent(text="Newer reply", turn_index=0, provenance=ref),
+        ),
+        raw_record_count=2,
+    )
+    (src_dir / "older111.json").write_text(older.model_dump_json(), encoding="utf-8")
+    (src_dir / "newer222.json").write_text(newer.model_dump_json(), encoding="utf-8")
+
+    service = TransferService(
+        adapters={
+            "claude": _MemoryDiskAdapter("claude", src_dir),
+            "codex": _MemoryDiskAdapter("codex", dst_dir),
+        },
+        config=RehitchConfig(),
+        journal_factory=lambda: FileTransactionJournal(archives),
+    )
+
+    # C1: Explicit session ID with cwd_override targeting a DIFFERENT folder must NOT fail lookup.
+    moved = service.transfer(
+        source_spec="older111",
+        source_harness="claude",
+        options=TransferOptions(target_harness="codex", cwd_override="/workspace/brand-new"),
+    )
+    assert moved.verification.verified is True
+    assert moved.effective_cwd == "/workspace/brand-new"
+
+    # H5: --latest compares parsed UTC timestamps instead of ASCII strings.
+    latest_adapter, latest_path = service.resolve_source("--latest", source_harness="claude")
+    assert latest_adapter.harness_id() == "claude"
+    assert latest_path.endswith("newer222.json")
 

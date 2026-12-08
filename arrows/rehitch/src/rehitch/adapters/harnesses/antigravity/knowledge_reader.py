@@ -2,30 +2,57 @@ import json
 from collections.abc import Mapping
 from pathlib import Path
 
-from rehitch.adapters.filesystem import file_uri_to_path
+from rehitch.adapters.filesystem import file_uri_to_path, normalize_cwd_path, read_bounded_bytes
+from rehitch.domain.exceptions import CorruptSessionError
 from rehitch.domain.schemas.memories import MemorySnapshotEvent
 from rehitch.domain.schemas.provenance import ProvenanceRef
+
+_MAX_KNOWLEDGE_BYTES = 4_194_304
+
+
+def _path_segments_lower(path_str: str) -> tuple[str, ...]:
+    normalized = path_str.replace("\\", "/").strip("/")
+    return tuple(seg.lower() for seg in normalized.split("/") if seg)
+
+
+def _candidate_matches_cwd(candidate: str, cwd_norm: str, cwd_name: str) -> bool:
+    cand_norm = normalize_cwd_path(candidate)
+    if not cand_norm:
+        return False
+    if cand_norm == cwd_norm:
+        return True
+    if cand_norm.startswith(cwd_norm + "/") or cand_norm.startswith(cwd_norm + "\\"):
+        return True
+    if cwd_norm.startswith(cand_norm + "/") or cwd_norm.startswith(cand_norm + "\\"):
+        return True
+    if cwd_name and len(cwd_name) >= 3:
+        cand_segs = _path_segments_lower(cand_norm)
+        if cand_segs and cand_segs[-1] == cwd_name:
+            return True
+    return False
 
 
 def _reference_matches_cwd(meta: Mapping[str, object], cwd: str | None) -> bool:
     if not cwd:
-        return True
-    cwd_norm = cwd.rstrip("/\\")
-    cwd_name = Path(cwd_norm).name.lower()
+        return False
+    cwd_norm = normalize_cwd_path(cwd)
+    if not cwd_norm:
+        return False
+    cwd_segs = _path_segments_lower(cwd_norm)
+    cwd_name = cwd_segs[-1] if cwd_segs else ""
     refs = meta.get("references")
     if not isinstance(refs, list):
         return False
     for ref in refs:
-        if not isinstance(ref, Mapping):
-            continue
-        raw = str(ref.get("uri") or ref.get("value") or ref.get("path") or "").strip()
+        raw = ""
+        if isinstance(ref, str):
+            raw = ref.strip()
+        elif isinstance(ref, Mapping):
+            raw = str(ref.get("uri") or ref.get("value") or ref.get("path") or "").strip()
         if not raw:
             continue
-        candidate = file_uri_to_path(raw) if raw.startswith("file://") else raw
-        cand_norm = candidate.rstrip("/\\")
-        if cand_norm == cwd_norm or cand_norm.startswith(cwd_norm):
-            return True
-        if cwd_name and cwd_name in cand_norm.lower():
+        candidate = file_uri_to_path(raw) if raw[:7].lower() == "file://" else raw
+        if _candidate_matches_cwd(candidate, cwd_norm, cwd_name):
             return True
     return False
 
@@ -37,11 +64,12 @@ def _read_knowledge_entry(
     record_index: int,
 ) -> MemorySnapshotEvent | None:
     meta_path = entry_dir / "metadata.json"
-    if not meta_path.is_file():
+    if not meta_path.is_file() or meta_path.is_symlink():
         return None
     try:
-        raw_meta = json.loads(meta_path.read_text(encoding="utf-8", errors="replace"))
-    except (OSError, json.JSONDecodeError):
+        raw_bytes, _ = read_bounded_bytes(meta_path, max_source_bytes=_MAX_KNOWLEDGE_BYTES, reject_symlink=True)
+        raw_meta = json.loads(raw_bytes.decode("utf-8", errors="replace"))
+    except (CorruptSessionError, json.JSONDecodeError):
         return None
     if not isinstance(raw_meta, Mapping) or not _reference_matches_cwd(raw_meta, cwd):
         return None
@@ -50,11 +78,18 @@ def _read_knowledge_entry(
     summary = str(raw_meta.get("summary") or "").strip()
     chunks: list[str] = [summary] if summary else []
     artifacts_dir = entry_dir / "artifacts"
-    if artifacts_dir.is_dir():
-        for md_file in sorted(artifacts_dir.glob("*.md")):
+    if artifacts_dir.is_dir() and not artifacts_dir.is_symlink():
+        for md_file in sorted(artifacts_dir.rglob("*.md")):
+            if not md_file.is_file() or md_file.is_symlink():
+                continue
             try:
-                body = md_file.read_text(encoding="utf-8", errors="replace").strip()
-            except OSError:
+                md_bytes, _ = read_bounded_bytes(
+                    md_file,
+                    max_source_bytes=_MAX_KNOWLEDGE_BYTES,
+                    reject_symlink=True,
+                )
+                body = md_bytes.decode("utf-8", errors="replace").strip()
+            except CorruptSessionError:
                 continue
             if body:
                 chunks.append(f"### {md_file.stem}\n{body}")
@@ -62,7 +97,12 @@ def _read_knowledge_entry(
     if not content:
         return None
 
-    updated_at = raw_meta.get("updated_at") or raw_meta.get("created_at")
+    updated_at = (
+        raw_meta.get("updated_at")
+        or raw_meta.get("updatedAt")
+        or raw_meta.get("created_at")
+        or raw_meta.get("createdAt")
+    )
     return MemorySnapshotEvent(
         scope="project",
         category="knowledge_item",
@@ -114,12 +154,14 @@ def read_knowledge_memories(
 
     """
 
+    if not cwd:
+        return []
     knowledge_root = antigravity_home / "knowledge"
-    if not knowledge_root.is_dir():
+    if not knowledge_root.is_dir() or knowledge_root.is_symlink():
         return []
     memories: list[MemorySnapshotEvent] = []
     for idx, entry in enumerate(sorted(knowledge_root.iterdir(), key=lambda p: p.name)):
-        if not entry.is_dir():
+        if not entry.is_dir() or entry.is_symlink():
             continue
         item = _read_knowledge_entry(entry, cwd, session_id, idx)
         if item is not None:

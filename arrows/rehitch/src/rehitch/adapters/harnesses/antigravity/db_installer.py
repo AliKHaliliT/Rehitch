@@ -1,5 +1,4 @@
 import json
-import shutil
 import sqlite3
 import tempfile
 from contextlib import closing
@@ -13,7 +12,8 @@ from rehitch.adapters.harnesses.antigravity.proto_wire import (
     WIRE_BYTES,
     WIRE_VARINT,
     decode_fields,
-    encode_varint,
+    field_32bit,
+    field_64bit,
     field_bytes,
     field_text,
     field_varint,
@@ -48,28 +48,6 @@ CREATE TABLE IF NOT EXISTS conversation_summaries (
 );
 """
 
-_BASE_SUMMARY_COLUMNS: tuple[str, ...] = (
-    "conversation_id",
-    "title",
-    "preview",
-    "step_count",
-    "last_modified_time",
-    "workspace_uris",
-    "status",
-    "source",
-    "project_id",
-    "agent_name",
-    "parent_conversation_id",
-    "nesting_depth",
-    "battle_id",
-    "winning_conversation_id",
-    "not_fully_idle",
-    "killed",
-    "last_user_input_time",
-    "last_user_input_step_index",
-    "app_data_dir",
-)
-
 
 def _format_summary_timestamp(timestamp: str | None) -> str:
     if timestamp:
@@ -77,10 +55,24 @@ def _format_summary_timestamp(timestamp: str | None) -> str:
             parsed = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
             if parsed.tzinfo is None:
                 parsed = parsed.replace(tzinfo=UTC)
-            return parsed.isoformat(sep=" ")
+            return parsed.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
         except ValueError:
             pass
-    return datetime.now(UTC).isoformat(sep=" ")
+    return datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def _snapshot_existing_summary_db(existing_db: Path, work_db: Path) -> None:
+    for suffix in ("-wal", "-shm"):
+        side = existing_db.with_name(existing_db.name + suffix)
+        if side.is_symlink():
+            raise CorruptSessionError(f"Refusing symlinked summary DB sidecar: {side}")
+    ro_uri = f"{existing_db.resolve().as_uri()}?mode=ro"
+    try:
+        with closing(sqlite3.connect(ro_uri, uri=True, timeout=5)) as src:
+            with closing(sqlite3.connect(str(work_db), timeout=5)) as dst:
+                src.backup(dst)
+    except sqlite3.Error as exc:
+        raise CorruptSessionError(f"Unreadable summary DB {existing_db}: {exc}") from exc
 
 
 def _build_updated_summary_db_bytes(
@@ -93,31 +85,47 @@ def _build_updated_summary_db_bytes(
     with tempfile.TemporaryDirectory(prefix="rehitch-agy-sum-") as tmp_dir:
         work_db = Path(tmp_dir) / "conversation_summaries.db"
         if existing_db.is_file():
-            shutil.copyfile(existing_db, work_db)
-            for suffix in ("-wal", "-shm"):
-                side = existing_db.with_name(existing_db.name + suffix)
-                if side.is_file() and not side.is_symlink():
-                    shutil.copyfile(side, work_db.with_name(work_db.name + suffix))
+            _snapshot_existing_summary_db(existing_db, work_db)
 
-        with closing(sqlite3.connect(str(work_db), timeout=5)) as conn:
-            conn.isolation_level = None
-            conn.execute("BEGIN IMMEDIATE")
-            conn.execute("PRAGMA journal_mode=DELETE")
-            conn.execute(_SUMMARY_DDL)
-            cols_info = conn.execute("PRAGMA table_info('conversation_summaries')").fetchall()
-            present_cols = [str(row[1]) for row in cols_info if str(row[1]) in values_map]
-            if "conversation_id" not in present_cols:
-                conn.execute("ROLLBACK")
-                raise CorruptSessionError(f"Unsupported conversation_summaries schema: {existing_db}")
-            placeholders = ", ".join("?" for _ in present_cols)
-            col_names = ", ".join(present_cols)
-            row_vals = [values_map[col] for col in present_cols]
-            conn.execute(
-                f"INSERT OR REPLACE INTO conversation_summaries ({col_names}) VALUES ({placeholders})",  # noqa: S608  # validated static column names
-                row_vals,
-            )
-            conn.execute("COMMIT")
+        try:
+            with closing(sqlite3.connect(str(work_db), timeout=5)) as conn:
+                conn.isolation_level = None
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                conn.execute("PRAGMA journal_mode=DELETE")
+                conn.execute("BEGIN IMMEDIATE")
+                conn.execute(_SUMMARY_DDL)
+                cols_info = conn.execute("PRAGMA table_info('conversation_summaries')").fetchall()
+                present_cols = [str(row[1]) for row in cols_info if str(row[1]) in values_map]
+                if "conversation_id" not in present_cols:
+                    conn.execute("ROLLBACK")
+                    raise CorruptSessionError(f"Unsupported conversation_summaries schema: {existing_db}")
+                placeholders = ", ".join("?" for _ in present_cols)
+                col_names = ", ".join(present_cols)
+                row_vals = [values_map[col] for col in present_cols]
+                conn.execute(
+                    f"INSERT OR REPLACE INTO conversation_summaries ({col_names}) VALUES ({placeholders})",  # noqa: S608  # validated static column names
+                    row_vals,
+                )
+                conn.execute("COMMIT")
+        except sqlite3.Error as exc:
+            raise CorruptSessionError(f"Failed updating summary DB {existing_db}: {exc}") from exc
         return work_db.read_bytes()
+
+
+def _stage_wal_sidecar_removal(summary_db: Path, journal: ITransactionJournal) -> None:
+    for suffix in ("-wal", "-shm"):
+        side = summary_db.with_name(summary_db.name + suffix)
+        if side.is_symlink():
+            raise CorruptSessionError(f"Refusing symlinked summary DB sidecar: {side}")
+        if not side.is_file():
+            continue
+        saved_bytes = side.read_bytes()
+        side.unlink(missing_ok=True)
+
+        def _restore_sidecar(dst: Path = side, payload: bytes = saved_bytes) -> None:
+            dst.write_bytes(payload)
+
+        journal.register_cleanup(_restore_sidecar)
 
 
 def _reencode_raw_field(field_number: int, wire_type: int, value: int | bytes) -> bytes:
@@ -125,8 +133,10 @@ def _reencode_raw_field(field_number: int, wire_type: int, value: int | bytes) -
         return field_varint(field_number, value)
     if wire_type == WIRE_BYTES and isinstance(value, bytes):
         return field_bytes(field_number, value)
-    if wire_type in {WIRE_64BIT, WIRE_32BIT} and isinstance(value, bytes):
-        return encode_varint((field_number << 3) | wire_type) + value
+    if wire_type == WIRE_64BIT and isinstance(value, bytes):
+        return field_64bit(field_number, value)
+    if wire_type == WIRE_32BIT and isinstance(value, bytes):
+        return field_32bit(field_number, value)
     return b""
 
 
@@ -246,6 +256,7 @@ def install_antigravity_database(
     summary_db = antigravity_cli_home / "conversation_summaries.db"
     updated_summary_bytes = _build_updated_summary_db_bytes(summary_db, values_map)
     if summary_db.exists():
+        _stage_wal_sidecar_removal(summary_db, journal)
         journal.replace_bytes_with_backup(str(summary_db), updated_summary_bytes)
     else:
         journal.write_bytes_exclusive(str(summary_db), updated_summary_bytes)

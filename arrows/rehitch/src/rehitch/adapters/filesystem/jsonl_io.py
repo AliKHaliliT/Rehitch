@@ -7,10 +7,14 @@ from typing import cast
 from rehitch.domain.exceptions import CorruptSessionError
 from rehitch.domain.interfaces import ITransactionJournal
 
+MAX_SOURCE_BYTES = 268_435_456
+MAX_RECORD_BYTES = 67_108_864
+MAX_RECORDS = 100_000
+
 
 def read_bounded_bytes(
     path: Path,
-    max_source_bytes: int = 268_435_456,
+    max_source_bytes: int = MAX_SOURCE_BYTES,
     reject_symlink: bool = False,
 ) -> tuple[bytes, str]:
 
@@ -38,7 +42,7 @@ def read_bounded_bytes(
     Raises
     ------
     CorruptSessionError
-        When the file is missing, is a forbidden symlink, or exceeds `max_source_bytes`.
+        When the file is missing, unreadable, a forbidden symlink, or exceeds `max_source_bytes`.
 
     """
 
@@ -46,20 +50,28 @@ def read_bounded_bytes(
         raise CorruptSessionError(f"Refusing symlinked session store: {path}")
     if not path.exists() or not path.is_file():
         raise CorruptSessionError(f"Session source file is missing or not a file: {path}")
-    size = path.stat().st_size
-    if size > max_source_bytes:
+    try:
+        size = path.stat().st_size
+        if size > max_source_bytes:
+            raise CorruptSessionError(
+                f"Source file exceeds maximum size ({size} > {max_source_bytes}): {path}"
+            )
+        with path.open("rb") as handle:
+            raw = handle.read(max_source_bytes + 1)
+    except OSError as exc:
+        raise CorruptSessionError(f"Unable to read session source file {path}: {exc}") from exc
+    if len(raw) > max_source_bytes:
         raise CorruptSessionError(
-            f"Source file exceeds maximum size ({size} > {max_source_bytes}): {path}"
+            f"Source file grew beyond maximum size ({max_source_bytes}): {path}"
         )
-    raw = path.read_bytes()
     return raw, hashlib.sha256(raw).hexdigest()
 
 
 def read_bounded_jsonl(
     path: Path,
-    max_source_bytes: int = 268_435_456,
-    max_record_bytes: int = 67_108_864,
-    max_records: int = 100_000,
+    max_source_bytes: int = MAX_SOURCE_BYTES,
+    max_record_bytes: int = MAX_RECORD_BYTES,
+    max_records: int = MAX_RECORDS,
 ) -> tuple[list[dict[str, object]], str]:
 
     """
@@ -94,16 +106,17 @@ def read_bounded_jsonl(
 
     raw, digest = read_bounded_bytes(path, max_source_bytes=max_source_bytes)
     try:
-        text = raw.decode("utf-8", errors="strict")
+        text = raw.decode("utf-8-sig", errors="strict")
     except UnicodeDecodeError as exc:
         raise CorruptSessionError(f"Invalid UTF-8 bytes in JSONL transcript: {path}") from exc
 
     records: list[dict[str, object]] = []
-    for line_no, raw_line in enumerate(text.splitlines(), 1):
-        stripped = raw_line.strip()
+    for line_no, raw_line in enumerate(text.split("\n"), 1):
+        line = raw_line[:-1] if raw_line.endswith("\r") else raw_line
+        stripped = line.strip()
         if not stripped:
             continue
-        if len(raw_line.encode("utf-8")) > max_record_bytes:
+        if len(line.encode("utf-8")) > max_record_bytes:
             raise CorruptSessionError(
                 f"Record at line {line_no} in {path} exceeds {max_record_bytes} bytes."
             )

@@ -112,3 +112,16 @@ def test_builder_rejects_invalid_port_injections_at_wiring_time() -> None:
     with pytest.raises(TypeError):
         builder.with_entry_points("yes")  # type: ignore[arg-type]
 
+
+def test_top_level_exports_and_builder_antigravity_store_paths(tmp_path: Path) -> None:
+    import rehitch
+
+    assert rehitch.RehitchPaths is not None
+    assert issubclass(rehitch.TurnBoundaryError, rehitch.RehitchError)
+    assert issubclass(rehitch.VerificationFailedError, rehitch.RehitchError)
+
+    engine = _build_test_engine(tmp_path)
+    agy_status = next(p for p in engine.providers() if p.harness == "antigravity")
+    assert str(tmp_path / "gemini" / "antigravity-cli") in agy_status.store_path
+    assert str(tmp_path / "gemini" / "antigravity") in agy_status.store_path
+

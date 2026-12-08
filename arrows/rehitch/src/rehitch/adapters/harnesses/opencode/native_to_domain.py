@@ -1,4 +1,5 @@
 import json
+import re
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -23,6 +24,8 @@ from rehitch.domain.schemas.sessions import CanonicalSession
 from rehitch.services.formatting import decode_tool_name, extract_embedded_rehitch_items
 
 _SIGNATURE_KEYS = ("providerState", "providerResultState", "encrypted", "signature", "thoughtSignature")
+_ARCHIVE_LINE_RE = re.compile(r"(?:^|\n)(?:Full transcript archive|Archive):\s*(.+?)\s*(?:\n|$)")
+_INCOMPLETE_STATUSES = frozenset({"pending", "running", "streaming"})
 
 
 def _as_map(value: object) -> Mapping[str, object]:
@@ -34,7 +37,7 @@ def _as_list(value: object) -> list[object]:
 
 
 def _ms_to_iso(value: object) -> str | None:
-    if isinstance(value, (int, float)) and value > 0:
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
         seconds = float(value) / 1000.0 if value > 10_000_000_000 else float(value)
         return datetime.fromtimestamp(seconds, tz=UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
     if isinstance(value, str) and value.strip():
@@ -74,7 +77,35 @@ def _has_opaque_state(mapping: Mapping[str, object]) -> bool:
 def _canonical_args(raw: object) -> str:
     if isinstance(raw, dict):
         return json.dumps(raw, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
-    return json.dumps({"input": str(raw)}, ensure_ascii=False, separators=(",", ":"))
+    if isinstance(raw, str):
+        try:
+            loaded = json.loads(raw)
+            if isinstance(loaded, dict):
+                return json.dumps(loaded, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+        except json.JSONDecodeError:
+            pass
+        return json.dumps({"raw_input": raw}, ensure_ascii=False, separators=(",", ":"))
+    return json.dumps({"raw_input": str(raw)}, ensure_ascii=False, separators=(",", ":"))
+
+
+def _parse_file_attachment(entry: Mapping[str, object]) -> MediaAttachment | None:
+    data = entry.get("data")
+    mime = str(entry.get("mime") or "application/octet-stream")
+    fname = str(entry["name"]) if isinstance(entry.get("name"), str) else None
+    if isinstance(data, str) and data:
+        return MediaAttachment(mime_type=mime, base64_data=data, filename=fname)
+    uri = entry.get("uri") or entry.get("url")
+    if isinstance(uri, str) and ";base64," in uri:
+        header, b64 = uri.split(";base64,", 1)
+        if header.startswith("data:") and len(header) > 5:
+            mime = header[5:]
+        return MediaAttachment(mime_type=mime, base64_data=b64, filename=fname)
+    return None
+
+
+def _extract_archive_path(summary_text: str) -> str | None:
+    match = _ARCHIVE_LINE_RE.search(summary_text)
+    return match.group(1).strip() if match else None
 
 
 class _OpenCodeParser:
@@ -109,13 +140,11 @@ class _OpenCodeParser:
         self.turn_index = next_turn
         raw_files = _as_list(msg.get("files"))
         attachments = tuple(
-            MediaAttachment(
-                mime_type=str(f.get("mime") or "application/octet-stream"),
-                base64_data=str(f.get("data") or ""),
-                filename=str(f["name"]) if isinstance(f.get("name"), str) else None,
-            )
+            att
             for f in raw_files
-            if isinstance(f, Mapping) and isinstance(f.get("data"), str)
+            if isinstance(f, Mapping)
+            for att in [_parse_file_attachment(f)]
+            if att is not None
         )
         self.events.append(
             UserMessageEvent(
@@ -138,10 +167,6 @@ class _OpenCodeParser:
         state: Mapping[str, object],
         status: str,
     ) -> tuple[str, tuple[MediaAttachment, ...], bool]:
-        if status == "error":
-            err = state.get("error")
-            msg_text = str(err.get("message") if isinstance(err, Mapping) else err or "")
-            return msg_text, (), True
         blocks = _as_list(state.get("content"))
         texts: list[str] = []
         files: list[MediaAttachment] = []
@@ -150,16 +175,16 @@ class _OpenCodeParser:
                 continue
             if b.get("type") == "text" and isinstance(b.get("text"), str):
                 texts.append(b["text"])
-            elif b.get("type") == "file" and isinstance(b.get("uri"), str):
-                uri = str(b["uri"])
-                if ";base64," in uri:
-                    files.append(
-                        MediaAttachment(
-                            mime_type=str(b.get("mime") or "application/octet-stream"),
-                            base64_data=uri.split(";base64,", 1)[1],
-                            filename=str(b["name"]) if isinstance(b.get("name"), str) else None,
-                        )
-                    )
+            elif b.get("type") == "file":
+                att = _parse_file_attachment(b)
+                if att is not None:
+                    files.append(att)
+        if status == "error":
+            err = state.get("error")
+            msg_text = str(err.get("message") if isinstance(err, Mapping) else err or "")
+            return msg_text, tuple(files), True
+        if not texts and isinstance(state.get("output"), str):
+            texts.append(str(state["output"]))
         return "\n".join(texts), tuple(files), False
 
     def _handle_tool_part(
@@ -177,7 +202,8 @@ class _OpenCodeParser:
 
         raw_out, attachments, is_err = self._extract_tool_output(state, status)
         src_harness, decoded_name, clean_out = decode_tool_name(raw_name, "opencode", raw_out)
-        native_type = "incomplete_tool_call" if status in {"streaming", "running"} else "tool"
+        is_incomplete = status in _INCOMPLETE_STATUSES
+        native_type = "incomplete_tool_call" if is_incomplete else "tool"
         t_map = _as_map(part.get("time"))
         self.events.append(
             ToolExchangeEvent(
@@ -187,7 +213,7 @@ class _OpenCodeParser:
                 arguments_json=args_json,
                 output_text=clean_out,
                 output_attachments=attachments,
-                is_error=is_err or status in {"streaming", "running"},
+                is_error=is_err or is_incomplete,
                 timestamp=_ms_to_iso(t_map.get("created")) or ts,
                 completed_at=_ms_to_iso(t_map.get("completed")),
                 turn_index=max(0, self.turn_index),
@@ -204,7 +230,7 @@ class _OpenCodeParser:
 
     def _record_assistant_model(self, rec_idx: int, msg: Mapping[str, object], ts: str | None) -> tuple[str | None, str | None]:
         model_id, provider_id = _model_ref(msg.get("model"))
-        if model_id:
+        if model_id and model_id != "opencode-default":
             if self.primary_model is None:
                 self.primary_model = model_id
             if self.current_model and self.current_model != model_id:
@@ -224,7 +250,7 @@ class _OpenCodeParser:
                 self.events.append(sw)
                 self.inferred_switch_ids.add(id(sw))
             self.current_model = model_id
-        if provider_id and self.primary_provider is None:
+        if provider_id and provider_id != "opencode" and self.primary_provider is None:
             self.primary_provider = provider_id
         return model_id, provider_id
 
@@ -259,12 +285,20 @@ class _OpenCodeParser:
         elif btype == "tool":
             self._handle_tool_part(rec_idx, b_idx, block, ts)
         elif btype == "text":
-            cleaned = self._absorb_embedded(str(block.get("text") or ""), max(0, self.turn_index))
-            if cleaned:
+            raw_text = str(block.get("text") or "")
+            orgs, embedded, cleaned = extract_embedded_rehitch_items(raw_text)
+            for stamp in orgs:
+                if stamp not in self.origins:
+                    self.origins.append(stamp)
+            for ev in embedded:
+                self.events.append(ev.model_copy(update={"turn_index": max(0, self.turn_index)}))
+                if isinstance(ev, SubagentRunEvent):
+                    self.consumed_subagents.add(ev.subagent_id)
+            if cleaned or (not orgs and not embedded):
                 self.events.append(
                     AssistantMessageEvent(
                         text=cleaned,
-                        model=model_id,
+                        model=None if model_id == "opencode-default" else model_id,
                         provider=provider_id,
                         timestamp=ts,
                         turn_index=max(0, self.turn_index),
@@ -304,13 +338,42 @@ class _OpenCodeParser:
             if isinstance(block, Mapping):
                 self._handle_assistant_block(rec_idx, b_idx, block, model_id, provider_id, ts, msg_id)
 
+    def _handle_shell(self, rec_idx: int, msg: Mapping[str, object], ts: str | None) -> None:
+        raw_out = msg.get("output")
+        if isinstance(raw_out, str):
+            out_text = raw_out
+        else:
+            out_text = str(_as_map(raw_out).get("output") or "")
+        exit_code = msg.get("exit")
+        is_err = msg.get("status") == "killed" or (isinstance(exit_code, int) and exit_code != 0)
+        self.events.append(
+            ToolExchangeEvent(
+                call_id=str(msg.get("shellID") or f"sh_{rec_idx}"),
+                tool_name="opencode_shell",
+                source_harness="opencode",
+                arguments_json=json.dumps({"command": str(msg.get("command") or "")}, ensure_ascii=False, separators=(",", ":")),
+                output_text=out_text,
+                is_error=is_err,
+                timestamp=ts,
+                turn_index=max(0, self.turn_index),
+                provenance=ProvenanceRef(
+                    source_harness="opencode",
+                    source_session_id=self.session_id,
+                    record_index=rec_idx,
+                    native_record_type="shell",
+                ),
+            )
+        )
+
     def handle_v2_control_or_shell(self, rec_idx: int, mtype: str, msg: Mapping[str, object]) -> None:
         ts = _ms_to_iso(_as_map(msg.get("time")).get("created"))
         if mtype == "compaction":
+            summary_text = str(msg.get("summary") or "")
             self.events.append(
                 CompactionEvent(
-                    summary_text=str(msg.get("summary") or ""),
+                    summary_text=summary_text,
                     recent_context=str(msg.get("recent") or ""),
+                    archive_path=_extract_archive_path(summary_text),
                     auto=(msg.get("reason") != "manual"),
                     timestamp=ts,
                     turn_index=max(0, self.turn_index),
@@ -364,7 +427,8 @@ class _OpenCodeParser:
                 )
         elif mtype == "location-switched":
             new_cwd = _location_path(msg.get("location"))
-            prev_cwd = _location_path(_as_map(msg.get("previous")).get("location"))
+            prev_obj = msg.get("previous")
+            prev_cwd = _location_path(_as_map(prev_obj).get("location")) or _location_path(prev_obj)
             if new_cwd:
                 self.current_cwd = new_cwd
                 self.events.append(
@@ -383,27 +447,7 @@ class _OpenCodeParser:
                     )
                 )
         elif mtype == "shell":
-            out_map = _as_map(msg.get("output"))
-            exit_code = msg.get("exit")
-            is_err = msg.get("status") == "killed" or (isinstance(exit_code, int) and exit_code != 0)
-            self.events.append(
-                ToolExchangeEvent(
-                    call_id=str(msg.get("shellID") or f"sh_{rec_idx}"),
-                    tool_name="opencode_shell",
-                    source_harness="opencode",
-                    arguments_json=json.dumps({"command": str(msg.get("command") or "")}, ensure_ascii=False, separators=(",", ":")),
-                    output_text=str(out_map.get("output") or ""),
-                    is_error=is_err,
-                    timestamp=ts,
-                    turn_index=max(0, self.turn_index),
-                    provenance=ProvenanceRef(
-                        source_harness="opencode",
-                        source_session_id=self.session_id,
-                        record_index=rec_idx,
-                        native_record_type="shell",
-                    ),
-                )
-            )
+            self._handle_shell(rec_idx, msg, ts)
 
     def _handle_legacy_part(
         self,
@@ -434,6 +478,8 @@ class _OpenCodeParser:
             )
         elif ptype == "tool":
             st = _as_map(part.get("state"))
+            status = str(st.get("status") or "completed")
+            is_incomplete = status in _INCOMPLETE_STATUSES
             out_str = str(st.get("output") or st.get("error") or "")
             src_h, dec_tool, clean_out = decode_tool_name(
                 str(part.get("tool") or "tool"), "opencode", out_str
@@ -445,7 +491,7 @@ class _OpenCodeParser:
                     source_harness=src_h,
                     arguments_json=_canonical_args(st.get("input", {})),
                     output_text=clean_out,
-                    is_error=(st.get("status") == "error"),
+                    is_error=(status == "error" or is_incomplete),
                     timestamp=ts,
                     turn_index=max(0, self.turn_index),
                     provenance=ProvenanceRef(
@@ -453,7 +499,7 @@ class _OpenCodeParser:
                         source_session_id=self.session_id,
                         record_index=rec_idx,
                         block_index=b_idx,
-                        native_record_type="legacy_tool",
+                        native_record_type="incomplete_tool_call" if is_incomplete else "legacy_tool",
                     ),
                 )
             )
@@ -484,12 +530,20 @@ class _OpenCodeParser:
         ts = _ms_to_iso(_as_map(info.get("time")).get("created"))
         if role == "user":
             texts = [str(p.get("text") or "") for p in parts if isinstance(p, Mapping) and p.get("type") == "text"]
+            attachments = tuple(
+                att
+                for p in parts
+                if isinstance(p, Mapping) and p.get("type") == "file"
+                for att in [_parse_file_attachment(p)]
+                if att is not None
+            )
             next_turn = max(0, self.turn_index + 1)
             cleaned = self._absorb_embedded("\n".join(texts), next_turn)
             self.turn_index = next_turn
             self.events.append(
                 UserMessageEvent(
                     text=cleaned,
+                    attachments=attachments,
                     timestamp=ts,
                     turn_index=next_turn,
                     provenance=ProvenanceRef(
@@ -504,13 +558,41 @@ class _OpenCodeParser:
 
         model_id = str(info.get("modelID") or "") or None
         provider_id = str(info.get("providerID") or "") or None
-        if model_id and self.primary_model is None:
-            self.primary_model = model_id
+        if model_id:
+            if self.primary_model is None:
+                self.primary_model = model_id
+            if self.current_model and self.current_model != model_id:
+                sw = StateSwitchEvent(
+                    switch_type="model",
+                    previous_value=self.current_model,
+                    new_value=model_id,
+                    timestamp=ts,
+                    turn_index=max(0, self.turn_index),
+                    provenance=ProvenanceRef(
+                        source_harness="opencode",
+                        source_session_id=self.session_id,
+                        record_index=rec_idx,
+                        native_record_type="legacy_model_change",
+                    ),
+                )
+                self.events.append(sw)
+                self.inferred_switch_ids.add(id(sw))
+            self.current_model = model_id
         if provider_id and self.primary_provider is None:
             self.primary_provider = provider_id
         for b_idx, part in enumerate(parts):
             if isinstance(part, Mapping):
                 self._handle_legacy_part(rec_idx, b_idx, part, model_id, provider_id, ts)
+
+
+def _child_agent_name(child_bundle: Mapping[str, object]) -> str | None:
+    messages = _as_list(child_bundle.get("messages"))
+    for msg in messages:
+        if isinstance(msg, Mapping):
+            agent = msg.get("agent")
+            if isinstance(agent, str) and agent.strip():
+                return agent.strip()
+    return None
 
 
 def _child_to_subagent_run(
@@ -545,9 +627,10 @@ def _child_to_subagent_run(
         if isinstance(ev, ToolExchangeEvent)
     )
     status: Literal["completed", "failed"] = "failed" if any(s.is_error for s in steps) and not final_output else "completed"
+    role = child_session.title or _child_agent_name(child_bundle) or "opencode-subagent"
     return SubagentRunEvent(
         subagent_id=child_id,
-        role_or_name=child_session.title or "opencode-subagent",
+        role_or_name=role,
         model=child_session.primary_model,
         prompt=prompt,
         status=status,
@@ -564,6 +647,26 @@ def _child_to_subagent_run(
             native_id=child_id,
         ),
     )
+
+
+def _dedup_inferred_switches(
+    events: list[TimelineEvent],
+    inferred_ids: set[int],
+) -> list[TimelineEvent]:
+    explicit_turns: dict[tuple[str, str], list[int]] = {}
+    for ev in events:
+        if isinstance(ev, StateSwitchEvent) and id(ev) not in inferred_ids:
+            explicit_turns.setdefault((ev.switch_type, ev.new_value), []).append(ev.turn_index)
+    result: list[TimelineEvent] = []
+    for ev in events:
+        if isinstance(ev, StateSwitchEvent) and id(ev) in inferred_ids:
+            bucket = explicit_turns.get((ev.switch_type, ev.new_value), [])
+            matched_idx = next((i for i, t in enumerate(bucket) if abs(t - ev.turn_index) <= 1), None)
+            if matched_idx is not None:
+                bucket.pop(matched_idx)
+                continue
+        result.append(ev)
+    return result
 
 
 def parse_opencode_bundle(
@@ -646,20 +749,7 @@ def parse_opencode_bundle(
                 )
             )
 
-    explicit_switches = {
-        (ev.switch_type, ev.new_value)
-        for ev in parser.events
-        if isinstance(ev, StateSwitchEvent) and id(ev) not in parser.inferred_switch_ids
-    }
-    filtered_events = tuple(
-        ev
-        for ev in parser.events
-        if not (
-            isinstance(ev, StateSwitchEvent)
-            and id(ev) in parser.inferred_switch_ids
-            and (ev.switch_type, ev.new_value) in explicit_switches
-        )
-    )
+    filtered_events = tuple(_dedup_inferred_switches(parser.events, parser.inferred_switch_ids))
     return CanonicalSession(
         session_id=session_id,
         source_harness="opencode",

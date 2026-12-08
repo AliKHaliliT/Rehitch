@@ -188,6 +188,7 @@ def outcome_to_transfer_report(outcome: TransferOutcome) -> TransferReport:
         target_path=outcome.target_path,
         sidecar_paths=outcome.sidecar_paths,
         archive_path=outcome.archive_path,
+        effective_cwd=outcome.effective_cwd,
         resume_command=outcome.resume_command,
         dry_run=outcome.dry_run,
         estimated_tokens=outcome.estimated_tokens,

@@ -7,7 +7,14 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from rehitch.adapters.filesystem import path_to_file_uri
-from rehitch.adapters.harnesses.antigravity.proto_wire import field_bytes, field_text, field_varint
+from rehitch.adapters.harnesses.antigravity.proto_wire import (
+    decode_fields,
+    field_bytes,
+    field_text,
+    field_varint,
+    first_bytes,
+    first_text,
+)
 from rehitch.domain.schemas.artifacts import ArtifactSnapshotEvent
 from rehitch.domain.schemas.events import (
     AssistantMessageEvent,
@@ -113,9 +120,10 @@ def _parse_args_dict(arguments_json: str) -> dict[str, object]:
         return {"raw_input": arguments_json}
 
 
-def _build_tool_call_proto(ev: ToolExchangeEvent) -> bytes:
-    encoded_name, _ = encode_tool_name(ev.source_harness, ev.tool_name, "antigravity")
-    return field_text(1, ev.call_id) + field_text(2, encoded_name) + field_text(3, ev.arguments_json)
+def _arg_value_text(value: object) -> str:
+    if isinstance(value, str):
+        return value
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 
 class _AgyWriterState:
@@ -198,7 +206,9 @@ class _AgyWriterState:
         call_idx = len(self.step_rows)
         call_ref = _step_reference_meta(self.trajectory_id, call_idx, self.target_session_id)
         call_meta = field_bytes(20, call_ref)
-        call_inner = field_text(6, str(uuid.uuid4())) + field_bytes(7, call_proto)
+        prefix = self._consume_prefix() if self.inline_buffer else []
+        preamble_field = field_text(1, "\n\n".join(prefix)) if prefix else b""
+        call_inner = preamble_field + field_text(6, str(uuid.uuid4())) + field_bytes(7, call_proto)
         call_payload = (
             field_varint(1, STEP_PLANNER_RESPONSE)
             + field_varint(4, STATUS_DONE)
@@ -212,7 +222,7 @@ class _AgyWriterState:
         res_meta = field_bytes(4, call_proto) + field_bytes(20, res_ref)
 
         args_blobs = b"".join(
-            field_bytes(1, field_text(1, k) + field_text(2, json.dumps(v, ensure_ascii=False, separators=(",", ":"))))
+            field_bytes(1, field_text(1, k) + field_text(2, _arg_value_text(v)))
             for k, v in _parse_args_dict(ev.arguments_json).items()
         )
         out_body = f"{tool_meta_header}\n{ev.output_text}" if tool_meta_header else ev.output_text
@@ -259,8 +269,6 @@ class _AgyWriterState:
             return
         target_idx, stype = self.text_steps[-1]
         idx, step_type, status, metadata, raw_payload = self.step_rows[target_idx]
-        from rehitch.adapters.harnesses.antigravity.proto_wire import decode_fields, first_bytes, first_text
-
         fields = decode_fields(raw_payload)
         if stype == STEP_USER_INPUT:
             inner = decode_fields(first_bytes(fields, 19) or b"")

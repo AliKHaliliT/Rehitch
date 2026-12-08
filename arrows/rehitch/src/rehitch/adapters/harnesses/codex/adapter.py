@@ -1,18 +1,61 @@
 import json
+import re
 import shutil
 import subprocess
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 
-from rehitch.adapters.filesystem import resolve_paths
+from rehitch.adapters.filesystem import MAX_SOURCE_BYTES, paths_match, resolve_paths
 from rehitch.adapters.harnesses.codex.domain_to_native import write_codex_session
 from rehitch.adapters.harnesses.codex.native_to_domain import read_codex_session
 from rehitch.core.config import RehitchConfig
+from rehitch.domain.exceptions import SessionNotFoundError
 from rehitch.domain.interfaces import IHarnessAdapter, ITransactionJournal
 from rehitch.domain.schemas.provenance import HarnessId, OriginStamp
 from rehitch.domain.schemas.sessions import CanonicalSession, SessionDescriptor
 from rehitch.domain.schemas.transfers import TransferOptions, WrittenTarget
+
+_UUID_SUFFIX_RE = re.compile(r"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$")
+
+
+def _extract_stem_uuid(stem: str) -> str:
+    match = _UUID_SUFFIX_RE.search(stem)
+    return match.group(1).lower() if match is not None else stem
+
+
+def _apply_session_meta(payload: Mapping[str, object], meta: dict[str, object]) -> None:
+    sid = payload.get("session_id") or payload.get("id")
+    if isinstance(sid, str) and sid.strip():
+        meta["session_id"] = sid.strip()
+    cwd_val = payload.get("cwd")
+    if isinstance(cwd_val, str) and cwd_val.strip():
+        meta["cwd"] = cwd_val.strip()
+    parent_id = payload.get("parent_session_id") or payload.get("parent_thread_id")
+    if payload.get("thread_source") == "subagent":
+        meta["is_subagent"] = True
+    raw_source = payload.get("source")
+    if isinstance(raw_source, Mapping) and "subagent" in raw_source:
+        meta["is_subagent"] = True
+        sub_obj = raw_source.get("subagent")
+        if isinstance(sub_obj, Mapping):
+            spawn = sub_obj.get("thread_spawn")
+            if isinstance(spawn, Mapping):
+                parent_id = parent_id or spawn.get("parent_thread_id") or spawn.get("parent_session_id")
+    if isinstance(parent_id, str) and parent_id.strip():
+        meta["parent_session_id"] = parent_id.strip()
+
+
+def _apply_codex_event_meta(payload: Mapping[str, object], meta: dict[str, object]) -> None:
+    ptype = payload.get("type")
+    if ptype == "thread_name_updated":
+        t_val = payload.get("thread_name")
+        if isinstance(t_val, str) and t_val.strip():
+            meta["title"] = t_val.strip()
+    elif ptype == "task_started" and meta["model"] is None:
+        m = payload.get("model")
+        if isinstance(m, str) and m.strip():
+            meta["model"] = m.strip()
 
 
 def _step_codex_descriptor(
@@ -20,52 +63,57 @@ def _step_codex_descriptor(
     meta: dict[str, object],
 ) -> None:
     ts = rec.get("timestamp")
-    if isinstance(ts, str):
-        meta["started_at"] = meta["started_at"] or ts
-        meta["updated_at"] = ts
+    if isinstance(ts, str) and ts.strip():
+        meta["started_at"] = meta["started_at"] or ts.strip()
+        meta["updated_at"] = ts.strip()
     rtype = rec.get("type")
     payload = rec.get("payload")
     if not isinstance(payload, Mapping):
         return
     if rtype == "session_meta":
-        meta["session_id"] = str(payload.get("session_id") or payload.get("id") or meta["session_id"])
-        if isinstance(payload.get("cwd"), str):
-            meta["cwd"] = str(payload["cwd"])
-        if payload.get("thread_source") == "subagent":
-            meta["is_subagent"] = True
-    elif rtype == "turn_context" and meta["model"] is None and isinstance(payload.get("model"), str):
-        meta["model"] = str(payload["model"])
-    elif rtype == "event_msg" and payload.get("type") == "thread_name_updated":
-        t_val = payload.get("thread_name")
-        if isinstance(t_val, str) and t_val.strip():
-            meta["title"] = t_val.strip()
+        _apply_session_meta(payload, meta)
+    elif rtype == "turn_context" and meta["model"] is None:
+        m = payload.get("model")
+        if isinstance(m, str) and m.strip():
+            meta["model"] = m.strip()
+    elif rtype == "event_msg":
+        _apply_codex_event_meta(payload, meta)
 
 
-def _quick_codex_descriptor(path: Path) -> SessionDescriptor | None:
+def _quick_codex_descriptor(path: Path, max_source_bytes: int = MAX_SOURCE_BYTES) -> SessionDescriptor | None:
+    try:
+        if path.is_symlink():
+            return None
+        stat = path.stat()
+    except OSError:
+        return None
+    if stat.st_size > max_source_bytes:
+        return None
     meta: dict[str, object] = {
-        "session_id": path.stem.split("-")[-1] if "-" in path.stem else path.stem,
+        "session_id": _extract_stem_uuid(path.stem),
         "cwd": None,
         "title": None,
         "model": None,
         "started_at": None,
         "updated_at": None,
         "is_subagent": False,
+        "parent_session_id": None,
     }
     try:
-        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        with path.open("rb") as handle:
+            for raw_line in handle:
+                text_line = raw_line.decode("utf-8", errors="replace").rstrip("\r\n")
+                if not text_line.strip():
+                    continue
+                try:
+                    rec = json.loads(text_line.lstrip("\ufeff"))
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(rec, Mapping):
+                    _step_codex_descriptor(rec, meta)
     except OSError:
         return None
-    for line in lines:
-        if not line.strip():
-            continue
-        try:
-            rec = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(rec, Mapping):
-            _step_codex_descriptor(rec, meta)
 
-    stat = path.stat()
     raw_updated = meta["updated_at"]
     updated_at = (
         str(raw_updated)
@@ -83,7 +131,26 @@ def _quick_codex_descriptor(path: Path) -> SessionDescriptor | None:
         updated_at=updated_at,
         byte_size=stat.st_size,
         is_subagent=bool(meta["is_subagent"]),
+        parent_session_id=str(meta["parent_session_id"]) if isinstance(meta["parent_session_id"], str) else None,
     )
+
+
+def _first_line_is_codex_meta(candidate: Path) -> bool:
+    try:
+        with candidate.open("rb") as handle:
+            head = handle.read(65_536).decode("utf-8", errors="replace")
+    except OSError:
+        return False
+    for raw_line in head.split("\n"):
+        line = raw_line.rstrip("\r").strip().lstrip("\ufeff")
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+        except json.JSONDecodeError:
+            return False
+        return isinstance(obj, Mapping) and obj.get("type") == "session_meta"
+    return False
 
 
 class CodexAdapter(IHarnessAdapter):
@@ -190,16 +257,20 @@ class CodexAdapter(IHarnessAdapter):
 
         binary = shutil.which("codex")
         if binary is not None:
-            proc = subprocess.run(  # noqa: S603  # user-configured harness binary executed without a shell
-                [binary, "--version"],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                shell=False,
-                check=False,
-            )
-            if proc.returncode == 0 and proc.stdout.strip():
+            try:
+                proc = subprocess.run(  # noqa: S603  # user-configured harness binary executed without a shell
+                    [binary, "--version"],
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    errors="replace",
+                    shell=False,
+                    check=False,
+                    timeout=5,
+                )
+            except (OSError, subprocess.TimeoutExpired):
+                proc = None
+            if proc is not None and proc.returncode == 0 and proc.stdout.strip():
                 return True, proc.stdout.strip().splitlines()[0]
         root = self._root()
         if (root / "sessions").is_dir() or root.is_dir():
@@ -264,10 +335,10 @@ class CodexAdapter(IHarnessAdapter):
             if not base.is_dir():
                 continue
             for rollout in sorted(base.rglob("rollout-*.jsonl")):
-                desc = _quick_codex_descriptor(rollout)
+                desc = _quick_codex_descriptor(rollout, self._config.max_source_bytes)
                 if desc is None:
                     continue
-                if cwd_filter is not None and desc.cwd != cwd_filter:
+                if cwd_filter is not None and not paths_match(desc.cwd, cwd_filter):
                     continue
                 found.append(desc)
         found.sort(key=lambda d: d.updated_at or "", reverse=True)
@@ -299,15 +370,17 @@ class CodexAdapter(IHarnessAdapter):
         """
 
         candidate = Path(path)
-        if candidate.suffix != ".jsonl" or not candidate.is_file():
+        if candidate.suffix != ".jsonl" or not candidate.is_file() or candidate.is_symlink():
             return False
-        if candidate.name.startswith("rollout-"):
+        if _first_line_is_codex_meta(candidate):
             return True
-        try:
-            first_line = candidate.read_text(encoding="utf-8", errors="replace").splitlines()[0]
-        except (OSError, IndexError):
-            return False
-        return '"session_meta"' in first_line
+        if candidate.name.startswith("rollout-"):
+            try:
+                root_resolved = self._root().resolve()
+                return candidate.resolve().is_relative_to(root_resolved)
+            except OSError:
+                return False
+        return False
 
     def read_session(self, path_or_id: str) -> CanonicalSession:
 
@@ -330,16 +403,22 @@ class CodexAdapter(IHarnessAdapter):
 
         Raises
         ------
-        None.
+        SessionNotFoundError
+            When `path_or_id` matches neither an existing file nor a discovered Codex session ID.
 
         """
 
         path = Path(path_or_id)
-        if not path.exists():
-            for desc in self.list_sessions():
-                if desc.session_id == path_or_id or desc.session_id.startswith(path_or_id):
-                    path = Path(desc.source_path)
-                    break
+        if not path.is_file():
+            descs = self.list_sessions()
+            exact = [d for d in descs if d.session_id == path_or_id]
+            matched = exact[0] if exact else next(
+                (d for d in descs if d.session_id.startswith(path_or_id)),
+                None,
+            )
+            if matched is None:
+                raise SessionNotFoundError(f"Codex session not found: {path_or_id}")
+            path = Path(matched.source_path)
         return read_codex_session(
             path,
             codex_home=self._root(),

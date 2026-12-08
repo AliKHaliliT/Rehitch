@@ -8,6 +8,7 @@ from rehitch.domain.interfaces import ITransactionJournal
 from rehitch.domain.schemas.events import (
     AssistantMessageEvent,
     CompactionEvent,
+    MediaAttachment,
     ReasoningSummaryEvent,
     StateSwitchEvent,
     TimelineEvent,
@@ -20,15 +21,44 @@ from rehitch.domain.schemas.sessions import CanonicalSession
 from rehitch.domain.schemas.transfers import TransferOptions, WrittenTarget
 from rehitch.services.formatting import encode_tool_name, format_origin_block, format_rehitch_event
 
+_TOOL_ERROR_MARKER = "[rehitch-tool-error]"
+
 
 def _ms_rfc3339(ts: str | None = None) -> str:
     if ts:
         try:
-            dt = datetime.fromisoformat(ts.replace("Z", "+00:00")).astimezone(UTC)
-            return dt.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+            dt = datetime.fromisoformat(ts.strip().replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=UTC)
+            return dt.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
         except ValueError:
             pass
     return datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def _image_block(att: MediaAttachment) -> dict[str, object]:
+    return {
+        "type": "input_image",
+        "image_url": f"data:{att.mime_type};base64,{att.base64_data}",
+    }
+
+
+def _derive_initial_model(session: CanonicalSession) -> str:
+    if session.primary_model:
+        return session.primary_model
+    for ev in session.events:
+        if isinstance(ev, AssistantMessageEvent) and ev.model:
+            return ev.model
+    return "gpt-5.3-codex"
+
+
+def _derive_initial_effort(session: CanonicalSession) -> str:
+    if session.reasoning_effort:
+        return session.reasoning_effort
+    for ev in session.events:
+        if isinstance(ev, AssistantMessageEvent) and ev.reasoning_effort:
+            return ev.reasoning_effort
+    return "medium"
 
 
 class _CodexWriterState:
@@ -43,8 +73,8 @@ class _CodexWriterState:
         self.target_session_id = target_session_id
         self.effective_cwd = effective_cwd
         self.origin_block = format_origin_block(origin, "codex")
-        self.current_model = session.primary_model or "gpt-5.3-codex"
-        self.current_effort = session.reasoning_effort or "medium"
+        self.current_model = _derive_initial_model(session)
+        self.current_effort = _derive_initial_effort(session)
         self.records: list[dict[str, object]] = []
         self.inline_buffer: list[str] = []
         self.origin_emitted = False
@@ -58,7 +88,7 @@ class _CodexWriterState:
             "originator": "rehitch",
             "cli_version": "0.144.4",
             "source": "cli",
-            "model_provider": self.session.primary_provider or "openai",
+            "model_provider": "openai",
             "history_mode": "legacy",
         }
         if self.session.git_branch:
@@ -96,13 +126,20 @@ class _CodexWriterState:
         ts = _ms_rfc3339(ev.timestamp)
         prefix = self._consume_prefix()
         text = f"{prefix}\n\n{ev.text}" if prefix and ev.text else (prefix or ev.text)
-        self.records.append(
-            {
-                "timestamp": ts,
-                "type": "event_msg",
-                "payload": {"type": "user_message", "message": text},
-            }
-        )
+        if text:
+            self.records.append(
+                {
+                    "timestamp": ts,
+                    "type": "event_msg",
+                    "payload": {"type": "user_message", "message": text},
+                }
+            )
+        content_blocks: list[dict[str, object]] = []
+        if text:
+            content_blocks.append({"type": "input_text", "text": text})
+        content_blocks.extend(_image_block(att) for att in ev.attachments)
+        if not content_blocks:
+            content_blocks.append({"type": "input_text", "text": ""})
         self.records.append(
             {
                 "timestamp": ts,
@@ -110,16 +147,13 @@ class _CodexWriterState:
                 "payload": {
                     "type": "message",
                     "role": "user",
-                    "content": [{"type": "input_text", "text": text}],
+                    "content": content_blocks,
                 },
             }
         )
 
     def emit_assistant_message(self, ev: AssistantMessageEvent) -> None:
         ts = _ms_rfc3339(ev.timestamp)
-        if ev.model and ev.model != self.current_model:
-            self.current_model = ev.model
-            self.emit_turn_context(ts)
         prefix = self._consume_prefix()
         text = f"{prefix}\n\n{ev.text}" if prefix and ev.text else (prefix or ev.text)
         self.records.append(
@@ -156,7 +190,19 @@ class _CodexWriterState:
 
     def emit_tool_exchange(self, ev: ToolExchangeEvent) -> None:
         emitted_name, meta_line = encode_tool_name(ev.source_harness, ev.tool_name, "codex")
-        out_text = f"{meta_line}\n{ev.output_text}" if meta_line else ev.output_text
+        out_parts: list[str] = []
+        if meta_line:
+            out_parts.append(meta_line)
+        if ev.is_error:
+            out_parts.append(_TOOL_ERROR_MARKER)
+        if ev.output_text:
+            out_parts.append(ev.output_text)
+        out_text = "\n".join(out_parts)
+        output_payload: object = (
+            [{"type": "input_text", "text": out_text}, *(_image_block(a) for a in ev.output_attachments)]
+            if ev.output_attachments
+            else out_text
+        )
         self.records.append(
             {
                 "timestamp": _ms_rfc3339(ev.timestamp),
@@ -176,14 +222,18 @@ class _CodexWriterState:
                 "payload": {
                     "type": "function_call_output",
                     "call_id": ev.call_id,
-                    "output": out_text,
-                    "is_error": ev.is_error,
+                    "output": output_payload,
                 },
             }
         )
 
     def emit_compaction(self, ev: CompactionEvent) -> None:
-        body = ev.summary_text
+        body_parts: list[str] = []
+        if ev.summary_text:
+            body_parts.append(ev.summary_text)
+        if ev.recent_context:
+            body_parts.append(ev.recent_context)
+        body = "\n\n".join(body_parts)
         if ev.archive_path and ev.archive_path not in body:
             body = f"{body}\n\nArchive: {ev.archive_path}" if body else f"Archive: {ev.archive_path}"
         self.records.append(
@@ -202,19 +252,25 @@ class _CodexWriterState:
         if not isinstance(rp, dict) or rp.get("type") != "message":
             return False
         content = rp.get("content")
-        if not isinstance(content, list) or not content or not isinstance(content[0], dict):
+        if not isinstance(content, list) or not content:
             return False
-        content[0]["text"] = f"{content[0]['text']}\n\n{payload}"
-        if idx > 0 and self.records[idx - 1].get("type") == "event_msg":
-            ep = self.records[idx - 1].get("payload")
-            if isinstance(ep, dict) and isinstance(ep.get("message"), str):
-                ep["message"] = content[0]["text"]
+        for block in content:
+            if isinstance(block, dict) and isinstance(block.get("text"), str):
+                block["text"] = f"{block['text']}\n\n{payload}" if block["text"] else payload
+                if idx > 0 and self.records[idx - 1].get("type") == "event_msg":
+                    ep = self.records[idx - 1].get("payload")
+                    if isinstance(ep, dict) and isinstance(ep.get("message"), str):
+                        ep["message"] = block["text"]
+                return True
+        content.insert(0, {"type": "input_text", "text": payload})
         return True
 
     def flush_remaining_inline(self) -> None:
-        if not self.inline_buffer:
+        if not self.inline_buffer and self.origin_emitted:
             return
         payload = self._consume_prefix()
+        if not payload:
+            return
         for idx in range(len(self.records) - 1, -1, -1):
             if self._append_inline_to_record(idx, payload):
                 return
@@ -265,7 +321,7 @@ def write_codex_session(
     Parameters
     ----------
     session : CanonicalSession
-        Window-fitted canonical timeline ready for Codex emission.
+        Window-fitted canonical timeline ready for Codex serialization.
     origin : OriginStamp
         Transfer provenance metadata stamped on the initial prompt.
     options : TransferOptions

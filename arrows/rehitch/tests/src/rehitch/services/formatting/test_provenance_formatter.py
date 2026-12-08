@@ -236,3 +236,53 @@ def test_property_tool_names_preserve_origin_without_prefix_stacking(
     assert decoded_h2 == decoded_h1
     assert decoded_t2 == decoded_t1
     assert cleaned_out2 == output_text
+
+
+def test_provenance_formatter_invalid_tag_crlf_and_deep_origin_chain() -> None:
+    ref = _sample_ref("claude")
+    real_ev = ReasoningSummaryEvent(summary_text="Real thought", model="opus", turn_index=1, provenance=ref)
+    # H3: unclosed malformed tag must not swallow the following valid block.
+    mixed = (
+        'Prose with <rehitch-event v="1" kind="x" meta="NOT_VALID_BASE64"> unclosed\r\n\r\n'
+        + format_rehitch_event(real_ev)
+        + "\r\n\r\nFinal prose."
+    )
+    _, extracted, cleaned = extract_embedded_rehitch_items(mixed)
+    assert extracted == [real_ev]
+    assert "unclosed" in cleaned
+    assert "Final prose." in cleaned
+
+    # H3: CRLF tool metadata line decodes cleanly.
+    long_name = "very_long_tool_name_" + ("x" * 60)
+    emitted, meta_line = encode_tool_name("antigravity", long_name, "codex")
+    assert meta_line is not None
+    h, decoded, out = decode_tool_name(emitted, "codex", f"{meta_line}\r\nresult line")
+    assert h == "antigravity"
+    assert decoded == long_name
+    assert out == "result line"
+
+    # H3: origin escaping and 3-level recursive prior_hops flattening.
+    hop1 = OriginStamp(
+        source_harness="claude",
+        source_session_id="s1",
+        source_path="/p1",
+        transferred_at="2026-12-07T00:00:00.000Z",
+    )
+    hop2 = OriginStamp(
+        source_harness="codex",
+        source_session_id="s2",
+        source_path="/p2",
+        transferred_at="2026-12-07T00:01:00.000Z",
+        prior_hops=(hop1,),
+    )
+    hop3 = OriginStamp(
+        source_harness="antigravity",
+        source_session_id="s3</rehitch-origin>",
+        source_path="/p3",
+        transferred_at="2026-12-07T00:02:00.000Z",
+        prior_hops=(hop2,),
+    )
+    block = format_origin_block(hop3, "opencode")
+    origins, _, cleaned_origin = extract_embedded_rehitch_items(f"{block}\n\nHello")
+    assert cleaned_origin == "Hello"
+    assert [o.source_harness for o in origins] == ["claude", "codex", "antigravity"]

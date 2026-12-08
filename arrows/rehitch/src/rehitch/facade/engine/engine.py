@@ -1,6 +1,11 @@
+from datetime import UTC, datetime
+
+from rehitch.adapters.filesystem import paths_match
 from rehitch.core.config import RehitchConfig
+from rehitch.domain.exceptions import SessionNotFoundError
 from rehitch.domain.interfaces import ICatalogStore, IHarnessAdapter, ISkillInstaller
 from rehitch.domain.schemas.provenance import HARNESS_IDS, HarnessId
+from rehitch.domain.schemas.sessions import SessionDescriptor
 from rehitch.domain.schemas.transfers import TransferOptions
 from rehitch.facade.schemas import (
     ProviderStatusReport,
@@ -17,6 +22,23 @@ from rehitch.facade.translators import (
 )
 from rehitch.services.catalog import CatalogService
 from rehitch.services.transfer import TransferService
+
+
+def _parse_sort_epoch(ts: str | None) -> float:
+    if not ts or not ts.strip():
+        return -1.0
+    try:
+        dt = datetime.fromisoformat(ts.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return -1.0
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC).timestamp()
+
+
+def _session_sort_key(desc: SessionDescriptor, prioritize_cwd: str | None) -> tuple[int, float, str]:
+    cwd_rank = 0 if (prioritize_cwd is not None and paths_match(desc.cwd, prioritize_cwd)) else 1
+    return (cwd_rank, -_parse_sort_epoch(desc.updated_at), desc.session_id)
 
 
 class RehitchEngine:
@@ -149,6 +171,7 @@ class RehitchEngine:
         cwd: str | None = None,
         limit: int | None = None,
         include_subagents: bool = False,
+        prioritize_cwd: str | None = None,
     ) -> tuple[SessionSummaryReport, ...]:
 
         """
@@ -161,33 +184,41 @@ class RehitchEngine:
         harness : HarnessId | None
             Optional source harness filter.
         cwd : str | None
-            Optional exact working-directory filter; matching CWD rows rank first when unordered.
+            Optional working-directory filter restricting returned sessions.
         limit : int | None
             Maximum number of entries returned (`RehitchConfig.default_search_limit` when omitted).
         include_subagents : bool
             Whether delegated subagent sessions should be included alongside top-level sessions.
+        prioritize_cwd : str | None
+            Optional active workspace ranked first before applying `limit`.
 
 
         Returns
         -------
         sessions : tuple[SessionSummaryReport, ...]
-            Public summary reports ordered newest first.
+            Public summary reports ordered by workspace match then newest timestamp first.
 
 
         Raises
         ------
-        None.
+        SessionNotFoundError
+            When an explicit `harness` filter is not registered in this engine.
 
         """
 
-        selected = [self._adapters[harness]] if (harness and harness in self._adapters) else list(self._adapters.values())
+        if harness is not None:
+            if harness not in self._adapters:
+                raise SessionNotFoundError(f"Harness '{harness}' is not registered.")
+            selected = [self._adapters[harness]]
+        else:
+            selected = list(self._adapters.values())
         items = [
             desc
             for adapter in selected
             for desc in adapter.list_sessions(cwd_filter=cwd)
             if include_subagents or not desc.is_subagent
         ]
-        items.sort(key=lambda d: d.updated_at or "", reverse=True)
+        items.sort(key=lambda d: _session_sort_key(d, prioritize_cwd))
         effective_limit = self._config.default_search_limit if limit is None else max(1, limit)
         return tuple(descriptor_to_report(item) for item in items[:effective_limit])
 
@@ -196,6 +227,7 @@ class RehitchEngine:
         target: str,
         *,
         harness: HarnessId | None = None,
+        cwd: str | None = None,
         verbose: bool = False,
     ) -> SessionInspectReport:
 
@@ -210,6 +242,8 @@ class RehitchEngine:
             Session file path, ID, unique ID prefix, or `--latest` selector.
         harness : HarnessId | None
             Optional source harness constraint.
+        cwd : str | None
+            Optional workspace filter used when `target` is `--latest`.
         verbose : bool
             Whether short event preview lines should populate `preview_events`.
 
@@ -229,6 +263,7 @@ class RehitchEngine:
         adapter, resolved = self._transfer_service.resolve_source(
             source_spec=target,
             source_harness=harness,
+            cwd_filter=cwd if target == "--latest" else None,
         )
         session = adapter.read_session(resolved)
         return session_to_inspect_report(session, include_preview=verbose)
@@ -355,7 +390,7 @@ class RehitchEngine:
         harness : HarnessId | None
             Optional harness filter.
         cwd : str | None
-            Optional exact working-directory filter.
+            Optional working-directory filter matched with normalized path semantics.
         include_paths : bool
             Include `cwd` and `source_path` columns during token matching.
         limit : int | None

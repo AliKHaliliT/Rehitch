@@ -1,8 +1,20 @@
 import logging
 from importlib.metadata import PackageNotFoundError, version
 
+from rehitch.adapters.filesystem import RehitchPaths
 from rehitch.core.config import RehitchConfig
 from rehitch.core.logging import PACKAGE_LOGGER_NAME
+from rehitch.domain.exceptions import (
+    AmbiguousSessionError,
+    CorruptSessionError,
+    EmptyTimelineError,
+    RehitchError,
+    SessionNotFoundError,
+    TargetConflictError,
+    TurnBoundaryError,
+    UnsupportedVersionError,
+    VerificationFailedError,
+)
 from rehitch.facade.engine import RehitchEngine, RehitchEngineBuilder
 from rehitch.facade.schemas import (
     ProviderStatusReport,
@@ -23,16 +35,26 @@ except PackageNotFoundError:
     __version__ = "0.0.1"
 
 __all__ = [
+    "AmbiguousSessionError",
+    "CorruptSessionError",
+    "EmptyTimelineError",
     "ProviderStatusReport",
     "RehitchConfig",
     "RehitchEngine",
     "RehitchEngineBuilder",
+    "RehitchError",
+    "RehitchPaths",
     "SessionInspectReport",
+    "SessionNotFoundError",
     "SessionSummaryReport",
     "SkillActionReport",
     "SkillInitReport",
+    "TargetConflictError",
     "TransferCountsReport",
     "TransferReport",
+    "TurnBoundaryError",
+    "UnsupportedVersionError",
+    "VerificationFailedError",
     "VerificationSummaryReport",
     "__version__",
 ]

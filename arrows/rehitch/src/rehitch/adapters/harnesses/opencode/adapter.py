@@ -1,19 +1,101 @@
 import json
+import os
+import re
+import shlex
 import uuid
+from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
 
-from rehitch.adapters.filesystem import resolve_paths
+from rehitch.adapters.filesystem import paths_match, read_bounded_bytes, resolve_paths
 from rehitch.adapters.harnesses.opencode.cli_bridge import IOpenCodeCliBridge, SubprocessOpenCodeBridge
 from rehitch.adapters.harnesses.opencode.db_reader import list_opencode_db_sessions, read_opencode_db_bundle
 from rehitch.adapters.harnesses.opencode.domain_to_native import serialize_opencode_bundle
 from rehitch.adapters.harnesses.opencode.native_to_domain import parse_opencode_bundle, read_opencode_bundle_file
 from rehitch.core.config import RehitchConfig
-from rehitch.domain.exceptions import CorruptSessionError
+from rehitch.domain.exceptions import (
+    CorruptSessionError,
+    SessionNotFoundError,
+    UnsupportedVersionError,
+)
 from rehitch.domain.interfaces import IHarnessAdapter, ITransactionJournal
 from rehitch.domain.schemas.provenance import HarnessId, OriginStamp
 from rehitch.domain.schemas.sessions import CanonicalSession, SessionDescriptor
 from rehitch.domain.schemas.transfers import TransferOptions, WrittenTarget
+
+_OPENCODE_2_0_RE = re.compile(r"(?<!\d)2\.0\.\d+(?!\d)")
+
+
+def _quote_shell_arg(path_str: str) -> str:
+    if os.name == "nt":
+        escaped = path_str.replace('"', '\\"')
+        return f'"{escaped}"' if any(c in path_str for c in " \t&^|<>") else path_str
+    return shlex.quote(path_str)
+
+
+def _timestamp_epoch(raw: str | None) -> float:
+    if not raw:
+        return -1.0
+    try:
+        parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=UTC)
+        return parsed.timestamp()
+    except ValueError:
+        return -1.0
+
+
+def _quick_bundle_descriptor(
+    bundle_file: Path,
+    max_source_bytes: int,
+) -> SessionDescriptor | None:
+    try:
+        raw_bytes, _ = read_bounded_bytes(bundle_file, max_source_bytes=max_source_bytes)
+        loaded = json.loads(raw_bytes.decode("utf-8"))
+    except (CorruptSessionError, UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    if not isinstance(loaded, dict):
+        return None
+    info = loaded.get("info")
+    messages = loaded.get("messages")
+    if not isinstance(info, dict) or not isinstance(messages, list):
+        return None
+    session_id = str(info.get("id") or bundle_file.stem)
+    loc = info.get("location")
+    cwd = str(loc["path"]) if isinstance(loc, dict) and isinstance(loc.get("path"), str) else None
+    if cwd is None and isinstance(info.get("directory"), str):
+        cwd = str(info["directory"])
+    title = str(info["title"]).strip() if isinstance(info.get("title"), str) and info["title"].strip() else None
+    raw_time = info.get("time")
+    t_info = raw_time if isinstance(raw_time, dict) else {}
+    created = t_info.get("created")
+    updated = t_info.get("updated") or created
+    started_at = _ms_to_iso_opt(created)
+    updated_at = _ms_to_iso_opt(updated) or started_at
+    try:
+        size = bundle_file.stat().st_size
+    except OSError:
+        size = len(raw_bytes)
+    return SessionDescriptor(
+        session_id=session_id,
+        harness="opencode",
+        source_path=str(bundle_file),
+        cwd=cwd,
+        title=title,
+        started_at=started_at,
+        updated_at=updated_at,
+        byte_size=size,
+        is_subagent=False,
+    )
+
+
+def _ms_to_iso_opt(val: object) -> str | None:
+    if isinstance(val, (int, float)) and not isinstance(val, bool) and val > 0:
+        seconds = float(val) / 1000.0 if val > 10_000_000_000 else float(val)
+        return datetime.fromtimestamp(seconds, tz=UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    if isinstance(val, str) and val.strip():
+        return val.strip()
+    return None
 
 
 class OpenCodeAdapter(IHarnessAdapter):
@@ -142,7 +224,7 @@ class OpenCodeAdapter(IHarnessAdapter):
         if db_path.is_file():
             return True, "local database present"
         bdir = self._effective_bundles_dir()
-        if bdir.is_dir() and any(bdir.glob("*.opencode.json")):
+        if bdir.is_dir() and any(bdir.glob("*.json")):
             return True, "standalone bundles present"
         return False, "not installed"
 
@@ -198,43 +280,32 @@ class OpenCodeAdapter(IHarnessAdapter):
         """
 
         db_path = self._effective_db()
-        descriptors = list_opencode_db_sessions(db_path, cwd_filter=cwd_filter)
+        descriptors = list_opencode_db_sessions(
+            db_path,
+            cwd_filter=cwd_filter,
+            max_source_bytes=self._config.max_source_bytes,
+        )
         seen_ids = {d.session_id for d in descriptors}
 
         bdir = self._effective_bundles_dir()
         if bdir.is_dir():
-            for bundle_file in sorted(bdir.glob("*.opencode.json")):
-                try:
-                    parsed = read_opencode_bundle_file(bundle_file, self._config.max_source_bytes)
-                except CorruptSessionError:
+            for bundle_file in sorted(bdir.glob("*.json")):
+                desc = _quick_bundle_descriptor(bundle_file, self._config.max_source_bytes)
+                if desc is None or desc.session_id in seen_ids:
                     continue
-                if parsed.session_id in seen_ids:
+                if cwd_filter is not None and not paths_match(desc.cwd, cwd_filter):
                     continue
-                if cwd_filter and parsed.cwd != cwd_filter:
-                    continue
-                descriptors.append(
-                    SessionDescriptor(
-                        session_id=parsed.session_id,
-                        harness="opencode",
-                        source_path=str(bundle_file),
-                        cwd=parsed.cwd,
-                        title=parsed.title,
-                        primary_model=parsed.primary_model,
-                        started_at=parsed.started_at,
-                        updated_at=parsed.updated_at,
-                        byte_size=bundle_file.stat().st_size,
-                        is_subagent=False,
-                    )
-                )
+                descriptors.append(desc)
+                seen_ids.add(desc.session_id)
 
-        descriptors.sort(key=lambda d: d.updated_at or "", reverse=True)
+        descriptors.sort(key=lambda d: _timestamp_epoch(d.updated_at), reverse=True)
         return descriptors
 
     def owns_path(self, path: str) -> bool:
 
         """
 
-        Determine whether `path` refers to an OpenCode bundle JSON file or `opencode.db#id` locator.
+        Determine whether `path` refers to an OpenCode bundle JSON file or `opencode.db#<id>` locator.
 
 
         Parameters
@@ -255,17 +326,18 @@ class OpenCodeAdapter(IHarnessAdapter):
 
         """
 
-        if "#ses_" in path or path.endswith("opencode.db"):
-            return True
         p = Path(path)
+        if not p.is_file() and "#" in path:
+            db_part, sid = path.rsplit("#", 1)
+            if sid.strip() and Path(db_part).is_file() and db_part.endswith(".db"):
+                return True
+            return False
+        if not p.is_file():
+            return False
         if p.name.endswith(".opencode.json") or (p.suffix == ".json" and "opencode" in p.name):
             return True
-        if p.is_file() and p.suffix == ".json":
-            try:
-                head = p.read_text(encoding="utf-8", errors="replace")[:512]
-                return '"info"' in head and '"messages"' in head
-            except OSError:
-                return False
+        if p.suffix == ".json":
+            return _quick_bundle_descriptor(p, self._config.max_source_bytes) is not None
         return False
 
     def read_session(self, path_or_id: str) -> CanonicalSession:
@@ -289,29 +361,47 @@ class OpenCodeAdapter(IHarnessAdapter):
 
         Raises
         ------
-        CorruptSessionError
-            When the target session cannot be found or parsed safely.
+        SessionNotFoundError
+            When no matching session ID or locator exists locally.
 
         """
-
-        if "#" in path_or_id:
-            db_part, sid = path_or_id.split("#", 1)
-            db_file = Path(db_part)
-            bundle, children = read_opencode_db_bundle(db_file, sid, self._config.max_records)
-            digest = sha256(json.dumps(bundle, sort_keys=True).encode("utf-8")).hexdigest()
-            return parse_opencode_bundle(bundle, path_or_id, digest, children)
 
         p = Path(path_or_id)
         if p.is_file():
             return read_opencode_bundle_file(p, self._config.max_source_bytes)
 
-        for desc in self.list_sessions():
-            if desc.session_id == path_or_id or desc.session_id.startswith(path_or_id):
-                if "#" in desc.source_path:
-                    return self.read_session(desc.source_path)
-                return read_opencode_bundle_file(Path(desc.source_path), self._config.max_source_bytes)
+        if "#" in path_or_id:
+            db_part, sid = path_or_id.rsplit("#", 1)
+            db_file = Path(db_part)
+            bundle, children = read_opencode_db_bundle(
+                db_file,
+                sid,
+                self._config.max_records,
+                max_source_bytes=self._config.max_source_bytes,
+            )
+            digest = sha256(json.dumps(bundle, sort_keys=True).encode("utf-8")).hexdigest()
+            return parse_opencode_bundle(bundle, path_or_id, digest, children)
 
-        raise CorruptSessionError(f"OpenCode session not found: {path_or_id}")
+        all_descs = self.list_sessions()
+        exact = [d for d in all_descs if d.session_id == path_or_id]
+        matched = exact[0] if exact else next(
+            (d for d in all_descs if d.session_id.startswith(path_or_id)),
+            None,
+        )
+        if matched is not None:
+            if not Path(matched.source_path).is_file() and "#" in matched.source_path:
+                return self.read_session(matched.source_path)
+            return read_opencode_bundle_file(Path(matched.source_path), self._config.max_source_bytes)
+
+        raise SessionNotFoundError(f"OpenCode session not found: {path_or_id}")
+
+    def _register_cli_rollback(self, target_session_id: str, journal: ITransactionJournal) -> None:
+        delete_fn = getattr(self._cli_bridge, "delete_session", None)
+        if callable(delete_fn):
+            def _cleanup() -> None:
+                delete_fn(target_session_id)
+
+            journal.register_cleanup(_cleanup)
 
     def write_session(
         self,
@@ -333,9 +423,9 @@ class OpenCodeAdapter(IHarnessAdapter):
         origin : OriginStamp
             Current transfer origin provenance header.
         options : TransferOptions
-            Transfer flags including `output_bundle_path`.
+            Transfer flags including `output_bundle_path` and `allow_untested_cli`.
         journal : ITransactionJournal
-            Atomic journal tracking bundle files for commit or rollback.
+            Atomic journal tracking bundle files and CLI rollback cleanup.
 
 
         Returns
@@ -346,7 +436,8 @@ class OpenCodeAdapter(IHarnessAdapter):
 
         Raises
         ------
-        None.
+        UnsupportedVersionError
+            When a non-`2.0.x` OpenCode CLI is detected without `--allow-untested-cli` or `--output-bundle`.
 
         """
 
@@ -367,9 +458,15 @@ class OpenCodeAdapter(IHarnessAdapter):
 
         cli_version = self._cli_bridge.detect_version()
         if cli_version and options.output_bundle_path is None:
+            if _OPENCODE_2_0_RE.search(cli_version) is None and not options.allow_untested_cli:
+                raise UnsupportedVersionError(
+                    f"Detected OpenCode CLI version '{cli_version}' is outside tested 2.0.x; "
+                    "pass --output-bundle for offline export or --allow-untested-cli to import anyway."
+                )
             self._cli_bridge.import_bundle(bundle_path)
+            self._register_cli_rollback(target_session_id, journal)
             exported_text = self._cli_bridge.export_bundle(target_session_id)
-            journal.replace_bytes_with_backup(str(bundle_path), exported_text.encode("utf-8"))
+            bundle_path.write_bytes(exported_text.encode("utf-8"))
             resume_cmd = f"opencode -s {target_session_id}"
         else:
             resume_cmd = self.resume_command(target_session_id, str(bundle_path))
@@ -409,6 +506,7 @@ class OpenCodeAdapter(IHarnessAdapter):
 
         """
 
-        if cwd and cwd.endswith(".json"):
-            return f"opencode session import --standalone {cwd} && opencode -s {target_session_id}"
+        if cwd and (cwd.endswith(".json") or Path(cwd).is_file()):
+            quoted = _quote_shell_arg(cwd)
+            return f"opencode session import --standalone {quoted} && opencode -s {target_session_id}"
         return f"opencode -s {target_session_id}"

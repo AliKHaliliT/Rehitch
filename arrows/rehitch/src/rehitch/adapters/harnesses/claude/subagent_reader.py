@@ -1,7 +1,10 @@
+import json
 from collections.abc import Mapping
 from pathlib import Path
 
 from rehitch.adapters.filesystem import read_bounded_jsonl
+from rehitch.adapters.harnesses.claude.graph_walker import extract_active_records
+from rehitch.domain.exceptions import CorruptSessionError
 from rehitch.domain.schemas.events import SubagentRunEvent, SubagentStepSummary
 from rehitch.domain.schemas.provenance import ProvenanceRef
 
@@ -13,10 +16,16 @@ def _extract_text_blocks(content: object) -> str:
         parts = [
             item["text"]
             for item in content
-            if isinstance(item, dict) and item.get("type") == "text" and isinstance(item.get("text"), str)
+            if isinstance(item, Mapping) and item.get("type") == "text" and isinstance(item.get("text"), str)
         ]
         return "\n".join(parts).strip()
     return ""
+
+
+def _format_subagent_args(raw_input: object) -> str:
+    if isinstance(raw_input, Mapping):
+        return json.dumps(dict(raw_input), ensure_ascii=False, separators=(",", ":"), sort_keys=True)[:160]
+    return str(raw_input)[:160]
 
 
 def _step_subagent_record(
@@ -27,16 +36,19 @@ def _step_subagent_record(
 ) -> None:
     if isinstance(rec.get("agentId"), str):
         state["agent_id"] = str(rec["agentId"])
+    if bool(rec.get("isMeta")) or bool(rec.get("isApiErrorMessage")):
+        return
     msg = rec.get("message")
     if not isinstance(msg, Mapping):
         return
-    if isinstance(msg.get("model"), str):
-        state["model"] = str(msg["model"])
+    raw_model = msg.get("model")
+    if isinstance(raw_model, str) and raw_model.strip() and not raw_model.strip().startswith("<"):
+        state["model"] = raw_model.strip()
     content = msg.get("content")
     if rec.get("type") == "user":
+        _collect_subagent_tool_results(content, pending, steps)
         if not state["prompt"]:
             state["prompt"] = _extract_text_blocks(content)
-        _collect_subagent_tool_results(content, pending, steps)
     elif rec.get("type") == "assistant":
         text = _extract_text_blocks(content)
         if text:
@@ -51,12 +63,16 @@ def _parse_single_subagent_file(
     max_record_bytes: int,
     max_records: int,
 ) -> SubagentRunEvent | None:
-    records, _ = read_bounded_jsonl(
-        path,
-        max_source_bytes=max_source_bytes,
-        max_record_bytes=max_record_bytes,
-        max_records=max_records,
-    )
+    try:
+        raw_records, _ = read_bounded_jsonl(
+            path,
+            max_source_bytes=max_source_bytes,
+            max_record_bytes=max_record_bytes,
+            max_records=max_records,
+        )
+        records = extract_active_records(raw_records)
+    except CorruptSessionError:
+        return None
     if not records:
         return None
 
@@ -111,7 +127,7 @@ def _collect_subagent_tool_uses(content: object, pending: dict[str, tuple[str, s
         if isinstance(block, Mapping) and block.get("type") == "tool_use":
             cid = str(block.get("id") or "")
             name = str(block.get("name") or "tool")
-            args = str(block.get("input", {}))[:160]
+            args = _format_subagent_args(block.get("input", {}))
             if cid:
                 pending[cid] = (name, args)
 
@@ -128,12 +144,12 @@ def _collect_subagent_tool_results(
             cid = str(block.get("tool_use_id") or "")
             name, args = pending.pop(cid, ("tool", "{}"))
             raw_out = block.get("content", "")
-            out_preview = str(raw_out)[:160]
+            out_text = _extract_text_blocks(raw_out) if isinstance(raw_out, list) else str(raw_out)
             steps.append(
                 SubagentStepSummary(
                     tool_name=name,
                     arguments_preview=args,
-                    output_preview=out_preview,
+                    output_preview=out_text[:160],
                     is_error=bool(block.get("is_error", False)),
                 )
             )

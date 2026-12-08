@@ -102,6 +102,7 @@ class TransferOutcome(BaseModel):
     target_path: str
     sidecar_paths: tuple[str, ...] = ()
     archive_path: str | None = None
+    effective_cwd: str | None = None
     resume_command: str
     dry_run: bool
     estimated_tokens: int

@@ -27,6 +27,7 @@ _TEXT = st.text(min_size=1, max_size=64)
     warnings=st.lists(st.text(min_size=1, max_size=40), max_size=4),
     sidecars=st.lists(_TEXT, max_size=3),
     archive=st.one_of(st.none(), _TEXT),
+    effective_cwd=st.one_of(st.none(), _TEXT),
 )
 def test_property_transfer_outcome_crosses_facade_without_loss(
     source_id: str,
@@ -41,6 +42,7 @@ def test_property_transfer_outcome_crosses_facade_without_loss(
     warnings: list[str],
     sidecars: list[str],
     archive: str | None,
+    effective_cwd: str | None,
 ) -> None:
     counts = TransformationCounts(
         user_messages=counts_vals[0],
@@ -75,6 +77,7 @@ def test_property_transfer_outcome_crosses_facade_without_loss(
         target_path="/workspace/out/session",
         sidecar_paths=tuple(sidecars),
         archive_path=archive,
+        effective_cwd=effective_cwd,
         resume_command=f"{dst_harness} --resume {target_id}",
         dry_run=dry_run,
         estimated_tokens=tokens,
@@ -90,6 +93,7 @@ def test_property_transfer_outcome_crosses_facade_without_loss(
     assert report.target_path == outcome.target_path
     assert report.sidecar_paths == outcome.sidecar_paths
     assert report.archive_path == outcome.archive_path
+    assert report.effective_cwd == outcome.effective_cwd
     assert report.resume_command == outcome.resume_command
     assert report.dry_run == outcome.dry_run
     assert report.estimated_tokens == outcome.estimated_tokens

@@ -119,19 +119,236 @@ def test_claude_sync_memory_bounds_long_entries(tmp_path: Path) -> None:
     claude_home, _ = _copy_fixtures(tmp_path)
     archives = tmp_path / "archives"
     claude = ClaudeAdapter(claude_home=claude_home)
-    mem_path = claude_home / "projects" / "-workspace-demo" / "memory" / "MEMORY.md"
-    mem_path.write_text("\n".join(f"Long line {i}" for i in range(250)), encoding="utf-8")
+    src_mem_path = claude_home / "projects" / "-workspace-demo" / "memory" / "MEMORY.md"
+    src_mem_path.write_text("\n".join(f"Long line {i}" for i in range(250)), encoding="utf-8")
+
+    target_mem_path = claude_home / "projects" / "-workspace-target" / "memory" / "MEMORY.md"
+    target_mem_path.parent.mkdir(parents=True, exist_ok=True)
+    target_mem_path.write_text("# User Notes\nKeep this untouched.\n", encoding="utf-8")
 
     service = TransferService(
         adapters={"claude": claude},
         config=RehitchConfig(),
         journal_factory=lambda: FileTransactionJournal(archives),
     )
-    outcome = service.transfer(
+    same_ws = service.transfer(
         "11111111-1111-4111-8111-111111111111",
         "claude",
         TransferOptions(target_harness="claude", sync_memories=True),
     )
+    assert same_ws.verification.verified is True
+    assert len(src_mem_path.read_text(encoding="utf-8").splitlines()) == 250
+
+    outcome = service.transfer(
+        "11111111-1111-4111-8111-111111111111",
+        "claude",
+        TransferOptions(target_harness="claude", cwd_override="/workspace/target", sync_memories=True),
+    )
     assert outcome.verification.verified is True
-    assert len(mem_path.read_text(encoding="utf-8").splitlines()) <= 195
-    assert len(mem_path.read_bytes()) <= 24_000
+    target_text = target_mem_path.read_text(encoding="utf-8")
+    assert "# User Notes\nKeep this untouched." in target_text
+    assert "<!-- rehitch:begin source=claude -->" in target_text
+    assert "<!-- rehitch:end -->" in target_text
+    assert len(target_text.splitlines()) <= 195
+    assert len(target_mem_path.read_bytes()) <= 24_000
+
+
+def test_claude_graph_walker_preserved_segment_and_is_meta_tail() -> None:
+    # C12: Detached system turn_duration and isMeta tail records must NOT hide the real assistant leaf.
+    records: list[dict[str, object]] = [
+        {"type": "user", "uuid": "u1", "parentUuid": None},
+        {"type": "assistant", "uuid": "a1", "parentUuid": "u1"},
+        {"type": "system", "subtype": "turn_duration", "uuid": "s_detached", "parentUuid": None},
+        {"type": "user", "uuid": "u_meta", "parentUuid": "s_detached", "isMeta": True},
+    ]
+    walked = extract_active_records(records)
+    assert [r["uuid"] for r in walked] == ["u1", "a1"]
+
+    # C12: compact_boundary with preservedSegment back-edge into visited stops cleanly without CorruptSessionError.
+    preserved_records: list[dict[str, object]] = [
+        {"type": "user", "uuid": "u1", "parentUuid": None},
+        {
+            "type": "system",
+            "subtype": "compact_boundary",
+            "uuid": "cb1",
+            "parentUuid": None,
+            "logicalParentUuid": "a2",
+            "compactMetadata": {"preservedSegment": {"headUuid": "u1", "tailUuid": "a2"}},
+        },
+        {"type": "user", "uuid": "u2", "parentUuid": "cb1"},
+        {"type": "assistant", "uuid": "a2", "parentUuid": "u2"},
+    ]
+    walked_ps = extract_active_records(preserved_records)
+    assert [r["uuid"] for r in walked_ps] == ["cb1", "u2", "a2"]
+
+
+def test_claude_exit_plan_mode_anthropic_api_compliance_and_post_resume_sidecars(tmp_path: Path) -> None:
+    import re
+
+    from rehitch.domain.schemas.events import MediaAttachment, ToolExchangeEvent, UserMessageEvent
+    from rehitch.domain.schemas.provenance import OriginStamp, ProvenanceRef
+    from rehitch.domain.schemas.sessions import CanonicalSession
+    from rehitch.services.transfer.transfer_service import verify_round_trip
+
+    claude_home, codex_home = _copy_fixtures(tmp_path)
+    claude = ClaudeAdapter(claude_home=claude_home)
+
+    # H8: Claude owns_path must NOT hijack a Codex rollout JSONL file.
+    codex_file = next((codex_home / "sessions").rglob("rollout-*.jsonl"))
+    assert not claude.owns_path(str(codex_file))
+
+    # H6: ExitPlanMode inline plan and Write to plans/*.md are extracted as plan artifacts.
+    plan_file = claude_home / "plans" / "ref-plan.md"
+    plan_file.write_text("# Referenced Plan File\nStep 1", encoding="utf-8")
+    sid = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    proj_dir = claude_home / "projects" / "-workspace-demo"
+    sess_file = proj_dir / f"{sid}.jsonl"
+    sess_lines = [
+        {
+            "type": "user",
+            "uuid": "u1",
+            "parentUuid": None,
+            "sessionId": sid,
+            "cwd": "/workspace/demo",
+            "timestamp": "2026-12-07T10:00:00.000Z",
+            "message": {"role": "user", "content": "Create a plan"},
+        },
+        {
+            "type": "assistant",
+            "uuid": "a1",
+            "parentUuid": "u1",
+            "sessionId": sid,
+            "cwd": "/workspace/demo",
+            "timestamp": "2026-12-07T10:00:05.000Z",
+            "message": {
+                "role": "assistant",
+                "model": "claude-sonnet-4-5",
+                "content": [
+                    {"type": "tool_use", "id": "tu_w", "name": "Write", "input": {"file_path": str(plan_file)}},
+                    {"type": "tool_use", "id": "tu_e", "name": "ExitPlanMode", "input": {"plan": "# Inline ExitPlanMode"}},
+                ],
+            },
+        },
+        {
+            "type": "user",
+            "uuid": "u2",
+            "parentUuid": "a1",
+            "sessionId": sid,
+            "cwd": "/workspace/demo",
+            "timestamp": "2026-12-07T10:00:06.000Z",
+            "message": {
+                "role": "user",
+                "content": [
+                    {"type": "tool_result", "tool_use_id": "tu_w", "content": "ok"},
+                    {"type": "tool_result", "tool_use_id": "tu_e", "content": "approved"},
+                ],
+            },
+        },
+        {
+            "type": "assistant",
+            "uuid": "a2",
+            "parentUuid": "u2",
+            "sessionId": sid,
+            "cwd": "/workspace/demo",
+            "timestamp": "2026-12-07T10:00:10.000Z",
+            "message": {"role": "assistant", "model": "<synthetic>", "content": [{"type": "text", "text": "Ready."}]},
+        },
+    ]
+    sess_file.write_text("\n".join(json.dumps(r) for r in sess_lines) + "\n", encoding="utf-8")
+    parsed = claude.read_session(str(sess_file))
+    plan_bodies = [ev.content for ev in parsed.events if isinstance(ev, ArtifactSnapshotEvent) and ev.artifact_kind == "plan"]
+    assert "# Referenced Plan File\nStep 1" in plan_bodies
+    assert "# Inline ExitPlanMode" in plan_bodies
+    assert all(ev.model is None or not ev.model.startswith("<") for ev in parsed.events if isinstance(ev, AssistantMessageEvent))
+
+    # C13 & C16: Written Claude JSONL shares assistant message.id across text + tool_use, sanitizes call_id,
+    # omits empty text blocks with attachments, sets compact_boundary parentUuid=None, and preserves A->B->A->B switches.
+    ref = ProvenanceRef(source_harness="codex", source_session_id="src-c13", record_index=0)
+    tricky = CanonicalSession(
+        session_id="src-c13",
+        source_harness="codex",
+        source_path="/workspace/src.jsonl",
+        source_sha256="e" * 64,
+        cwd="/workspace/demo",
+        primary_model=None,
+        events=(
+            UserMessageEvent(
+                text="",
+                attachments=(MediaAttachment(mime_type="image/png", base64_data="aW1n"),),
+                timestamp="2026-12-07T10:00:00.000Z",
+                turn_index=0,
+                provenance=ref,
+            ),
+            AssistantMessageEvent(text="Running check.", model="m-a", timestamp="2026-12-07T10:00:01.000Z", turn_index=0, provenance=ref),
+            ToolExchangeEvent(
+                call_id="bad/call:id#with spaces!" + ("x" * 60),
+                tool_name="Read",
+                source_harness="claude",
+                arguments_json="{}",
+                output_text="ok",
+                timestamp="2026-12-07T10:00:02.000Z",
+                turn_index=0,
+                provenance=ref,
+            ),
+            CompactionEvent(summary_text="Summary", auto=False, timestamp="2026-12-07T10:00:03.000Z", turn_index=0, provenance=ref),
+            StateSwitchEvent(switch_type="model", previous_value="m-a", new_value="m-b", timestamp="2026-12-07T10:00:04.000Z", turn_index=1, provenance=ref),
+            UserMessageEvent(text="Step 2", timestamp="2026-12-07T10:00:04.000Z", turn_index=1, provenance=ref),
+            AssistantMessageEvent(text="On B.", model="m-b", timestamp="2026-12-07T10:00:05.000Z", turn_index=1, provenance=ref),
+            StateSwitchEvent(switch_type="model", previous_value="m-b", new_value="m-a", timestamp="2026-12-07T10:00:06.000Z", turn_index=2, provenance=ref),
+            UserMessageEvent(text="Step 3", timestamp="2026-12-07T10:00:06.000Z", turn_index=2, provenance=ref),
+            AssistantMessageEvent(text="Back on A.", model="m-a", timestamp="2026-12-07T10:00:07.000Z", turn_index=2, provenance=ref),
+            StateSwitchEvent(switch_type="model", previous_value="m-a", new_value="m-b", timestamp="2026-12-07T10:00:08.000Z", turn_index=3, provenance=ref),
+            UserMessageEvent(text="Step 4", timestamp="2026-12-07T10:00:08.000Z", turn_index=3, provenance=ref),
+            AssistantMessageEvent(text="Back on B.", model="m-b", timestamp="2026-12-07T10:00:09.000Z", turn_index=3, provenance=ref),
+        ),
+        raw_record_count=13,
+    )
+    journal = FileTransactionJournal(tmp_path / "archives")
+    origin = OriginStamp(
+        source_harness="codex",
+        source_session_id="src-c13",
+        source_path="/workspace/src.jsonl",
+        transferred_at="2026-12-07T10:05:00.000Z",
+    )
+    written = claude.write_session(tricky, origin, TransferOptions(target_harness="claude"), journal)
+    journal.commit()
+
+    raw_recs = [json.loads(line) for line in Path(written.primary_path).read_text(encoding="utf-8").splitlines() if line.strip()]
+    # Shared message.id across consecutive assistant text and tool_use.
+    asst_text_rec = next(r for r in raw_recs if r.get("type") == "assistant" and r["message"]["content"][0]["type"] == "text")
+    asst_tool_rec = next(r for r in raw_recs if r.get("type") == "assistant" and r["message"]["content"][0]["type"] == "tool_use")
+    assert asst_text_rec["message"]["id"] == asst_tool_rec["message"]["id"]
+    # Sanitized call_id matches Anthropic regex.
+    sanitized_id = asst_tool_rec["message"]["content"][0]["id"]
+    assert re.match(r"^[A-Za-z0-9_-]{1,64}$", sanitized_id)
+    # compact_boundary sets parentUuid=None with logicalParentUuid pointing to previous record.
+    cb = next(r for r in raw_recs if r.get("subtype") == "compact_boundary")
+    assert cb["parentUuid"] is None
+    assert isinstance(cb["logicalParentUuid"], str) and cb["logicalParentUuid"]
+
+    re_read = claude.read_session(written.primary_path)
+    assert verify_round_trip(tricky, re_read, "claude").verified is True
+    switches = [ev.new_value for ev in re_read.events if isinstance(ev, StateSwitchEvent)]
+    assert switches == ["m-b", "m-a", "m-b"]
+
+    # H9: Post-transfer resume (new turn after transferred_at) carries forward newly added local memories!
+    new_mem = claude_home / "projects" / "-workspace-demo" / "memory" / "post_resume.md"
+    new_mem.write_text('---\ntype: "feedback"\nname: "Post Resume Note"\n---\nRemember this after resume.\n', encoding="utf-8")
+    last_uuid = raw_recs[-1]["uuid"]
+    raw_recs.append(
+        {
+            "type": "user",
+            "uuid": "post-u1",
+            "parentUuid": last_uuid,
+            "sessionId": written.target_session_id,
+            "cwd": "/workspace/demo",
+            "timestamp": "2026-12-07T10:10:00.000Z",
+            "message": {"role": "user", "content": "Continue work"},
+        }
+    )
+    Path(written.primary_path).write_text("\n".join(json.dumps(r) for r in raw_recs) + "\n", encoding="utf-8")
+    resumed = claude.read_session(written.primary_path)
+    assert any(
+        isinstance(ev, MemorySnapshotEvent) and ev.title == "Post Resume Note" and ev.category == "feedback"
+        for ev in resumed.events
+    )

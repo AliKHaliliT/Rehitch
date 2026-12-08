@@ -12,6 +12,11 @@ from rehitch.facade.schemas import (
 )
 
 
+def _one_line(text: str | None, fallback: str) -> str:
+    cleaned = " ".join((text or "").split())
+    return cleaned if cleaned else fallback
+
+
 def to_json(payload: BaseModel | Sequence[BaseModel] | Mapping[str, object]) -> str:
 
     """
@@ -106,7 +111,8 @@ def format_sessions(reports: Sequence[SessionSummaryReport]) -> str:
     if not reports:
         return "No matching sessions found."
     lines = [
-        f"[{r.harness:11s}] {r.session_id[:16]}  {(r.updated_at or ''):24s}  {r.title or '(untitled)'}  ({r.cwd or 'no cwd'})"
+        f"[{r.harness:11s}] {r.session_id[:16]}  {(r.updated_at or ''):24s}  "
+        f"{(r.primary_model or '-'):20s}  {_one_line(r.title, '(untitled)')}  ({r.cwd or 'no cwd'})"
         for r in reports
     ]
     return "\n".join(lines)
@@ -139,7 +145,7 @@ def format_inspect(report: SessionInspectReport) -> str:
 
     lines = [
         f"Session:   {report.session_id} ({report.harness})",
-        f"Title:     {report.title or '(untitled)'}",
+        f"Title:     {_one_line(report.title, '(untitled)')}",
         f"Workspace: {report.cwd or 'unset'}",
         f"Models:    {', '.join(report.models_used) or 'unknown'}",
         f"Turns:     user={report.user_turns}, assistant={report.assistant_turns}, tools={report.tool_exchanges}",
@@ -187,8 +193,10 @@ def format_transfer(report: TransferReport) -> str:
     lines = [
         f"{mode}: {report.source_harness} ({report.source_session_id[:12]}) -> {report.target_harness} ({report.target_session_id[:12]})",
         f"Counts: user={c.user_messages}, assistant={c.assistant_messages}, tools={c.tool_exchanges}, "
-        f"switches={c.state_switches_preserved}, subagents={c.subagent_runs_inlined}, "
-        f"artifacts={c.artifacts_materialized}, memories={c.memories_carried}, stripped_sigs={c.opaque_signatures_stripped}",
+        f"reasoning={c.reasoning_summaries_inlined}, switches={c.state_switches_preserved}, "
+        f"subagents={c.subagent_runs_inlined}, artifacts={c.artifacts_materialized}, "
+        f"memories={c.memories_carried}, compactions={c.compactions_emitted}, "
+        f"trimmed={c.interrupted_events_trimmed}, stripped_sigs={c.opaque_signatures_stripped}",
     ]
     if report.archive_path:
         lines.append(f"Archive: {report.archive_path}")

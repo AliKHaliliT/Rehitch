@@ -1,6 +1,9 @@
 import json
 import uuid
 from datetime import UTC, datetime
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
 
 from rehitch.domain.schemas.events import (
     AssistantMessageEvent,
@@ -14,6 +17,37 @@ from rehitch.domain.schemas.events import (
 from rehitch.domain.schemas.provenance import OriginStamp
 from rehitch.domain.schemas.sessions import CanonicalSession
 from rehitch.services.formatting import encode_tool_name, format_origin_block, format_rehitch_event
+
+
+class _OpenCodeLocation(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    type: Literal["directory"] = "directory"
+    path: str
+
+
+class _OpenCodeTimeSpan(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    created: int
+    updated: int
+
+
+class _OpenCodeSessionInfo(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    id: str = Field(min_length=1)
+    title: str
+    location: _OpenCodeLocation
+    time: _OpenCodeTimeSpan
+
+
+class _OpenCodeTransferBundle(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    schemaVersion: Literal["v2"] = "v2"
+    info: _OpenCodeSessionInfo
+    messages: list[dict[str, object]]
 
 
 def _to_epoch_ms(timestamp: str | None, fallback_ms: int) -> int:
@@ -36,6 +70,15 @@ def _parse_args_dict(arguments_json: str) -> dict[str, object]:
         return {"raw_input": arguments_json}
 
 
+def _initial_model(session: CanonicalSession) -> str:
+    if session.primary_model:
+        return session.primary_model
+    for ev in session.events:
+        if isinstance(ev, AssistantMessageEvent) and ev.model:
+            return ev.model
+    return "opencode-default"
+
+
 class _OpenCodeWriterState:
     def __init__(
         self,
@@ -49,7 +92,7 @@ class _OpenCodeWriterState:
         self.origin_emitted = False
         self.inline_buffer: list[str] = []
         self.messages: list[dict[str, object]] = []
-        self.current_model = session.primary_model or "opencode-default"
+        self.current_model = _initial_model(session)
         self.current_provider = session.primary_provider or "opencode"
         self.current_agent = "build"
         self.current_cwd = effective_cwd
@@ -75,6 +118,17 @@ class _OpenCodeWriterState:
             parts.extend(self.inline_buffer)
             self.inline_buffer.clear()
         return parts
+
+    def _flush_inline_to_pending(self, timestamp: str | None) -> None:
+        if not self.inline_buffer:
+            return
+        prefix = self._consume_prefix()
+        if not prefix:
+            return
+        ts_ms = self._next_clock(timestamp)
+        self.pending_parts.append(
+            {"type": "text", "text": "\n\n".join(prefix), "time": {"created": ts_ms, "completed": ts_ms}}
+        )
 
     def _flush_assistant_parts(self, timestamp: str | None = None) -> None:
         if not self.pending_parts:
@@ -123,9 +177,6 @@ class _OpenCodeWriterState:
     def emit_assistant(self, ev: AssistantMessageEvent) -> None:
         prefix = self._consume_prefix()
         full_text = "\n\n".join([*prefix, ev.text]) if prefix else ev.text
-        if ev.model:
-            self.current_model = ev.model
-            self.pending_model = ev.model
         if ev.provider:
             self.current_provider = ev.provider
             self.pending_provider = ev.provider
@@ -138,37 +189,38 @@ class _OpenCodeWriterState:
     def emit_reasoning(self, ev: ReasoningSummaryEvent) -> None:
         if not ev.summary_text:
             return
-        if ev.model:
-            self.current_model = ev.model
-            self.pending_model = ev.model
+        self._flush_inline_to_pending(ev.timestamp)
         ts_ms = self._next_clock(ev.timestamp)
         self.pending_parts.append(
             {"type": "reasoning", "text": ev.summary_text, "time": {"created": ts_ms, "completed": ts_ms}}
         )
 
     def emit_tool(self, ev: ToolExchangeEvent) -> None:
+        self._flush_inline_to_pending(ev.timestamp)
         encoded_name, meta_header = encode_tool_name(ev.source_harness, ev.tool_name, "opencode")
         args_dict = _parse_args_dict(ev.arguments_json)
         out_body = f"{meta_header}\n{ev.output_text}" if meta_header else ev.output_text
         created_ms = self._next_clock(ev.timestamp)
         done_ms = self._next_clock(ev.completed_at or ev.timestamp)
+        file_blocks: list[dict[str, object]] = [
+            {
+                "type": "file",
+                "uri": f"data:{att.mime_type};base64,{att.base64_data}",
+                "mime": att.mime_type,
+                **({"name": att.filename} if att.filename else {}),
+            }
+            for att in ev.output_attachments
+        ]
         if ev.is_error:
             tool_state: dict[str, object] = {
                 "status": "error",
                 "input": args_dict,
                 "error": {"type": "ToolError", "message": out_body or "Tool execution failed"},
             }
+            if file_blocks:
+                tool_state["content"] = file_blocks
         else:
-            content_blocks: list[dict[str, object]] = [{"type": "text", "text": out_body}]
-            content_blocks.extend(
-                {
-                    "type": "file",
-                    "uri": f"data:{att.mime_type};base64,{att.base64_data}",
-                    "mime": att.mime_type,
-                    **({"name": att.filename} if att.filename else {}),
-                }
-                for att in ev.output_attachments
-            )
+            content_blocks: list[dict[str, object]] = [{"type": "text", "text": out_body}, *file_blocks]
             tool_state = {"status": "completed", "input": args_dict, "content": content_blocks}
         self.pending_parts.append(
             {
@@ -281,7 +333,7 @@ def serialize_opencode_bundle(
 
     """
 
-    Serialize a canonical session into a standalone OpenCode 2.0 `SessionTransfer.Data` JSON bundle.
+    Serialize a canonical session into a schema-validated OpenCode 2.0 `SessionTransfer.Data` JSON bundle.
 
 
     Parameters
@@ -299,7 +351,7 @@ def serialize_opencode_bundle(
     Returns
     -------
     payload : bytes
-        UTF-8 formatted OpenCode 2.0 JSON bundle bytes.
+        UTF-8 formatted and validated OpenCode 2.0 JSON bundle bytes.
 
 
     Raises
@@ -315,14 +367,14 @@ def serialize_opencode_bundle(
 
     created_ms = _to_epoch_ms(session.started_at, writer.base_ms)
     updated_ms = _to_epoch_ms(session.updated_at, created_ms + writer.tick * 1000)
-    bundle: dict[str, object] = {
-        "schemaVersion": "v2",
-        "info": {
-            "id": target_session_id,
-            "title": session.title or f"Rehitch from {origin.source_harness}",
-            "location": {"type": "directory", "path": effective_cwd},
-            "time": {"created": created_ms, "updated": updated_ms},
-        },
-        "messages": writer.messages,
-    }
-    return (json.dumps(bundle, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    validated = _OpenCodeTransferBundle(
+        schemaVersion="v2",
+        info=_OpenCodeSessionInfo(
+            id=target_session_id,
+            title=session.title or f"Rehitch from {origin.source_harness}",
+            location=_OpenCodeLocation(type="directory", path=effective_cwd),
+            time=_OpenCodeTimeSpan(created=created_ms, updated=updated_ms),
+        ),
+        messages=writer.messages,
+    )
+    return (json.dumps(validated.model_dump(mode="json"), ensure_ascii=False, indent=2) + "\n").encode("utf-8")

@@ -1,15 +1,20 @@
 from rehitch.adapters.filesystem.atomic_fs import FileTransactionJournal
 from rehitch.adapters.filesystem.jsonl_io import (
+    MAX_RECORD_BYTES,
+    MAX_RECORDS,
+    MAX_SOURCE_BYTES,
     read_bounded_bytes,
     read_bounded_jsonl,
     write_jsonl_atomic,
 )
 from rehitch.adapters.filesystem.os_paths import (
-    RehitchPathStrings,
     RehitchPaths,
+    RehitchPathStrings,
     claude_project_slug,
     file_uri_to_path,
+    normalize_cwd_path,
     path_to_file_uri,
+    paths_match,
     resolve_path_strings,
     resolve_paths,
 )

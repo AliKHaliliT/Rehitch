@@ -129,3 +129,73 @@ def test_overflow_archives_full_timeline_and_pins_essentials(tmp_path: Path) -> 
     artifacts = [ev for ev in fitted.events if isinstance(ev, ArtifactSnapshotEvent)]
     assert len(artifacts) == 1
     assert artifacts[0].content == "# Latest plan"
+
+
+def test_window_fitter_image_tokens_turn0_pinning_and_chronology(tmp_path: Path) -> None:
+    from rehitch.domain.schemas.events import MediaAttachment
+    from rehitch.services.normalization import estimate_event_tokens
+
+    # H2: 1 MB base64 image must NOT inflate tokens by ~333k; it counts ~512 + tiny JSON overhead.
+    huge_b64 = "A" * 1_000_000
+    img_user = UserMessageEvent(
+        text="Inspect screenshot",
+        attachments=(MediaAttachment(mime_type="image/png", base64_data=huge_b64),),
+        turn_index=0,
+        provenance=_ref(0),
+    )
+    est = estimate_event_tokens(img_user)
+    assert est < 1_000
+
+    journal = FileTransactionJournal(tmp_path / "archives")
+    img_session = CanonicalSession(
+        session_id="img-session",
+        source_harness="claude",
+        source_path="/workspace/img.jsonl",
+        source_sha256="c" * 64,
+        events=(
+            img_user,
+            AssistantMessageEvent(text="Looks good.", turn_index=0, provenance=_ref(1)),
+        ),
+        raw_record_count=2,
+    )
+    fitted_img, archive_img, _ = fit_to_target_window(img_session, max_tokens=5_000, journal=journal)
+    assert archive_img is None
+    assert fitted_img == img_session
+
+    # H2: Turn 0 with no Turn 0 assistant reply does NOT steal Turn 1 assistant; late artifact stays after CompactionEvent.
+    big = "detail " * 350
+    events: list[TimelineEvent] = [
+        UserMessageEvent(text="Turn 0 only prompt", turn_index=0, provenance=_ref(0)),
+        UserMessageEvent(text=big, turn_index=1, provenance=_ref(1)),
+        AssistantMessageEvent(text="Turn 1 reply must stay evicted", turn_index=1, provenance=_ref(2)),
+        UserMessageEvent(text=big, turn_index=2, provenance=_ref(3)),
+        AssistantMessageEvent(text="Turn 2 reply", turn_index=2, provenance=_ref(4)),
+        UserMessageEvent(text="Turn 3 prompt", turn_index=3, provenance=_ref(5)),
+        ArtifactSnapshotEvent(
+            artifact_kind="plan",
+            title="late_plan.md",
+            source_relpath="plans/late_plan.md",
+            content="# Late Turn 3 Plan",
+            turn_index=3,
+            provenance=_ref(6),
+        ),
+        AssistantMessageEvent(text="Turn 3 reply", turn_index=3, provenance=_ref(7)),
+    ]
+    chrono_session = CanonicalSession(
+        session_id="chrono-test",
+        source_harness="claude",
+        source_path="/workspace/chrono.jsonl",
+        source_sha256="d" * 64,
+        events=tuple(events),
+        raw_record_count=len(events),
+    )
+    fitted_c, arch_c, _ = fit_to_target_window(chrono_session, max_tokens=300, journal=journal)
+    journal.commit()
+    assert arch_c is not None
+    comp_idx = next(i for i, ev in enumerate(fitted_c.events) if isinstance(ev, CompactionEvent))
+    art_idx = next(i for i, ev in enumerate(fitted_c.events) if isinstance(ev, ArtifactSnapshotEvent))
+    assert art_idx > comp_idx
+    assert not any(
+        isinstance(ev, AssistantMessageEvent) and "Turn 1 reply must stay evicted" in ev.text
+        for ev in fitted_c.events[:comp_idx]
+    )

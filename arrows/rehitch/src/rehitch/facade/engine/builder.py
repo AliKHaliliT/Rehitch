@@ -301,10 +301,10 @@ class RehitchEngineBuilder:
                 config=config,
             )
         )
-        for custom in self._custom_adapters.values():
-            registry.register(custom)
         if self._load_entry_points:
             registry.load_entry_points()
+        for custom in self._custom_adapters.values():
+            registry.register(custom)
 
         adapters = registry.as_mapping()
         catalog_store = self._catalog_store or SqliteCatalogStore(paths.rehitch_data_dir / "catalog.db")
@@ -320,7 +320,7 @@ class RehitchEngineBuilder:
         store_paths: dict[HarnessId, str] = {
             "claude": str(paths.claude_home),
             "codex": str(paths.codex_home),
-            "antigravity": str(paths.antigravity_cli_home),
+            "antigravity": f"{paths.antigravity_cli_home} | {paths.antigravity_home}",
             "opencode": str(paths.opencode_db_path),
         }
         return RehitchEngine(

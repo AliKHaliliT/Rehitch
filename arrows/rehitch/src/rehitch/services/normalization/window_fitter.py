@@ -15,7 +15,32 @@ from rehitch.domain.schemas.memories import MemorySnapshotEvent
 from rehitch.domain.schemas.sessions import CanonicalSession
 from rehitch.services.formatting import format_rehitch_event
 
-_PATH_ARG_KEYS = frozenset({"path", "file_path", "TargetFile", "AbsolutePath", "cwd", "directory"})
+_PATH_ARG_KEYS = frozenset(
+    {
+        "path",
+        "file_path",
+        "TargetFile",
+        "AbsolutePath",
+        "SearchPath",
+        "DirectoryPath",
+        "TargetDirectory",
+        "Uri",
+        "cwd",
+        "workdir",
+        "directory",
+        "notebook_path",
+    }
+)
+
+
+def _serialized_text_bytes(event: TimelineEvent) -> int:
+    if isinstance(event, UserMessageEvent) and event.attachments:
+        stripped_user = event.model_copy(update={"attachments": ()})
+        return len(stripped_user.model_dump_json().encode("utf-8"))
+    if isinstance(event, ToolExchangeEvent) and event.output_attachments:
+        stripped_tool = event.model_copy(update={"output_attachments": ()})
+        return len(stripped_tool.model_dump_json().encode("utf-8"))
+    return len(event.model_dump_json().encode("utf-8"))
 
 
 def estimate_event_tokens(event: TimelineEvent) -> int:
@@ -34,7 +59,7 @@ def estimate_event_tokens(event: TimelineEvent) -> int:
     Returns
     -------
     tokens : int
-        Conservative token count derived from serialized UTF-8 byte length plus media overhead.
+        Conservative token count derived from non-binary UTF-8 byte length plus 512 per attachment.
 
 
     Raises
@@ -43,7 +68,7 @@ def estimate_event_tokens(event: TimelineEvent) -> int:
 
     """
 
-    raw_bytes = len(event.model_dump_json().encode("utf-8"))
+    raw_bytes = _serialized_text_bytes(event)
     tokens = max(1, raw_bytes // 4) + 8
     if isinstance(event, UserMessageEvent):
         tokens += 512 * len(event.attachments)
@@ -52,19 +77,28 @@ def estimate_event_tokens(event: TimelineEvent) -> int:
     return tokens
 
 
+def _markdown_fence(body: str) -> str:
+    fence = "```"
+    while fence in body:
+        fence += "`"
+    return fence
+
+
 def _format_archive_entry(event: TimelineEvent) -> str:
     if isinstance(event, UserMessageEvent):
-        return f"### Turn {event.turn_index} · User\n\n{event.text}\n"
+        att_note = f"\n\n*(Attachments: {len(event.attachments)})*" if event.attachments else ""
+        return f"### Turn {event.turn_index} · User\n\n{event.text}{att_note}\n"
     if isinstance(event, AssistantMessageEvent):
         model_info = f" ({event.model})" if event.model else ""
         return f"### Turn {event.turn_index} · Assistant{model_info}\n\n{event.text}\n"
     if isinstance(event, ToolExchangeEvent):
         status = "ERROR" if event.is_error else "OK"
+        fence = _markdown_fence(event.output_text)
         return (
             f"### Turn {event.turn_index} · Tool `{event.tool_name}` [{status}]\n\n"
             f"- Call ID: `{event.call_id}`\n"
             f"- Arguments: `{event.arguments_json}`\n\n"
-            f"```\n{event.output_text}\n```\n"
+            f"{fence}\n{event.output_text}\n{fence}\n"
         )
     return f"### Turn {event.turn_index} · `{event.kind}`\n\n{format_rehitch_event(event)}\n"
 
@@ -118,41 +152,49 @@ def _extract_touched_paths(events: list[TimelineEvent]) -> list[str]:
             loaded = json.loads(ev.arguments_json)
         except ValueError:
             continue
-        if isinstance(loaded, dict):
-            for key in _PATH_ARG_KEYS:
-                val = loaded.get(key)
-                if isinstance(val, str) and val.strip():
-                    paths.add(val.strip())
+        if not isinstance(loaded, dict):
+            continue
+        for key in _PATH_ARG_KEYS:
+            val = loaded.get(key)
+            if isinstance(val, str) and val.strip():
+                paths.add(val.strip())
+        raw_paths = loaded.get("paths")
+        if isinstance(raw_paths, list):
+            paths.update(p.strip() for p in raw_paths if isinstance(p, str) and p.strip())
     return sorted(paths)
 
 
-def _pinned_head_indices(events: tuple[TimelineEvent, ...]) -> set[int]:
-    pinned: set[int] = set()
-    seen_first_user = False
+def _turn_zero_head_indices(events: tuple[TimelineEvent, ...]) -> tuple[set[int], int]:
+    head: set[int] = set()
+    user_count = 0
     seen_first_assistant = False
-    latest_artifact_by_kind: dict[str, int] = {}
+    head_end = 0
     for idx, ev in enumerate(events):
-        if isinstance(ev, MemorySnapshotEvent):
-            pinned.add(idx)
-        elif isinstance(ev, ArtifactSnapshotEvent):
-            latest_artifact_by_kind[ev.artifact_kind] = idx
-        elif isinstance(ev, UserMessageEvent) and not seen_first_user:
-            pinned.add(idx)
-            seen_first_user = True
-        elif isinstance(ev, AssistantMessageEvent) and seen_first_user and not seen_first_assistant:
-            pinned.add(idx)
+        if isinstance(ev, UserMessageEvent):
+            user_count += 1
+            if user_count == 1:
+                head.add(idx)
+                head_end = idx + 1
+            else:
+                break
+        elif user_count == 0 and isinstance(ev, (MemorySnapshotEvent, ArtifactSnapshotEvent)):
+            head.add(idx)
+            head_end = idx + 1
+        elif user_count == 1 and isinstance(ev, AssistantMessageEvent) and not seen_first_assistant:
+            head.add(idx)
             seen_first_assistant = True
-    pinned.update(latest_artifact_by_kind.values())
-    return pinned
+            head_end = idx + 1
+    return head, head_end
 
 
 def _recent_tail_indices(
     events: tuple[TimelineEvent, ...],
-    pinned_head: set[int],
+    head_end: int,
     tail_budget: int,
 ) -> set[int]:
     turn_ranges: list[list[int]] = []
-    for idx, ev in enumerate(events):
+    for idx in range(head_end, len(events)):
+        ev = events[idx]
         if isinstance(ev, UserMessageEvent) or not turn_ranges:
             turn_ranges.append([idx])
         else:
@@ -161,15 +203,23 @@ def _recent_tail_indices(
     kept_tail: set[int] = set()
     used_tokens = 0
     for indices in reversed(turn_ranges):
-        unpinned = [i for i in indices if i not in pinned_head]
-        if not unpinned:
-            continue
-        group_tokens = sum(estimate_event_tokens(events[i]) for i in unpinned)
+        if not any(isinstance(events[i], UserMessageEvent) for i in indices):
+            if kept_tail:
+                break
+        group_tokens = sum(estimate_event_tokens(events[i]) for i in indices)
         if kept_tail and used_tokens + group_tokens > tail_budget:
             break
-        kept_tail.update(unpinned)
+        kept_tail.update(indices)
         used_tokens += group_tokens
     return kept_tail
+
+
+def _latest_artifact_indices(events: tuple[TimelineEvent, ...]) -> set[int]:
+    latest_by_kind: dict[str, int] = {}
+    for idx, ev in enumerate(events):
+        if isinstance(ev, ArtifactSnapshotEvent):
+            latest_by_kind[ev.artifact_kind] = idx
+    return set(latest_by_kind.values())
 
 
 def _build_compaction_summary(
@@ -184,11 +234,18 @@ def _build_compaction_summary(
     ]
     touched = _extract_touched_paths(evicted)
     if touched:
-        lines.append("Touched paths: " + ", ".join(touched[:25]))
+        shown = ", ".join(touched[:25])
+        extra = f" (+{len(touched) - 25} more)" if len(touched) > 25 else ""
+        lines.append(f"Touched paths: {shown}{extra}")
     subagents = [ev for ev in evicted if isinstance(ev, SubagentRunEvent)]
     if subagents:
-        summary_list = "; ".join(f"{sub.role_or_name} ({sub.status})" for sub in subagents[:10])
-        lines.append("Subagent runs compacted: " + summary_list)
+        parts: list[str] = []
+        for sub in subagents[:10]:
+            excerpt = " ".join(sub.final_output.split())[:80]
+            detail = f": {excerpt}" if excerpt else ""
+            parts.append(f"{sub.role_or_name} ({sub.status}){detail}")
+        extra_s = f"; +{len(subagents) - 10} more" if len(subagents) > 10 else ""
+        lines.append("Subagent runs compacted: " + "; ".join(parts) + extra_s)
     return "\n".join(lines)
 
 
@@ -216,7 +273,7 @@ def fit_to_target_window(
     Returns
     -------
     fitted : tuple[CanonicalSession, str | None, int]
-        Window-fitted session, archive path if overflowed, and estimated fitted token count.
+        Window-fitted session, archive path if overflowed and compacted, and estimated fitted token count.
 
 
     Raises
@@ -229,31 +286,33 @@ def fit_to_target_window(
     if total_tokens <= max_tokens:
         return session, None, total_tokens
 
-    markdown = render_full_archive_markdown(session)
-    archive_path = journal.write_archive(f"{session.session_id}-overflow.md", markdown)
-
-    pinned_head = _pinned_head_indices(session.events)
-    tail_budget = max(1, int(max_tokens * 0.65))
-    tail_indices = _recent_tail_indices(session.events, pinned_head, tail_budget)
+    head_indices, head_end = _turn_zero_head_indices(session.events)
+    latest_artifacts = _latest_artifact_indices(session.events)
+    head_tokens = sum(estimate_event_tokens(session.events[i]) for i in head_indices)
+    tail_budget = max(1, min(int(max_tokens * 0.65), max(1, max_tokens - head_tokens - 128)))
+    tail_indices = _recent_tail_indices(session.events, head_end, tail_budget)
     tail_start = min(tail_indices) if tail_indices else len(session.events)
 
     kept_head: list[TimelineEvent] = []
-    middle_switches: list[TimelineEvent] = []
+    preserved_middle: list[TimelineEvent] = []
     evicted: list[TimelineEvent] = []
     kept_tail: list[TimelineEvent] = []
 
     for idx, ev in enumerate(session.events):
-        if idx in pinned_head:
+        if idx in head_indices:
             kept_head.append(ev)
         elif idx >= tail_start and idx in tail_indices:
             kept_tail.append(ev)
-        elif isinstance(ev, StateSwitchEvent):
-            middle_switches.append(ev)
+        elif isinstance(ev, (StateSwitchEvent, MemorySnapshotEvent)) or idx in latest_artifacts:
+            preserved_middle.append(ev)
         else:
             evicted.append(ev)
 
     if not evicted:
-        return session, archive_path, total_tokens
+        return session, None, total_tokens
+
+    markdown = render_full_archive_markdown(session)
+    archive_path = journal.write_archive(f"{session.session_id}-overflow.md", markdown)
 
     compaction = CompactionEvent(
         summary_text=_build_compaction_summary(evicted, archive_path),
@@ -262,7 +321,7 @@ def fit_to_target_window(
         turn_index=evicted[-1].turn_index,
         provenance=evicted[0].provenance,
     )
-    fitted_events = (*kept_head, *middle_switches, compaction, *kept_tail)
+    fitted_events = (*kept_head, *preserved_middle, compaction, *kept_tail)
     fitted_session = session.model_copy(update={"events": fitted_events})
     fitted_tokens = sum(estimate_event_tokens(ev) for ev in fitted_events)
     return fitted_session, archive_path, fitted_tokens

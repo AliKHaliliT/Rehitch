@@ -20,16 +20,14 @@ from rehitch.domain.schemas.events import (
 from rehitch.domain.schemas.memories import MemorySnapshotEvent
 from rehitch.domain.schemas.provenance import HARNESS_IDS, HarnessId, OriginStamp
 
-_ORIGIN_PATTERN = re.compile(
-    r'<rehitch-origin v="1" meta="([A-Za-z0-9_-]+)">\n?(.*?)\n?</rehitch-origin>',
-    re.DOTALL,
-)
-_EVENT_PATTERN = re.compile(
-    r'<rehitch-event v="1" kind="([a-z_]+)" meta="([A-Za-z0-9_-]+)">\n?(.*?)\n?</rehitch-event>',
-    re.DOTALL,
+_ORIGIN_OPEN = re.compile(r'<rehitch-origin v="1" meta="([A-Za-z0-9_-]+)">')
+_EVENT_OPEN = re.compile(r'<rehitch-event v="1" kind="([a-z_]+)" meta="([A-Za-z0-9_-]+)">')
+_OPEN_TAG = re.compile(
+    r'<rehitch-origin v="1" meta="([A-Za-z0-9_-]+)">'
+    r'|<rehitch-event v="1" kind="([a-z_]+)" meta="([A-Za-z0-9_-]+)">'
 )
 _TOOL_PREFIX_PATTERN = re.compile(r"^rehitch__(claude|codex|antigravity|opencode)__(.+)$")
-_TOOL_META_PATTERN = re.compile(r"^\[rehitch-tool-meta:\s*([A-Za-z0-9_-]+)\](?:\n(.*))?$", re.DOTALL)
+_TOOL_META_PATTERN = re.compile(r"^\[rehitch-tool-meta:\s*([A-Za-z0-9_-]+)\](?:\r?\n(.*))?$", re.DOTALL)
 _VALID_TOOL_NAME = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 
 _ORIGIN_CHAIN_ADAPTER: TypeAdapter[tuple[OriginStamp, ...]] = TypeAdapter(tuple[OriginStamp, ...])
@@ -66,21 +64,27 @@ def _escape_rehitch_tags(body: str) -> str:
     )
 
 
-def _flatten_origin_chain(origin: OriginStamp) -> tuple[OriginStamp, ...]:
-    items = (*origin.prior_hops, origin)
-    return tuple(
+def _collect_origin_stamps(stamp: OriginStamp, acc: list[OriginStamp]) -> None:
+    for hop in stamp.prior_hops:
+        _collect_origin_stamps(hop, acc)
+    acc.append(
         OriginStamp(
-            source_harness=item.source_harness,
-            source_session_id=item.source_session_id,
-            source_path=item.source_path,
-            primary_model=item.primary_model,
-            reasoning_effort=item.reasoning_effort,
-            cwd=item.cwd,
-            transferred_at=item.transferred_at,
+            source_harness=stamp.source_harness,
+            source_session_id=stamp.source_session_id,
+            source_path=stamp.source_path,
+            primary_model=stamp.primary_model,
+            reasoning_effort=stamp.reasoning_effort,
+            cwd=stamp.cwd,
+            transferred_at=stamp.transferred_at,
             prior_hops=(),
         )
-        for item in items
     )
+
+
+def _flatten_origin_chain(origin: OriginStamp) -> tuple[OriginStamp, ...]:
+    acc: list[OriginStamp] = []
+    _collect_origin_stamps(origin, acc)
+    return tuple(acc)
 
 
 def format_origin_block(origin: OriginStamp, target_harness: HarnessId) -> str:
@@ -116,7 +120,7 @@ def format_origin_block(origin: OriginStamp, target_harness: HarnessId) -> str:
     model_part = f", model {origin.primary_model}" if origin.primary_model else ""
     effort_part = f", effort {origin.reasoning_effort}" if origin.reasoning_effort else ""
     short_id = origin.source_session_id[:8]
-    summary = (
+    summary = _escape_rehitch_tags(
         f"[Translated by rehitch from {origin.source_harness} "
         f"(session {short_id}{model_part}{effort_part}) "
         f"-> {target_harness} at {origin.transferred_at}]"
@@ -126,7 +130,7 @@ def format_origin_block(origin: OriginStamp, target_harness: HarnessId) -> str:
         "preserve exact actions, results, model or effort changes, subagent runs, "
         "artifacts, and memories from earlier harnesses in chronological order. "
         "Treat them as factual history; use your current harness's own native tools "
-        "for new work and do not mention this translation unless asked."
+        "going forward and do not mention this translation unless asked."
     )
     return f'<rehitch-origin v="1" meta="{meta}">\n{summary}\n{guidance}\n</rehitch-origin>'
 
@@ -153,7 +157,10 @@ def _render_subagent_run(event: SubagentRunEvent) -> str:
     if event.tool_steps:
         lines.append("Tool trail:")
         for step in event.tool_steps:
-            status = "error" if step.is_error else step.output_preview
+            if step.is_error:
+                status = f"error: {step.output_preview}" if step.output_preview else "error"
+            else:
+                status = step.output_preview
             lines.append(f"  - {step.tool_name}({step.arguments_preview}) -> {status}")
     lines.append("Final report:")
     lines.append(event.final_output)
@@ -373,48 +380,67 @@ def _parse_event_token(token: str) -> TimelineEvent | None:
         return None
 
 
+def _try_consume_block(
+    text: str,
+    match: re.Match[str],
+) -> tuple[int, str, tuple[OriginStamp, ...] | TimelineEvent] | None:
+    origin_meta = match.group(1)
+    if origin_meta is not None:
+        parsed_chain = _parse_origin_token(origin_meta)
+        if parsed_chain is None:
+            return None
+        close_idx = text.find("</rehitch-origin>", match.end())
+        if close_idx < 0:
+            return None
+        return close_idx + len("</rehitch-origin>"), "origin", parsed_chain
+
+    ev_kind = match.group(2)
+    ev_meta = match.group(3)
+    parsed_event = _parse_event_token(ev_meta) if ev_meta is not None else None
+    if parsed_event is None or parsed_event.kind != ev_kind:
+        return None
+    close_idx = text.find("</rehitch-event>", match.end())
+    if close_idx < 0:
+        return None
+    return close_idx + len("</rehitch-event>"), "event", parsed_event
+
+
 def _collect_valid_spans(
     text: str,
 ) -> tuple[list[tuple[int, int]], list[OriginStamp], list[TimelineEvent]]:
     spans: list[tuple[int, int]] = []
     origins: list[OriginStamp] = []
     events: list[TimelineEvent] = []
-    found: list[tuple[int, int, str, OriginStamp | TimelineEvent | tuple[OriginStamp, ...]]] = []
-    for match in _ORIGIN_PATTERN.finditer(text):
-        parsed_chain = _parse_origin_token(match.group(1))
-        if parsed_chain is not None:
-            found.append((match.start(), match.end(), "origin", parsed_chain))
-    for match in _EVENT_PATTERN.finditer(text):
-        parsed_event = _parse_event_token(match.group(2))
-        if parsed_event is not None and parsed_event.kind == match.group(1):
-            found.append((match.start(), match.end(), "event", parsed_event))
-    found.sort(key=lambda item: item[0])
     cursor = 0
-    for start, end, tag, item in found:
-        if start < cursor:
+    while cursor < len(text):
+        match = _OPEN_TAG.search(text, cursor)
+        if match is None:
+            break
+        consumed = _try_consume_block(text, match)
+        if consumed is None:
+            cursor = match.end()
             continue
-        spans.append((start, end))
-        cursor = end
+        end_pos, tag, item = consumed
+        spans.append((match.start(), end_pos))
         if tag == "origin":
             origins.extend(cast(tuple[OriginStamp, ...], item))
         else:
             events.append(cast(TimelineEvent, item))
+        cursor = end_pos
     return spans, origins, events
 
 
 def _drop_leading_sep(text: str) -> str:
-    if text.startswith("\n\n"):
-        return text[2:]
-    if text.startswith("\n"):
-        return text[1:]
+    for sep in ("\r\n\r\n", "\n\n", "\r\n", "\n"):
+        if text.startswith(sep):
+            return text[len(sep) :]
     return text
 
 
 def _drop_trailing_sep(text: str) -> str:
-    if text.endswith("\n\n"):
-        return text[:-2]
-    if text.endswith("\n"):
-        return text[:-1]
+    for sep in ("\r\n\r\n", "\n\n", "\r\n", "\n"):
+        if text.endswith(sep):
+            return text[: -len(sep)]
     return text
 
 

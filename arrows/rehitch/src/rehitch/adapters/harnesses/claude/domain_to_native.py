@@ -1,4 +1,6 @@
+import hashlib
 import json
+import re
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
@@ -13,6 +15,7 @@ from rehitch.domain.schemas.events import (
     CompactionEvent,
     MediaAttachment,
     ReasoningSummaryEvent,
+    StateSwitchEvent,
     TimelineEvent,
     ToolExchangeEvent,
     UserMessageEvent,
@@ -22,6 +25,9 @@ from rehitch.domain.schemas.provenance import OriginStamp
 from rehitch.domain.schemas.sessions import CanonicalSession
 from rehitch.domain.schemas.transfers import TransferOptions, WrittenTarget
 from rehitch.services.formatting import encode_tool_name, format_origin_block, format_rehitch_event
+
+_CLAUDE_TOOL_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
+_NON_ID_CHAR_RE = re.compile(r"[^A-Za-z0-9_-]")
 
 
 def _now_ts(fallback: str | None = None) -> str:
@@ -47,6 +53,24 @@ def _parse_json_dict(arguments_json: str) -> dict[str, object]:
         return {"raw_input": arguments_json}
 
 
+def _sanitize_claude_tool_id(call_id: str) -> str:
+    if _CLAUDE_TOOL_ID_RE.match(call_id):
+        return call_id
+    digest = hashlib.sha256(call_id.encode("utf-8")).hexdigest()[:8]
+    cleaned = _NON_ID_CHAR_RE.sub("_", call_id).strip("_") or "call"
+    prefix = cleaned[: 64 - len(digest) - 1]
+    return f"{prefix}_{digest}"
+
+
+def _derive_initial_model(session: CanonicalSession) -> str:
+    if session.primary_model and not session.primary_model.startswith("<"):
+        return session.primary_model
+    for ev in session.events:
+        if isinstance(ev, AssistantMessageEvent) and ev.model and not ev.model.startswith("<"):
+            return ev.model
+    return "claude-sonnet-4-5"
+
+
 class _ClaudeWriterState:
     def __init__(
         self,
@@ -61,21 +85,35 @@ class _ClaudeWriterState:
         self.origin_block = format_origin_block(origin, "claude")
         self.records: list[dict[str, object]] = []
         self.parent_uuid: str | None = None
-        self.current_model = session.primary_model or "claude-sonnet-4-5"
+        self.current_model = _derive_initial_model(session)
         self.inline_buffer: list[str] = []
         self.origin_emitted = False
+        self._open_assistant_msg_id: str | None = None
+        self._call_id_map: dict[str, str] = {}
+
+    def _next_assistant_msg_id(self) -> str:
+        if self._open_assistant_msg_id is None:
+            self._open_assistant_msg_id = f"msg_{uuid.uuid4().hex[:24]}"
+        return self._open_assistant_msg_id
+
+    def _safe_call_id(self, raw_id: str) -> str:
+        if raw_id not in self._call_id_map:
+            self._call_id_map[raw_id] = _sanitize_claude_tool_id(raw_id)
+        return self._call_id_map[raw_id]
 
     def _base_record(
         self,
         rtype: str,
         timestamp: str | None,
         extra: dict[str, object],
+        parent_override: tuple[bool, str | None] = (False, None),
     ) -> dict[str, object]:
         rec_uuid = str(uuid.uuid4())
+        parent_val = parent_override[1] if parent_override[0] else self.parent_uuid
         rec: dict[str, object] = {
             "type": rtype,
             "uuid": rec_uuid,
-            "parentUuid": self.parent_uuid,
+            "parentUuid": parent_val,
             "sessionId": self.target_session_id,
             "cwd": self.effective_cwd,
             "version": "2.1.209",
@@ -101,10 +139,15 @@ class _ClaudeWriterState:
         return "\n\n".join(blocks)
 
     def emit_user_message(self, ev: UserMessageEvent) -> None:
+        self._open_assistant_msg_id = None
         prefix = self._consume_prefix_blocks()
         combined_text = f"{prefix}\n\n{ev.text}" if prefix and ev.text else (prefix or ev.text)
         if ev.attachments:
-            content: object = [{"type": "text", "text": combined_text}, *(_image_block(a) for a in ev.attachments)]
+            blocks: list[dict[str, object]] = []
+            if combined_text:
+                blocks.append({"type": "text", "text": combined_text})
+            blocks.extend(_image_block(a) for a in ev.attachments)
+            content: object = blocks
         else:
             content = combined_text
         self._base_record(
@@ -114,8 +157,7 @@ class _ClaudeWriterState:
         )
 
     def emit_assistant_message(self, ev: AssistantMessageEvent) -> None:
-        if ev.model:
-            self.current_model = ev.model
+        msg_id = self._next_assistant_msg_id()
         prefix = self._consume_prefix_blocks()
         combined_text = f"{prefix}\n\n{ev.text}" if prefix and ev.text else (prefix or ev.text)
         self._base_record(
@@ -123,6 +165,7 @@ class _ClaudeWriterState:
             ev.timestamp,
             {
                 "message": {
+                    "id": msg_id,
                     "role": "assistant",
                     "model": self.current_model,
                     "content": [{"type": "text", "text": combined_text}],
@@ -133,17 +176,20 @@ class _ClaudeWriterState:
     def emit_tool_exchange(self, ev: ToolExchangeEvent) -> None:
         emitted_name, meta_line = encode_tool_name(ev.source_harness, ev.tool_name, "claude")
         out_text = f"{meta_line}\n{ev.output_text}" if meta_line else ev.output_text
+        call_id = self._safe_call_id(ev.call_id)
+        msg_id = self._next_assistant_msg_id()
         self._base_record(
             "assistant",
             ev.timestamp,
             {
                 "message": {
+                    "id": msg_id,
                     "role": "assistant",
                     "model": self.current_model,
                     "content": [
                         {
                             "type": "tool_use",
-                            "id": ev.call_id,
+                            "id": call_id,
                             "name": emitted_name,
                             "input": _parse_json_dict(ev.arguments_json),
                         }
@@ -151,11 +197,15 @@ class _ClaudeWriterState:
                 }
             },
         )
-        result_content: object = (
-            [{"type": "text", "text": out_text}, *(_image_block(a) for a in ev.output_attachments)]
-            if ev.output_attachments
-            else out_text
-        )
+        self._open_assistant_msg_id = None
+        if ev.output_attachments:
+            res_blocks: list[dict[str, object]] = []
+            if out_text:
+                res_blocks.append({"type": "text", "text": out_text})
+            res_blocks.extend(_image_block(a) for a in ev.output_attachments)
+            result_content: object = res_blocks
+        else:
+            result_content = out_text
         self._base_record(
             "user",
             ev.completed_at or ev.timestamp,
@@ -165,7 +215,7 @@ class _ClaudeWriterState:
                     "content": [
                         {
                             "type": "tool_result",
-                            "tool_use_id": ev.call_id,
+                            "tool_use_id": call_id,
                             "content": result_content,
                             "is_error": ev.is_error,
                         }
@@ -175,16 +225,25 @@ class _ClaudeWriterState:
         )
 
     def emit_compaction(self, ev: CompactionEvent) -> None:
+        self._open_assistant_msg_id = None
+        prev_parent = self.parent_uuid
         self._base_record(
             "system",
             ev.timestamp,
             {
                 "subtype": "compact_boundary",
                 "content": "Conversation compacted",
-                "logicalParentUuid": self.parent_uuid,
+                "logicalParentUuid": prev_parent,
+                "compactMetadata": {"trigger": "auto" if ev.auto else "manual"},
             },
+            parent_override=(True, None),
         )
-        body = ev.summary_text
+        body_parts: list[str] = []
+        if ev.summary_text:
+            body_parts.append(ev.summary_text)
+        if ev.recent_context:
+            body_parts.append(ev.recent_context)
+        body = "\n\n".join(body_parts)
         if ev.archive_path and ev.archive_path not in body:
             body = f"{body}\n\nArchive: {ev.archive_path}" if body else f"Archive: {ev.archive_path}"
         self._base_record(
@@ -196,30 +255,38 @@ class _ClaudeWriterState:
             },
         )
 
+    def _append_to_record(self, rec: dict[str, object], payload: str) -> bool:
+        if rec.get("type") not in {"assistant", "user"} or rec.get("isCompactSummary"):
+            return False
+        msg = rec.get("message")
+        if not isinstance(msg, dict):
+            return False
+        content = msg.get("content")
+        if isinstance(content, str):
+            msg["content"] = f"{content}\n\n{payload}" if content else payload
+            return True
+        if not isinstance(content, list):
+            return False
+        if any(isinstance(b, dict) and b.get("type") == "tool_result" for b in content):
+            return False
+        for block in reversed(content):
+            if isinstance(block, dict) and block.get("type") == "text" and isinstance(block.get("text"), str):
+                block["text"] = f"{block['text']}\n\n{payload}" if block["text"] else payload
+                return True
+        content.insert(0, {"type": "text", "text": payload})
+        return True
+
     def flush_remaining_inline(self) -> None:
-        if not self.inline_buffer:
+        if not self.inline_buffer and self.origin_emitted:
             return
         payload = self._consume_prefix_blocks()
+        if not payload:
+            return
         for rec in reversed(self.records):
-            if rec.get("type") not in {"assistant", "user"} or rec.get("isCompactSummary"):
-                continue
-            msg = rec.get("message")
-            if not isinstance(msg, dict):
-                continue
-            content = msg.get("content")
-            if isinstance(content, str):
-                msg["content"] = f"{content}\n\n{payload}"
+            if self._append_to_record(rec, payload):
                 return
-            if isinstance(content, list) and any(
-                isinstance(b, dict) and b.get("type") == "text" for b in content
-            ):
-                for block in reversed(content):
-                    if isinstance(block, dict) and block.get("type") == "text" and isinstance(block.get("text"), str):
-                        block["text"] = f"{block['text']}\n\n{payload}"
-                        return
 
-
-    def emit_event(
+    def _emit_non_turn_event(
         self,
         ev: TimelineEvent,
         memories: list[MemorySnapshotEvent],
@@ -228,7 +295,25 @@ class _ClaudeWriterState:
         if isinstance(ev, MemorySnapshotEvent):
             memories.append(ev)
             self.inline_buffer.append(format_rehitch_event(ev))
-        elif isinstance(ev, UserMessageEvent):
+        elif isinstance(ev, ReasoningSummaryEvent):
+            if ev.summary_text:
+                self.inline_buffer.append(format_rehitch_event(ev))
+        elif isinstance(ev, StateSwitchEvent):
+            if ev.switch_type == "model" and ev.new_value and not ev.new_value.startswith("<"):
+                self.current_model = ev.new_value
+            self.inline_buffer.append(format_rehitch_event(ev))
+        else:
+            if isinstance(ev, ArtifactSnapshotEvent) and ev.artifact_kind == "todo_list" and ev.todo_items:
+                latest_todos.append(ev)
+            self.inline_buffer.append(format_rehitch_event(ev))
+
+    def emit_event(
+        self,
+        ev: TimelineEvent,
+        memories: list[MemorySnapshotEvent],
+        latest_todos: list[ArtifactSnapshotEvent],
+    ) -> None:
+        if isinstance(ev, UserMessageEvent):
             self.emit_user_message(ev)
         elif isinstance(ev, AssistantMessageEvent):
             self.emit_assistant_message(ev)
@@ -236,13 +321,13 @@ class _ClaudeWriterState:
             self.emit_tool_exchange(ev)
         elif isinstance(ev, CompactionEvent):
             self.emit_compaction(ev)
-        elif isinstance(ev, ReasoningSummaryEvent):
-            if ev.summary_text:
-                self.inline_buffer.append(format_rehitch_event(ev))
         else:
-            if isinstance(ev, ArtifactSnapshotEvent) and ev.artifact_kind == "todo_list" and ev.todo_items:
-                latest_todos.append(ev)
-            self.inline_buffer.append(format_rehitch_event(ev))
+            self._emit_non_turn_event(ev, memories, latest_todos)
+
+
+def _select_primary_todo(todos: list[ArtifactSnapshotEvent]) -> ArtifactSnapshotEvent:
+    non_subagent = [t for t in todos if "-agent-" not in t.source_relpath or "sub" not in t.source_relpath]
+    return non_subagent[-1] if non_subagent else todos[-1]
 
 
 def write_claude_session(
@@ -309,8 +394,9 @@ def write_claude_session(
     write_jsonl_atomic(target_path, writer.records, journal)
     sidecars: list[str] = []
     if latest_todos_list:
+        chosen_todo = _select_primary_todo(latest_todos_list)
         todo_path = write_claude_todo_sidecar(
-            claude_home, target_session_id, latest_todos_list[-1].todo_items, journal
+            claude_home, target_session_id, chosen_todo.todo_items, journal
         )
         if todo_path is not None:
             sidecars.append(todo_path)

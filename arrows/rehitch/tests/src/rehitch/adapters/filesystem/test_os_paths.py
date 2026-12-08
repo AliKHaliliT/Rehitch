@@ -80,3 +80,18 @@ def test_property_file_uri_round_trips_posix_and_windows_drives(segments: list[s
 
     win_path = "C:\\" + "\\".join(segments)
     assert file_uri_to_path(path_to_file_uri(win_path)) == win_path
+
+
+def test_platform_override_localhost_uri_trailing_slash_and_paths_match() -> None:
+    from rehitch.adapters.filesystem import paths_match
+
+    linux_from_platform_only = resolve_path_strings(
+        env={"HOME": "/home/bob"},
+        platform_name="linux",
+        home_dir="/home/bob",
+    )
+    assert linux_from_platform_only.claude_home == "/home/bob/.claude"
+    assert file_uri_to_path("file://localhost/home/bob/my%20repo") == "/home/bob/my repo"
+    assert claude_project_slug("/workspace/demo/") == "-workspace-demo"
+    assert paths_match("/workspace/demo/", "/workspace/demo")
+    assert not paths_match("/workspace/demo", "/workspace/demo2")

@@ -1,9 +1,13 @@
+import os
 import sqlite3
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from contextlib import closing
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import cast
 
+from rehitch.adapters.filesystem import paths_match
+from rehitch.domain.exceptions import CorruptSessionError
 from rehitch.domain.interfaces import ICatalogStore
 from rehitch.domain.schemas.provenance import HarnessId
 from rehitch.domain.schemas.sessions import SessionDescriptor
@@ -33,13 +37,45 @@ def _file_signature(descriptor: SessionDescriptor) -> tuple[int, int]:
     p = Path(raw_path)
     try:
         st = p.stat()
-        return int(st.st_mtime_ns), int(st.st_size)
+        mtime_ns = int(st.st_mtime_ns)
+        byte_size = int(st.st_size)
     except OSError:
         return 0, descriptor.byte_size
+    wal = Path(f"{raw_path}-wal")
+    try:
+        if wal.exists() and not wal.is_symlink():
+            wst = wal.stat()
+            mtime_ns = max(mtime_ns, int(wst.st_mtime_ns))
+            byte_size += int(wst.st_size)
+    except OSError:
+        pass
+    return mtime_ns, byte_size
 
 
-def _escape_like(token: str) -> str:
-    return token.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+def _parse_iso_epoch(ts: str | None) -> float:
+    if not ts or not ts.strip():
+        return -1.0
+    try:
+        dt = datetime.fromisoformat(ts.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return -1.0
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC).timestamp()
+
+
+def _matches_tokens(
+    desc: SessionDescriptor,
+    tokens: list[str],
+    include_paths: bool,
+) -> bool:
+    if not tokens:
+        return True
+    parts = [desc.title or "", desc.session_id]
+    if include_paths:
+        parts.extend([desc.cwd or "", desc.source_path])
+    haystack = " ".join(parts).casefold()
+    return all(tok in haystack for tok in tokens)
 
 
 class SqliteCatalogStore(ICatalogStore):
@@ -58,7 +94,7 @@ class SqliteCatalogStore(ICatalogStore):
     from rehitch.adapters.catalog import SqliteCatalogStore
 
     store = SqliteCatalogStore(Path("catalog.db"))
-    matches = store.search(query="auth", harness="claude")
+    matches = store.search(query="auth", harness="claude", cwd=None, include_paths=False, limit=25)
     ```
 
     """
@@ -89,11 +125,30 @@ class SqliteCatalogStore(ICatalogStore):
 
         self._db_path = db_path
 
-    def _connect(self) -> sqlite3.Connection:
-        self._db_path.parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(str(self._db_path), timeout=5)
-        conn.executescript(_DDL)
-        return conn
+    def _connect_rw(self) -> sqlite3.Connection:
+        if self._db_path.is_symlink():
+            raise CorruptSessionError(f"Refusing to open symlinked catalog database: {self._db_path}")
+        try:
+            self._db_path.parent.mkdir(parents=True, exist_ok=True)
+            existed = self._db_path.exists()
+            conn = sqlite3.connect(str(self._db_path), timeout=5)
+            if not existed and os.name != "nt":
+                os.chmod(self._db_path, 0o600)
+            conn.executescript(_DDL)
+            return conn
+        except (OSError, sqlite3.Error) as exc:
+            raise CorruptSessionError(f"Failed to open catalog database {self._db_path}: {exc}") from exc
+
+    def _connect_ro(self) -> sqlite3.Connection | None:
+        if self._db_path.is_symlink():
+            raise CorruptSessionError(f"Refusing to read symlinked catalog database: {self._db_path}")
+        if not self._db_path.is_file():
+            return None
+        uri = f"{self._db_path.resolve().as_uri()}?mode=ro"
+        try:
+            return sqlite3.connect(uri, uri=True, timeout=5)
+        except (OSError, sqlite3.Error) as exc:
+            raise CorruptSessionError(f"Failed to read catalog database {self._db_path}: {exc}") from exc
 
     def upsert_descriptors(self, descriptors: Sequence[SessionDescriptor]) -> int:
 
@@ -116,51 +171,106 @@ class SqliteCatalogStore(ICatalogStore):
 
         Raises
         ------
-        None.
+        CorruptSessionError
+            When the catalog database is symlinked or unreadable.
 
         """
 
         changed = 0
-        with closing(self._connect()) as conn:
-            for desc in descriptors:
-                mtime_ns, byte_size = _file_signature(desc)
-                existing = conn.execute(
-                    "SELECT mtime_ns, byte_size, source_path, title FROM sessions WHERE harness = ? AND session_id = ?",
-                    (desc.harness, desc.session_id),
-                ).fetchone()
-                if existing and (
-                    existing[0],
-                    existing[1],
-                    existing[2],
-                    existing[3],
-                ) == (mtime_ns, byte_size, desc.source_path, desc.title):
-                    continue
-                conn.execute(
-                    """
-                    INSERT OR REPLACE INTO sessions (
-                        harness, session_id, source_path, mtime_ns, byte_size,
-                        cwd, title, primary_model, started_at, updated_at,
-                        is_subagent, parent_session_id
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        desc.harness,
-                        desc.session_id,
-                        desc.source_path,
-                        mtime_ns,
-                        byte_size,
-                        desc.cwd,
-                        desc.title,
-                        desc.primary_model,
-                        desc.started_at,
-                        desc.updated_at,
-                        1 if desc.is_subagent else 0,
-                        desc.parent_session_id,
-                    ),
-                )
-                changed += 1
-            conn.commit()
+        try:
+            with closing(self._connect_rw()) as conn:
+                for desc in descriptors:
+                    mtime_ns, byte_size = _file_signature(desc)
+                    existing = conn.execute(
+                        "SELECT mtime_ns, byte_size, source_path, title, updated_at, is_subagent "
+                        "FROM sessions WHERE harness = ? AND session_id = ?",
+                        (desc.harness, desc.session_id),
+                    ).fetchone()
+                    if existing and (
+                        existing[0],
+                        existing[1],
+                        existing[2],
+                        existing[3],
+                        existing[4],
+                        bool(existing[5]),
+                    ) == (mtime_ns, byte_size, desc.source_path, desc.title, desc.updated_at, desc.is_subagent):
+                        continue
+                    conn.execute(
+                        """
+                        INSERT OR REPLACE INTO sessions (
+                            harness, session_id, source_path, mtime_ns, byte_size,
+                            cwd, title, primary_model, started_at, updated_at,
+                            is_subagent, parent_session_id
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            desc.harness,
+                            desc.session_id,
+                            desc.source_path,
+                            mtime_ns,
+                            byte_size,
+                            desc.cwd,
+                            desc.title,
+                            desc.primary_model,
+                            desc.started_at,
+                            desc.updated_at,
+                            1 if desc.is_subagent else 0,
+                            desc.parent_session_id,
+                        ),
+                    )
+                    changed += 1
+                conn.commit()
+        except sqlite3.Error as exc:
+            raise CorruptSessionError(f"Catalog database upsert failed: {exc}") from exc
         return changed
+
+    def prune_missing(self, harness: HarnessId, live_ids: Collection[str]) -> int:
+
+        """
+
+        Delete indexed rows for `harness` whose `session_id` no longer exists on disk.
+
+
+        Parameters
+        ----------
+        harness : HarnessId
+            Harness whose stale catalog entries should be removed.
+        live_ids : Collection[str]
+            Current session identifiers discovered on disk for `harness`.
+
+
+        Returns
+        -------
+        removed : int
+            Count of pruned catalog rows.
+
+
+        Raises
+        ------
+        CorruptSessionError
+            When the catalog database is symlinked or unreadable.
+
+        """
+
+        live_set = set(live_ids)
+        removed = 0
+        try:
+            with closing(self._connect_rw()) as conn:
+                rows = conn.execute(
+                    "SELECT session_id FROM sessions WHERE harness = ?",
+                    (harness,),
+                ).fetchall()
+                stale = [str(r[0]) for r in rows if str(r[0]) not in live_set]
+                for sid in stale:
+                    conn.execute(
+                        "DELETE FROM sessions WHERE harness = ? AND session_id = ?",
+                        (harness, sid),
+                    )
+                    removed += 1
+                conn.commit()
+        except sqlite3.Error as exc:
+            raise CorruptSessionError(f"Catalog prune failed: {exc}") from exc
+        return removed
 
     def search(
         self,
@@ -169,11 +279,13 @@ class SqliteCatalogStore(ICatalogStore):
         cwd: str | None,
         include_paths: bool,
         limit: int,
+        *,
+        include_subagents: bool = False,
     ) -> list[SessionDescriptor]:
 
         """
 
-        Query indexed metadata rows using unordered whitespace tokens and optional filters.
+        Query indexed metadata rows using unordered Unicode whitespace tokens and optional filters.
 
 
         Parameters
@@ -183,11 +295,13 @@ class SqliteCatalogStore(ICatalogStore):
         harness : HarnessId | None
             Optional source harness restriction.
         cwd : str | None
-            Optional exact working-directory filter.
+            Optional working-directory filter matched with normalized path semantics.
         include_paths : bool
             Whether `query` tokens also match `cwd` and `source_path` columns.
         limit : int
             Maximum number of descriptors returned.
+        include_subagents : bool
+            Whether delegated subagent rows should be included in search results.
 
 
         Returns
@@ -198,45 +312,38 @@ class SqliteCatalogStore(ICatalogStore):
 
         Raises
         ------
-        None.
+        CorruptSessionError
+            When the catalog database is symlinked or corrupt.
 
         """
 
+        conn = self._connect_ro()
+        if conn is None:
+            return []
+
         clauses: list[str] = []
         params: list[object] = []
+        if not include_subagents:
+            clauses.append("is_subagent = 0")
         if harness is not None:
             clauses.append("harness = ?")
             params.append(harness)
-        if cwd is not None:
-            clauses.append("cwd = ?")
-            params.append(cwd)
-
-        if query:
-            tokens = [tok.lower() for tok in query.split() if tok.strip()]
-            haystack = (
-                "LOWER(COALESCE(title, '') || ' ' || session_id || ' ' || COALESCE(cwd, '') || ' ' || source_path)"
-                if include_paths
-                else "LOWER(COALESCE(title, '') || ' ' || session_id)"
-            )
-            for token in tokens:
-                clauses.append(f"{haystack} LIKE ? ESCAPE '\\'")
-                params.append(f"%{_escape_like(token)}%")
-
         where_sql = f" WHERE {' AND '.join(clauses)}" if clauses else ""
-        select_head = (
+        sql = (
             "SELECT harness, session_id, source_path, byte_size, cwd, title, "
             "primary_model, started_at, updated_at, is_subagent, parent_session_id "
-            "FROM sessions"
+            "FROM sessions" + where_sql
         )
-        order_tail = " ORDER BY COALESCE(updated_at, '') DESC, session_id ASC LIMIT ?"
-        sql = select_head + where_sql + order_tail
-        params.append(max(1, limit))
+        try:
+            with closing(conn) as active_conn:
+                rows = active_conn.execute(sql, params).fetchall()
+        except sqlite3.Error as exc:
+            raise CorruptSessionError(f"Catalog search failed: {exc}") from exc
 
-        with closing(self._connect()) as conn:
-            rows = conn.execute(sql, params).fetchall()
-
-        return [
-            SessionDescriptor(
+        tokens = [tok.casefold() for tok in (query or "").split() if tok.strip()]
+        matches: list[SessionDescriptor] = []
+        for row in rows:
+            desc = SessionDescriptor(
                 harness=cast(HarnessId, row[0]),
                 session_id=str(row[1]),
                 source_path=str(row[2]),
@@ -249,5 +356,11 @@ class SqliteCatalogStore(ICatalogStore):
                 is_subagent=bool(row[9]),
                 parent_session_id=str(row[10]) if row[10] is not None else None,
             )
-            for row in rows
-        ]
+            if cwd is not None and not paths_match(desc.cwd, cwd):
+                continue
+            if not _matches_tokens(desc, tokens, include_paths):
+                continue
+            matches.append(desc)
+
+        matches.sort(key=lambda d: (-_parse_iso_epoch(d.updated_at), d.session_id))
+        return matches[: max(1, limit)]

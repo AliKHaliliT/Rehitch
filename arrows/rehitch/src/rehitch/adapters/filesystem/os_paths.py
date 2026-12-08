@@ -7,6 +7,9 @@ from urllib.parse import quote, unquote
 
 from pydantic import BaseModel, ConfigDict
 
+_DRIVE_PREFIX_RE = re.compile(r"^[A-Za-z]:(?:[/\\]|$)")
+_URI_DRIVE_RE = re.compile(r"^/[A-Za-z]:(?:/|$)")
+
 
 class RehitchPathStrings(BaseModel):
 
@@ -81,6 +84,7 @@ def _resolve_posix_paths(
     env_map: Mapping[str, str],
     platform_name: str,
     home_override: str | None,
+    probe_host_fs: bool,
 ) -> RehitchPathStrings:
     home = home_override if home_override is not None else env_map.get("HOME") or str(Path.home())
     xdg_data = env_map.get("XDG_DATA_HOME") or _join_platform(home, "posix", ".local", "share")
@@ -97,7 +101,7 @@ def _resolve_posix_paths(
 
     agy_default = _join_platform(home, "posix", ".gemini", "antigravity")
     jetski_fallback = _join_platform(home, "posix", ".gemini", "jetski")
-    if "ANTIGRAVITY_HOME" not in env_map and platform_name.startswith("linux"):
+    if probe_host_fs and not env_map.get("ANTIGRAVITY_HOME") and platform_name.startswith("linux"):
         if not Path(agy_default).exists() and Path(jetski_fallback).exists():
             agy_default = jetski_fallback
 
@@ -150,11 +154,18 @@ def resolve_path_strings(
     """
 
     env_map = os.environ if env is None else env
-    effective_os = os.name if os_name is None else os_name
     effective_platform = sys.platform if platform_name is None else platform_name
+    if os_name is not None:
+        effective_os = os_name
+    elif platform_name is not None:
+        effective_os = "nt" if platform_name == "win32" else "posix"
+    else:
+        effective_os = os.name
+
     if effective_os == "nt" or effective_platform == "win32":
         return _resolve_windows_paths(env_map, home_dir)
-    return _resolve_posix_paths(env_map, effective_platform, home_dir)
+    probe_host_fs = home_dir is None and platform_name is None and os_name is None
+    return _resolve_posix_paths(env_map, effective_platform, home_dir, probe_host_fs)
 
 
 def resolve_paths(env: Mapping[str, str] | None = None) -> RehitchPaths:
@@ -184,14 +195,93 @@ def resolve_paths(env: Mapping[str, str] | None = None) -> RehitchPaths:
 
     raw = resolve_path_strings(env=env)
     return RehitchPaths(
-        rehitch_data_dir=Path(raw.rehitch_data_dir),
-        claude_home=Path(raw.claude_home),
-        codex_home=Path(raw.codex_home),
-        antigravity_cli_home=Path(raw.antigravity_cli_home),
-        antigravity_home=Path(raw.antigravity_home),
-        opencode_db_path=Path(raw.opencode_db_path),
-        opencode_config_dir=Path(raw.opencode_config_dir),
+        rehitch_data_dir=Path(raw.rehitch_data_dir).expanduser(),
+        claude_home=Path(raw.claude_home).expanduser(),
+        codex_home=Path(raw.codex_home).expanduser(),
+        antigravity_cli_home=Path(raw.antigravity_cli_home).expanduser(),
+        antigravity_home=Path(raw.antigravity_home).expanduser(),
+        opencode_db_path=Path(raw.opencode_db_path).expanduser(),
+        opencode_config_dir=Path(raw.opencode_config_dir).expanduser(),
     )
+
+
+def normalize_cwd_path(path_str: str) -> str:
+
+    """
+
+    Normalize a workspace directory string for consistent cross-OS matching and persistence.
+
+
+    Parameters
+    ----------
+    path_str : str
+        Raw working directory path (relative, tilde-prefixed, symlinked, or trailing-slashed).
+
+
+    Returns
+    -------
+    normalized : str
+        Normalized workspace path string without extraneous trailing separators.
+
+
+    Raises
+    ------
+    None.
+
+    """
+
+    if not path_str:
+        return ""
+    if path_str.startswith("\\\\") or (_DRIVE_PREFIX_RE.match(path_str) and os.name != "nt"):
+        cleaned = path_str.replace("/", "\\")
+        if re.fullmatch(r"[A-Za-z]:\\*", cleaned):
+            return cleaned[:2] + "\\"
+        return cleaned.rstrip("\\")
+    expanded = Path(path_str).expanduser()
+    try:
+        resolved = expanded.resolve()
+        result = str(resolved)
+    except OSError:
+        result = os.path.normpath(str(expanded))
+    if result not in {"/", "\\"} and not re.fullmatch(r"[A-Za-z]:\\", result):
+        result = result.rstrip("/\\")
+    return result
+
+
+def paths_match(left: str | None, right: str | None) -> bool:
+
+    """
+
+    Compare two workspace directory paths after normalizing separators, symlinks, and casing.
+
+
+    Parameters
+    ----------
+    left : str | None
+        First workspace path string.
+    right : str | None
+        Second workspace path string.
+
+
+    Returns
+    -------
+    matched : bool
+        `True` when both paths refer to the same normalized workspace directory.
+
+
+    Raises
+    ------
+    None.
+
+    """
+
+    if not left or not right:
+        return False
+    norm_left = normalize_cwd_path(left)
+    norm_right = normalize_cwd_path(right)
+    if os.name == "nt" or _DRIVE_PREFIX_RE.match(norm_left) or _DRIVE_PREFIX_RE.match(norm_right):
+        return norm_left.replace("/", "\\").lower() == norm_right.replace("/", "\\").lower()
+    return norm_left == norm_right
 
 
 def path_to_file_uri(path_str: str) -> str:
@@ -219,18 +309,20 @@ def path_to_file_uri(path_str: str) -> str:
 
     """
 
-    normalized = path_str.strip()
-    if normalized.startswith("\\\\"):
-        unc_body = normalized.lstrip("\\").replace("\\", "/")
+    if not path_str:
+        return ""
+    if path_str.startswith("\\\\"):
+        unc_body = path_str.lstrip("\\").replace("\\", "/")
         parts = unc_body.split("/", 1)
         server = parts[0]
         rest = "/" + quote(parts[1], safe="/:") if len(parts) > 1 else ""
         return f"file://{server}{rest}"
-    if re.match(r"^[A-Za-z]:[/\\]", normalized):
-        posix_form = "/" + normalized.replace("\\", "/")
+    if _DRIVE_PREFIX_RE.match(path_str):
+        posix_form = "/" + path_str.replace("\\", "/")
+        if len(posix_form) == 3:
+            posix_form += "/"
         return f"file://{quote(posix_form, safe='/:')}"
-    if not normalized.startswith("/"):
-        normalized = "/" + normalized.replace("\\", "/")
+    normalized = path_str if path_str.startswith("/") else "/" + path_str.replace("\\", "/")
     return f"file://{quote(normalized, safe='/:')}"
 
 
@@ -259,12 +351,14 @@ def file_uri_to_path(uri: str) -> str:
 
     """
 
-    if not uri.startswith("file://"):
+    if not uri[:7].lower() == "file://":
         return uri
-    rest = unquote(uri.removeprefix("file://"))
+    rest = unquote(uri[7:])
+    if rest.lower().startswith("localhost/"):
+        rest = rest[len("localhost") :]
     if not rest.startswith("/"):
         return "\\\\" + rest.replace("/", "\\")
-    if re.match(r"^/[A-Za-z]:(?:/|$)", rest):
+    if _URI_DRIVE_RE.match(rest):
         return rest[1:].replace("/", "\\")
     return rest
 
@@ -279,7 +373,7 @@ def claude_project_slug(cwd: str) -> str:
     Parameters
     ----------
     cwd : str
-        Workspace working directory path normalized by replacing non-alphanumerics with `-`.
+        Workspace working directory path normalized by stripping trailing slashes and replacing non-alphanumerics with `-`.
 
 
     Returns
@@ -294,4 +388,5 @@ def claude_project_slug(cwd: str) -> str:
 
     """
 
-    return re.sub(r"[^A-Za-z0-9]", "-", cwd) or "-"
+    trimmed = cwd.rstrip("/\\") if len(cwd) > 1 else cwd
+    return re.sub(r"[^A-Za-z0-9]", "-", trimmed) or "-"

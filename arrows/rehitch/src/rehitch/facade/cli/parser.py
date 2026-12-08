@@ -48,7 +48,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--launch",
         action="store_true",
-        help="Launch the target harness CLI using the emitted resume command after interactive selection.",
+        default=False,
+        help="Launch the target harness CLI using the emitted resume command after selection or transfer.",
     )
     sub = parser.add_subparsers(dest="command")
 
@@ -63,8 +64,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_list.add_argument("--json", action="store_true", help="Emit structured JSON output.")
 
     p_inspect = sub.add_parser("inspect", help="Inspect structural counts and boundary state of one session.")
-    p_inspect.add_argument("target", help="Session ID, unique prefix, file path, or '--latest'.")
+    p_inspect.add_argument("target", nargs="?", help="Session ID, unique prefix, or file path.")
+    p_inspect.add_argument("--latest", action="store_true", help="Inspect the most recently updated session.")
     p_inspect.add_argument("--harness", choices=HARNESS_IDS, help="Restrict lookup to one harness.")
+    p_inspect.add_argument("--cwd", help="Restrict --latest lookup to one workspace directory.")
     p_inspect.add_argument("--verbose", action="store_true", help="Include short per-event previews.")
     p_inspect.add_argument("--json", action="store_true", help="Emit structured JSON output.")
 
@@ -80,7 +83,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_xfer.add_argument("--max-tokens", type=int, help="Override the target default token budget.")
     p_xfer.add_argument("--output-bundle", help="Custom output bundle file path (for OpenCode standalone bundles).")
     p_xfer.add_argument("--allow-untested-cli", action="store_true", help="Allow writing when target CLI version is untested.")
-    p_xfer.add_argument("--launch", action="store_true", help="Launch the returned resume command on completion.")
+    p_xfer.add_argument(
+        "--launch",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="Launch the returned resume command on completion.",
+    )
     p_xfer.add_argument("--json", action="store_true", help="Emit structured JSON output.")
 
     p_cat = sub.add_parser("catalog", help="Index and query lightweight local session metadata.")
@@ -92,7 +100,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_cat_search = cat_sub.add_parser("search", help="Search indexed session titles, IDs, and optionally paths.")
     p_cat_search.add_argument("query", nargs="*", help="Space-separated case-insensitive tokens to match.")
     p_cat_search.add_argument("--harness", choices=HARNESS_IDS, help="Restrict results to one harness.")
-    p_cat_search.add_argument("--cwd", help="Restrict results to an exact working directory.")
+    p_cat_search.add_argument("--cwd", help="Restrict results to a workspace directory.")
     p_cat_search.add_argument("--include-paths", action="store_true", help="Also search CWD and source file paths.")
     p_cat_search.add_argument("--limit", type=int, default=25, help="Maximum matching rows returned.")
     p_cat_search.add_argument("--json", action="store_true", help="Emit structured JSON output.")

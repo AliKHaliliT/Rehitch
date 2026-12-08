@@ -1,4 +1,6 @@
+import json
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -8,23 +10,30 @@ from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 
-from rehitch.adapters.filesystem import file_uri_to_path, resolve_paths
+from rehitch.adapters.filesystem import file_uri_to_path, paths_match, resolve_paths
 from rehitch.adapters.harnesses.antigravity.brain_io import write_brain_artifacts
 from rehitch.adapters.harnesses.antigravity.db_installer import install_antigravity_database
 from rehitch.adapters.harnesses.antigravity.domain_to_native import build_antigravity_db_bytes
 from rehitch.adapters.harnesses.antigravity.native_to_domain import (
     _copy_sqlite_snapshot,
     _decode_trajectory_metadata,
+    _jetski_session_root,
+    _normalize_iso_timestamp,
     read_antigravity_session,
 )
 from rehitch.core.config import RehitchConfig
-from rehitch.domain.exceptions import CorruptSessionError, UnsupportedVersionError
+from rehitch.domain.exceptions import (
+    CorruptSessionError,
+    SessionNotFoundError,
+    UnsupportedVersionError,
+)
 from rehitch.domain.interfaces import IHarnessAdapter, ITransactionJournal
 from rehitch.domain.schemas.provenance import HarnessId, OriginStamp
 from rehitch.domain.schemas.sessions import CanonicalSession, SessionDescriptor
 from rehitch.domain.schemas.transfers import TransferOptions, WrittenTarget
 
 SUPPORTED_AGY_VERSIONS: tuple[str, ...] = ("1.1.16", "1.4.12")
+_SUPPORTED_VERSION_RE = re.compile(r"(?<!\d)(?:1\.1\.16|1\.4\.12)(?!\d)")
 
 
 def _probe_agy_binary() -> str | None:
@@ -32,18 +41,36 @@ def _probe_agy_binary() -> str | None:
     if binary is None:
         return None
     env = {**os.environ, "AGY_CLI_DISABLE_AUTO_UPDATE": "1"}
-    proc = subprocess.run(  # noqa: S603  # user-configured harness binary executed without a shell
-        [binary, "--version"],
-        env=env,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        shell=False,
-        check=False,
-    )
+    try:
+        proc = subprocess.run(  # noqa: S603  # user-configured harness binary executed without a shell
+            [binary, "--version"],
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            shell=False,
+            check=False,
+            timeout=5,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
     if proc.returncode == 0 and proc.stdout.strip():
         return proc.stdout.strip().splitlines()[0]
+    return None
+
+
+def _parse_first_workspace_uri(raw: object) -> str | None:
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError:
+        return None
+    if isinstance(parsed, list):
+        for item in parsed:
+            if isinstance(item, str) and item.strip():
+                return file_uri_to_path(item.strip())
     return None
 
 
@@ -65,9 +92,10 @@ def _summary_index(cli_home: Path) -> dict[str, tuple[str | None, str | None, st
             for r in rows:
                 cid = str(r[0])
                 title = str(r[1]).strip() if isinstance(r[1], str) and r[1].strip() else None
-                mtime = str(r[2]).strip() if isinstance(r[2], str) and r[2].strip() else None
+                mtime = _normalize_iso_timestamp(str(r[2])) if isinstance(r[2], str) and r[2].strip() else None
                 parent = str(r[3]).strip() if isinstance(r[3], str) and r[3].strip() else None
-                index[cid] = (title, mtime, None, bool(parent), parent)
+                ws_cwd = _parse_first_workspace_uri(r[4])
+                index[cid] = (title, mtime, ws_cwd, bool(parent), parent)
     except sqlite3.Error:
         return {}
     finally:
@@ -78,14 +106,17 @@ def _summary_index(cli_home: Path) -> dict[str, tuple[str | None, str | None, st
 def _quick_db_descriptor(
     db_path: Path,
     summary_map: dict[str, tuple[str | None, str | None, str | None, bool, str | None]],
+    max_source_bytes: int,
 ) -> SessionDescriptor | None:
     try:
-        tmp_dir, snapshot, _ = _copy_sqlite_snapshot(db_path, 268_435_456)
+        tmp_dir, snapshot, _ = _copy_sqlite_snapshot(db_path, max_source_bytes)
     except CorruptSessionError:
         return None
     try:
         with closing(sqlite3.connect(str(snapshot), timeout=5)) as conn:
-            traj = conn.execute("SELECT cascade_id FROM trajectory_meta").fetchone()
+            traj_rows = conn.execute(
+                "SELECT cascade_id, trajectory_type, source FROM trajectory_meta"
+            ).fetchall()
             meta_row = conn.execute(
                 "SELECT data FROM trajectory_metadata_blob WHERE id = 'main'"
             ).fetchone()
@@ -94,18 +125,25 @@ def _quick_db_descriptor(
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
-    if not traj:
+    if not traj_rows:
         return None
-    session_id = str(traj[0])
+    main_rows = [r for r in traj_rows if r[1] == 4 and r[2] == 17]
+    chosen = main_rows[0] if main_rows else traj_rows[0]
+    session_id = str(chosen[0])
     cwd, started_at = _decode_trajectory_metadata(meta_row[0] if meta_row else None)
-    stat = db_path.stat()
-    fallback_ts = datetime.fromtimestamp(stat.st_mtime, tz=UTC).isoformat().replace("+00:00", "Z")
-    title, updated, _, is_sub, parent_id = summary_map.get(session_id, (None, None, None, False, None))
+    try:
+        stat = db_path.stat()
+    except OSError:
+        return None
+    fallback_ts = datetime.fromtimestamp(stat.st_mtime, tz=UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    title, updated, summary_cwd, is_sub, parent_id = summary_map.get(
+        session_id, (None, None, None, False, None)
+    )
     return SessionDescriptor(
         session_id=session_id,
         harness="antigravity",
         source_path=str(db_path),
-        cwd=cwd,
+        cwd=cwd or summary_cwd,
         title=title,
         started_at=started_at,
         updated_at=updated or started_at or fallback_ts,
@@ -115,20 +153,80 @@ def _quick_db_descriptor(
     )
 
 
-def _quick_jetski_descriptor(transcript_path: Path) -> SessionDescriptor | None:
-    if not transcript_path.is_file():
+def _scan_jetski_meta(head_raw: bytes) -> dict[str, str | None]:
+    meta: dict[str, str | None] = {
+        "cwd": None,
+        "title": None,
+        "model": None,
+        "started_at": None,
+        "updated_at": None,
+    }
+    for raw_line in head_raw.decode("utf-8", errors="replace").split("\n"):
+        stripped = raw_line.strip()
+        if not stripped:
+            continue
+        try:
+            rec = json.loads(stripped)
+        except json.JSONDecodeError:
+            continue
+        if not isinstance(rec, dict):
+            continue
+        _absorb_jetski_meta_record(rec, meta)
+    return meta
+
+
+def _absorb_jetski_meta_record(rec: dict[str, object], meta: dict[str, str | None]) -> None:
+    for field_name in ("cwd", "title"):
+        val = rec.get(field_name)
+        if isinstance(val, str) and val.strip():
+            meta[field_name] = val.strip()
+    model_val = rec.get("model")
+    if meta["model"] is None and isinstance(model_val, str) and model_val.strip():
+        meta["model"] = model_val.strip()
+    ts_val = rec.get("timestamp")
+    if isinstance(ts_val, str) and ts_val.strip():
+        norm_ts = _normalize_iso_timestamp(ts_val)
+        meta["started_at"] = meta["started_at"] or norm_ts
+        meta["updated_at"] = norm_ts or meta["updated_at"]
+
+
+def _quick_jetski_descriptor(transcript_path: Path, max_scan_bytes: int = 262_144) -> SessionDescriptor | None:
+    if not transcript_path.is_file() or transcript_path.is_symlink():
         return None
-    stat = transcript_path.stat()
-    session_id = transcript_path.parent.parent.parent.name
-    updated = datetime.fromtimestamp(stat.st_mtime, tz=UTC).isoformat().replace("+00:00", "Z")
+    try:
+        stat = transcript_path.stat()
+        with transcript_path.open("rb") as handle:
+            head_raw = handle.read(max_scan_bytes)
+    except OSError:
+        return None
+
+    session_id, _ = _jetski_session_root(transcript_path)
+    meta = _scan_jetski_meta(head_raw)
+    fallback_ts = datetime.fromtimestamp(stat.st_mtime, tz=UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
     return SessionDescriptor(
         session_id=session_id,
         harness="antigravity",
         source_path=str(transcript_path),
-        updated_at=updated,
+        cwd=meta["cwd"],
+        title=meta["title"],
+        primary_model=meta["model"],
+        started_at=meta["started_at"],
+        updated_at=meta["updated_at"] or fallback_ts,
         byte_size=stat.st_size,
         is_subagent=False,
     )
+
+
+def _timestamp_epoch(raw: str | None) -> float:
+    if not raw:
+        return -1.0
+    try:
+        parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=UTC)
+        return parsed.timestamp()
+    except ValueError:
+        return -1.0
 
 
 class AntigravityAdapter(IHarnessAdapter):
@@ -198,6 +296,16 @@ class AntigravityAdapter(IHarnessAdapter):
     def _app_root(self) -> Path:
         return self._app_home if self._app_home is not None else resolve_paths().antigravity_home
 
+    def _brain_roots(self) -> list[Path]:
+        primary = self._app_root()
+        roots = [primary]
+        sibling_jetski = primary.parent / "jetski"
+        sibling_agy = primary.parent / "antigravity"
+        for extra in (sibling_jetski, sibling_agy):
+            if extra not in roots and extra.is_dir():
+                roots.append(extra)
+        return roots
+
     def _probe_version(self) -> str | None:
         if self._version_probe is not None:
             return self._version_probe()
@@ -257,8 +365,8 @@ class AntigravityAdapter(IHarnessAdapter):
         if version:
             return True, version
         cli_root = self._cli_root()
-        app_root = self._app_root()
-        if (cli_root / "conversations").is_dir() or (app_root / "brain").is_dir() or cli_root.is_dir():
+        has_brain = any((root / "brain").is_dir() for root in self._brain_roots())
+        if (cli_root / "conversations").is_dir() or has_brain or cli_root.is_dir():
             return True, "local store present"
         return False, "not installed"
 
@@ -288,6 +396,28 @@ class AntigravityAdapter(IHarnessAdapter):
 
         return self._config.budget_for("antigravity")
 
+    def _collect_jetski_descriptors(
+        self,
+        seen_ids: set[str],
+        cwd_filter: str | None,
+    ) -> list[SessionDescriptor]:
+        found: list[SessionDescriptor] = []
+        for app_root in self._brain_roots():
+            brain_dir = app_root / "brain"
+            if not brain_dir.is_dir():
+                continue
+            for transcript in sorted(brain_dir.rglob("transcript.jsonl")):
+                if ".system_generated" not in transcript.parts:
+                    continue
+                jdesc = _quick_jetski_descriptor(transcript)
+                if jdesc is None or jdesc.session_id in seen_ids:
+                    continue
+                if cwd_filter is not None and not paths_match(jdesc.cwd, cwd_filter):
+                    continue
+                found.append(jdesc)
+                seen_ids.add(jdesc.session_id)
+        return found
+
     def list_sessions(self, cwd_filter: str | None = None) -> list[SessionDescriptor]:
 
         """
@@ -314,7 +444,6 @@ class AntigravityAdapter(IHarnessAdapter):
         """
 
         cli_root = self._cli_root()
-        app_root = self._app_root()
         descriptors: list[SessionDescriptor] = []
         seen_ids: set[str] = set()
         summary_map = _summary_index(cli_root)
@@ -322,25 +451,16 @@ class AntigravityAdapter(IHarnessAdapter):
         conv_dir = cli_root / "conversations"
         if conv_dir.is_dir():
             for db_file in sorted(conv_dir.glob("*.db")):
-                desc = _quick_db_descriptor(db_file, summary_map)
+                desc = _quick_db_descriptor(db_file, summary_map, self._config.max_source_bytes)
                 if desc is None:
                     continue
-                if cwd_filter and desc.cwd != cwd_filter:
+                if cwd_filter is not None and not paths_match(desc.cwd, cwd_filter):
                     continue
                 descriptors.append(desc)
                 seen_ids.add(desc.session_id)
 
-        brain_dir = app_root / "brain"
-        if brain_dir.is_dir():
-            for child in sorted(brain_dir.iterdir(), key=lambda p: p.name):
-                if child.name in seen_ids:
-                    continue
-                transcript = child / ".system_generated" / "logs" / "transcript.jsonl"
-                jdesc = _quick_jetski_descriptor(transcript)
-                if jdesc is not None and not cwd_filter:
-                    descriptors.append(jdesc)
-
-        descriptors.sort(key=lambda d: d.updated_at or "", reverse=True)
+        descriptors.extend(self._collect_jetski_descriptors(seen_ids, cwd_filter))
+        descriptors.sort(key=lambda d: _timestamp_epoch(d.updated_at), reverse=True)
         return descriptors
 
     def owns_path(self, path: str) -> bool:
@@ -369,11 +489,22 @@ class AntigravityAdapter(IHarnessAdapter):
         """
 
         p = Path(path)
-        if p.suffix == ".db" and p.parent.name == "conversations":
-            return True
+        if not p.is_file():
+            return False
+        if p.name == "conversation_summaries.db":
+            return False
         if p.name == "transcript.jsonl" and ".system_generated" in p.parts:
             return True
-        return str(self._cli_root()) in str(p) and p.suffix == ".db"
+        if p.suffix == ".db":
+            try:
+                resolved = p.resolve()
+                conv_dir = (self._cli_root() / "conversations").resolve()
+                if resolved.parent == conv_dir:
+                    return True
+            except OSError:
+                pass
+            return p.parent.name == "conversations"
+        return False
 
     def read_session(self, path_or_id: str) -> CanonicalSession:
 
@@ -396,19 +527,23 @@ class AntigravityAdapter(IHarnessAdapter):
 
         Raises
         ------
-        CorruptSessionError
-            When the target conversation cannot be located or parsed safely.
+        SessionNotFoundError
+            When no matching conversation file or identifier exists locally.
 
         """
 
         candidate = Path(path_or_id)
         if not candidate.is_file():
-            for desc in self.list_sessions():
-                if desc.session_id == path_or_id or desc.session_id.startswith(path_or_id):
-                    candidate = Path(desc.source_path)
-                    break
+            all_descs = self.list_sessions()
+            exact = [d for d in all_descs if d.session_id == path_or_id]
+            matched = exact[0] if exact else next(
+                (d for d in all_descs if d.session_id.startswith(path_or_id)),
+                None,
+            )
+            if matched is not None:
+                candidate = Path(matched.source_path)
         if not candidate.is_file():
-            raise CorruptSessionError(f"Antigravity session not found: {path_or_id}")
+            raise SessionNotFoundError(f"Antigravity session not found: {path_or_id}")
 
         return read_antigravity_session(
             session_path=candidate,
@@ -458,7 +593,7 @@ class AntigravityAdapter(IHarnessAdapter):
         """
 
         detected = self._probe_version()
-        if detected and not any(ver in detected for ver in SUPPORTED_AGY_VERSIONS) and not options.allow_untested_cli:
+        if detected and _SUPPORTED_VERSION_RE.search(detected) is None and not options.allow_untested_cli:
             raise UnsupportedVersionError(
                 f"Detected Antigravity CLI version '{detected}' is outside tested {SUPPORTED_AGY_VERSIONS}; "
                 "re-run with --allow-untested-cli to write anyway."
@@ -466,7 +601,7 @@ class AntigravityAdapter(IHarnessAdapter):
 
         target_session_id = str(uuid.uuid4())
         effective_cwd = options.cwd_override or session.cwd or str(Path.cwd())
-        if effective_cwd.startswith("file://"):
+        if effective_cwd[:7].lower() == "file://":
             effective_cwd = file_uri_to_path(effective_cwd)
 
         db_bytes, step_count, last_user_idx, preview, memories, artifacts = build_antigravity_db_bytes(

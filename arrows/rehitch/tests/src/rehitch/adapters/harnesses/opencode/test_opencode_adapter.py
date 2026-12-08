@@ -235,3 +235,220 @@ def test_opencode_bundle_round_trip_cli_and_offline_fallback(tmp_path: Path) -> 
     assert res_on.verification.verified is True
     assert res_on.target_session_id in fake_cli.stored
     assert res_on.resume_command == f"opencode -s {res_on.target_session_id}"
+
+
+def test_opencode_dual_tables_blob_and_locator_resolution(tmp_path: Path) -> None:
+    from rehitch.adapters.harnesses.opencode.db_reader import _ro_sqlite_uri
+
+    # C9: Read-only URI uses file:/// with forward slashes (never %5C).
+    uri = _ro_sqlite_uri(tmp_path / "opencode.db")
+    assert uri.startswith("file:///")
+    assert uri.endswith("?mode=ro")
+    assert "%5C" not in uri
+
+    # C10 & H11: Upgraded OpenCode 2.0 DB having BOTH session_v2 AND legacy session + BLOB data + v1 subagent.
+    dual_db = tmp_path / "dual_opencode.db"
+    with closing(sqlite3.connect(str(dual_db))) as conn:
+        conn.executescript(
+            """
+            CREATE TABLE session_v2 (id TEXT PRIMARY KEY, parent_id TEXT, directory TEXT, title TEXT, time_created INTEGER, time_updated INTEGER, data BLOB);
+            CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, time_created INTEGER, data BLOB NOT NULL);
+            CREATE TABLE session (id TEXT PRIMARY KEY, parent_id TEXT, directory TEXT, title TEXT, time_created INTEGER, time_updated INTEGER);
+            CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, data BLOB NOT NULL);
+            CREATE TABLE part (id TEXT PRIMARY KEY, message_id TEXT NOT NULL, session_id TEXT NOT NULL, data BLOB NOT NULL);
+            """
+        )
+        conn.execute(
+            "INSERT INTO session_v2 VALUES ('ses_v2_main', NULL, '/workspace/demo', 'V2 Session', 1796637600000, 1796637650000, ?)",
+            (json.dumps({"location": {"type": "directory", "path": "/workspace/demo"}}).encode("utf-8"),),
+        )
+        conn.execute(
+            "INSERT INTO session_message VALUES ('m_v2_1', 'ses_v2_main', 1796637600000, ?)",
+            (json.dumps({"id": "m_v2_1", "type": "user", "time": {"created": 1796637600000}, "text": "Hello v2"}).encode("utf-8"),),
+        )
+        conn.execute(
+            "INSERT INTO session_message VALUES ('m_v2_2', 'ses_v2_main', 1796637610000, ?)",
+            (
+                json.dumps(
+                    {
+                        "id": "m_v2_2",
+                        "type": "assistant",
+                        "time": {"created": 1796637610000},
+                        "model": {"id": "opencode-sonnet", "providerID": "anthropic"},
+                        "content": [{"type": "text", "text": "Reply v2"}],
+                    }
+                ).encode("utf-8"),
+            ),
+        )
+        conn.execute(
+            "INSERT INTO session VALUES ('ses_v1_main', NULL, '/workspace/demo', 'V1 Legacy Session', 1796637500000, 1796637550000)"
+        )
+        conn.execute(
+            "INSERT INTO session VALUES ('ses_v1_child', 'ses_v1_main', '/workspace/demo', 'V1 Child', 1796637510000, 1796637520000)"
+        )
+        conn.execute(
+            "INSERT INTO message VALUES ('m_v1_1', 'ses_v1_main', ?)",
+            (json.dumps({"id": "m_v1_1", "role": "user", "time": {"created": 1796637500000}}).encode("utf-8"),),
+        )
+        conn.execute(
+            "INSERT INTO part VALUES ('p_v1_1', 'm_v1_1', 'ses_v1_main', ?)",
+            (json.dumps({"type": "text", "text": "Hello v1"}).encode("utf-8"),),
+        )
+        conn.execute(
+            "INSERT INTO message VALUES ('m_v1_2', 'ses_v1_main', ?)",
+            (json.dumps({"id": "m_v1_2", "role": "assistant", "time": {"created": 1796637520000}}).encode("utf-8"),),
+        )
+        conn.execute(
+            "INSERT INTO part VALUES ('p_v1_2', 'm_v1_2', 'ses_v1_main', ?)",
+            (json.dumps({"type": "text", "text": "Reply v1"}).encode("utf-8"),),
+        )
+        conn.execute(
+            "INSERT INTO message VALUES ('m_c1', 'ses_v1_child', ?)",
+            (json.dumps({"id": "m_c1", "role": "user", "time": {"created": 1796637510000}}).encode("utf-8"),),
+        )
+        conn.execute(
+            "INSERT INTO part VALUES ('p_c1', 'm_c1', 'ses_v1_child', ?)",
+            (json.dumps({"type": "text", "text": "Child prompt"}).encode("utf-8"),),
+        )
+        conn.execute(
+            "INSERT INTO message VALUES ('m_c2', 'ses_v1_child', ?)",
+            (json.dumps({"id": "m_c2", "role": "assistant", "time": {"created": 1796637515000}}).encode("utf-8"),),
+        )
+        conn.execute(
+            "INSERT INTO part VALUES ('p_c2', 'm_c2', 'ses_v1_child', ?)",
+            (json.dumps({"type": "text", "text": "Child output"}).encode("utf-8"),),
+        )
+        conn.commit()
+
+    oc_adapter = OpenCodeAdapter(
+        opencode_db_path=dual_db,
+        bundles_dir=tmp_path / "bundles",
+        cli_bridge=_FakeOpenCodeBridge(None),
+    )
+    listed_ids = {d.session_id for d in oc_adapter.list_sessions()}
+    assert {"ses_v2_main", "ses_v1_main", "ses_v1_child"} <= listed_ids
+    v1_parsed = oc_adapter.read_session(f"{dual_db}#ses_v1_main")
+    assert any(isinstance(ev, SubagentRunEvent) and ev.subagent_id == "ses_v1_child" for ev in v1_parsed.events)
+
+    # C2: Bare DB path is NOT owned; db#ses_... locator IS owned and resolves through TransferService.
+    assert not oc_adapter.owns_path(str(dual_db))
+    assert oc_adapter.owns_path(f"{dual_db}#ses_v2_main")
+
+    # H11: Pretty-printed bundle with >600 bytes before "messages" still passes owns_path.
+    pretty_bundle = tmp_path / "pretty.opencode.json"
+    pretty_bundle.write_text(
+        json.dumps(
+            {
+                "info": {
+                    "id": "ses_pretty",
+                    "title": "P" * 700,
+                    "location": {"type": "directory", "path": "/workspace/demo"},
+                    "time": {"created": 1796637600000, "updated": 1796637600000},
+                },
+                "messages": [],
+            },
+            indent=2,
+        ),
+        encoding="utf-8",
+    )
+    assert oc_adapter.owns_path(str(pretty_bundle))
+
+    claude_home = tmp_path / "claude_home"
+    shutil.copytree(FIXTURES_ROOT / "claude", claude_home)
+    claude = ClaudeAdapter(claude_home=claude_home)
+    svc = TransferService(
+        adapters={"claude": claude, "opencode": oc_adapter},
+        config=RehitchConfig(),
+        journal_factory=lambda: FileTransactionJournal(tmp_path / "archives"),
+    )
+    # C2: Transfer directly from opencode.db#ses_v2_main locator.
+    from_locator = svc.transfer(f"{dual_db}#ses_v2_main", "opencode", TransferOptions(target_harness="claude"))
+    assert from_locator.verification.verified is True
+
+
+def test_opencode_cli_version_gate_rollback_delete_and_no_primary_model(tmp_path: Path) -> None:
+    import pytest
+
+    from rehitch.domain.exceptions import UnsupportedVersionError, VerificationFailedError
+    from rehitch.domain.schemas.events import AssistantMessageEvent, UserMessageEvent
+    from rehitch.domain.schemas.provenance import OriginStamp, ProvenanceRef
+    from rehitch.domain.schemas.sessions import CanonicalSession
+    from rehitch.services.transfer.transfer_service import verify_round_trip
+
+    claude_home = tmp_path / "claude_home"
+    shutil.copytree(FIXTURES_ROOT / "claude", claude_home)
+    claude = ClaudeAdapter(claude_home=claude_home)
+    missing_db = tmp_path / "missing.db"
+
+    # C11: OpenCode 1.x CLI raises UnsupportedVersionError unless allow_untested_cli=True.
+    old_cli = _FakeOpenCodeBridge("1.9.4")
+    old_oc = OpenCodeAdapter(opencode_db_path=missing_db, bundles_dir=tmp_path / "bundles2", cli_bridge=old_cli)
+    svc_old = TransferService(
+        adapters={"claude": claude, "opencode": old_oc},
+        config=RehitchConfig(),
+        journal_factory=lambda: FileTransactionJournal(tmp_path / "archives2"),
+    )
+    with pytest.raises(UnsupportedVersionError):
+        svc_old.transfer("11111111-1111-4111-8111-111111111111", "claude", TransferOptions(target_harness="opencode"))
+
+    # C11: Failed verification triggers rollback delete_session cleanup on CLI bridge.
+    class _CorruptExportBridge(_FakeOpenCodeBridge):
+        def __init__(self) -> None:
+            super().__init__("2.0.23")
+            self.deleted: list[str] = []
+
+        def export_bundle(self, session_id: str) -> str:
+            raw = json.loads(self.stored[session_id])
+            raw["messages"] = raw["messages"][:1]
+            return json.dumps(raw)
+
+        def delete_session(self, session_id: str) -> None:
+            self.deleted.append(session_id)
+            self.stored.pop(session_id, None)
+
+    corrupt_bridge = _CorruptExportBridge()
+    rollback_oc = OpenCodeAdapter(opencode_db_path=missing_db, bundles_dir=tmp_path / "bundles3", cli_bridge=corrupt_bridge)
+    svc_rb = TransferService(
+        adapters={"claude": claude, "opencode": rollback_oc},
+        config=RehitchConfig(),
+        journal_factory=lambda: FileTransactionJournal(tmp_path / "archives3"),
+    )
+    with pytest.raises(VerificationFailedError):
+        svc_rb.transfer("11111111-1111-4111-8111-111111111111", "claude", TransferOptions(target_harness="opencode"))
+    assert len(corrupt_bridge.deleted) == 1
+    assert corrupt_bridge.stored == {}
+
+    # C16: Session with primary_model=None and an assistant model does NOT fail verification with phantom StateSwitchEvent.
+    ref = ProvenanceRef(source_harness="antigravity", source_session_id="no-prim", record_index=0)
+    no_primary = CanonicalSession(
+        session_id="no-prim",
+        source_harness="antigravity",
+        source_path="/workspace/no-prim.db",
+        source_sha256="a" * 64,
+        cwd="/workspace/demo",
+        primary_model=None,
+        events=(
+            UserMessageEvent(text="Turn 0", turn_index=0, provenance=ref),
+            AssistantMessageEvent(text="Reply 0", model=None, turn_index=0, provenance=ref),
+            UserMessageEvent(text="Turn 1", turn_index=1, provenance=ref),
+            AssistantMessageEvent(text="Reply 1", model="gemini-3.1-pro", turn_index=1, provenance=ref),
+        ),
+        raw_record_count=4,
+    )
+    oc_adapter = OpenCodeAdapter(
+        opencode_db_path=missing_db,
+        bundles_dir=tmp_path / "bundles4",
+        cli_bridge=_FakeOpenCodeBridge(None),
+    )
+    journal = FileTransactionJournal(tmp_path / "archives4")
+    origin = OriginStamp(
+        source_harness="antigravity",
+        source_session_id="no-prim",
+        source_path="/workspace/no-prim.db",
+        transferred_at="2026-12-07T00:00:00.000Z",
+    )
+    written = oc_adapter.write_session(no_primary, origin, TransferOptions(target_harness="opencode"), journal)
+    re_read = oc_adapter.read_session(written.primary_path)
+    report = verify_round_trip(no_primary, re_read, "opencode")
+    assert report.verified is True
+    journal.commit()

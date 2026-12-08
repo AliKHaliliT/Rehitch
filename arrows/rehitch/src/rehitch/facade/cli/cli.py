@@ -1,11 +1,13 @@
 import argparse
+import os
 import shlex
+import shutil
 import subprocess
 import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
-from rehitch.domain.exceptions import RehitchError, SessionNotFoundError
+from rehitch.domain.exceptions import AmbiguousSessionError, RehitchError, SessionNotFoundError
 from rehitch.domain.schemas.provenance import HarnessId
 from rehitch.facade.cli.parser import parse_args
 from rehitch.facade.cli.picker import select_transfer_interactively
@@ -18,24 +20,58 @@ from rehitch.facade.cli.presenter import (
     to_json,
 )
 from rehitch.facade.engine import RehitchEngine, RehitchEngineBuilder
-from rehitch.facade.schemas import SessionSummaryReport
+from rehitch.facade.schemas import SessionSummaryReport, TransferReport
 
 PickerFn = Callable[[Sequence[SessionSummaryReport], str | None], tuple[SessionSummaryReport, HarnessId] | None]
 LauncherFn = Callable[[str], int]
 
 
-def _default_launcher(command: str) -> int:
-    tokens = shlex.split(command)
-    if not tokens:
+def _split_step_tokens(step: str) -> list[str]:
+    is_windows = os.name == "nt"
+    try:
+        tokens = shlex.split(step, posix=not is_windows)
+    except ValueError as exc:
+        raise RehitchError(f"Malformed resume command `{step}`: {exc}") from exc
+    if is_windows:
+        return [
+            tok[1:-1] if len(tok) >= 2 and tok[0] == tok[-1] and tok[0] in {'"', "'"} else tok
+            for tok in tokens
+        ]
+    return tokens
+
+
+def _default_launcher(command: str, cwd: str | None = None) -> int:
+    steps = [part.strip() for part in command.split(" && ") if part.strip()]
+    if not steps:
         return 1
-    proc = subprocess.run(  # noqa: S603  # executes user-requested harness binary from verified resume_command without shell
-        tokens,
-        encoding="utf-8",
-        errors="replace",
-        shell=False,
-        check=False,
-    )
-    return int(proc.returncode)
+    work_dir = cwd if (cwd and Path(cwd).is_dir()) else None
+    for step in steps:
+        tokens = _split_step_tokens(step)
+        if not tokens:
+            return 1
+        executable = shutil.which(tokens[0])
+        if executable is None:
+            raise RehitchError(f"Executable '{tokens[0]}' not found on PATH while launching `{step}`.")
+        try:
+            proc = subprocess.run(  # noqa: S603  # executes user-requested harness binary from verified resume_command without shell
+                [executable, *tokens[1:]],
+                cwd=work_dir,
+                encoding="utf-8",
+                errors="replace",
+                shell=False,
+                check=False,
+            )
+        except OSError as exc:
+            raise RehitchError(f"Failed to launch `{step}`: {exc}") from exc
+        if proc.returncode != 0:
+            return int(proc.returncode)
+    return 0
+
+
+def _run_launcher(launcher: LauncherFn | None, report: TransferReport) -> int:
+    if launcher is not None:
+        return launcher(report.resume_command)
+    return _default_launcher(report.resume_command, cwd=report.effective_cwd)
 
 
 def _handle_interactive(
@@ -45,15 +81,23 @@ def _handle_interactive(
     launcher: LauncherFn | None,
     is_tty: bool | None,
 ) -> int:
-    tty_ok = sys.stdin.isatty() if is_tty is None else is_tty
+    tty_ok = (sys.stdin.isatty() and sys.stdout.isatty()) if is_tty is None else is_tty
     if not tty_ok and picker is None:
-        print("Interactive session selection requires a TTY; pass subcommands such as `rehitch list` or `rehitch transfer`.", file=sys.stderr)
+        print(
+            "Interactive session selection requires a TTY; pass subcommands such as `rehitch list` or `rehitch transfer`.",
+            file=sys.stderr,
+        )
         return 2
-    sessions = active_engine.list_sessions(include_subagents=False)
+    current_cwd = str(Path.cwd())
+    sessions = active_engine.list_sessions(
+        include_subagents=False,
+        limit=100,
+        prioritize_cwd=current_cwd,
+    )
     if not sessions:
         raise SessionNotFoundError("No discoverable local sessions exist.")
     choose = picker or select_transfer_interactively
-    selected = choose(sessions, str(Path.cwd()))
+    selected = choose(sessions, current_cwd)
     if selected is None:
         return 2
     source_summary, target_harness = selected
@@ -63,8 +107,42 @@ def _handle_interactive(
         source_harness=source_summary.harness,
     )
     print(format_transfer(report))
-    if args.launch:
-        return (launcher or _default_launcher)(report.resume_command)
+    if bool(getattr(args, "launch", False)):
+        return _run_launcher(launcher, report)
+    return 0
+
+
+def _handle_list(args: argparse.Namespace, active_engine: RehitchEngine) -> int:
+    if args.limit <= 0:
+        print("`--limit` must be a positive integer.", file=sys.stderr)
+        return 2
+    prioritize = str(Path.cwd()) if args.cwd is None else None
+    rows = active_engine.list_sessions(
+        harness=args.harness,
+        cwd=args.cwd,
+        limit=args.limit,
+        include_subagents=bool(args.include_subagents),
+        prioritize_cwd=prioritize,
+    )
+    print(to_json(rows) if args.json else format_sessions(rows))
+    return 0
+
+
+def _handle_inspect(args: argparse.Namespace, active_engine: RehitchEngine) -> int:
+    if args.latest and args.target:
+        print("Pass either a session <target> or --latest to `rehitch inspect`, not both.", file=sys.stderr)
+        return 2
+    target = "--latest" if args.latest else args.target
+    if not target:
+        print("Provide a session <target> or pass --latest to `rehitch inspect`.", file=sys.stderr)
+        return 2
+    inspected = active_engine.inspect(
+        target,
+        harness=args.harness,
+        cwd=args.cwd,
+        verbose=bool(args.verbose),
+    )
+    print(to_json(inspected) if args.json else format_inspect(inspected))
     return 0
 
 
@@ -73,9 +151,15 @@ def _handle_transfer(
     active_engine: RehitchEngine,
     launcher: LauncherFn | None,
 ) -> int:
+    if args.latest and args.target:
+        print("Pass either a session <target> or --latest to `rehitch transfer`, not both.", file=sys.stderr)
+        return 2
     source_spec = "--latest" if args.latest else args.target
     if not source_spec:
         print("Provide a session <target> or pass --latest to `rehitch transfer`.", file=sys.stderr)
+        return 2
+    if args.max_tokens is not None and args.max_tokens <= 0:
+        print("`--max-tokens` must be a positive integer.", file=sys.stderr)
         return 2
     report = active_engine.transfer(
         source_spec=source_spec,
@@ -90,8 +174,8 @@ def _handle_transfer(
         allow_untested_cli=bool(args.allow_untested_cli),
     )
     print(to_json(report) if args.json else format_transfer(report))
-    if args.launch and not report.dry_run:
-        return (launcher or _default_launcher)(report.resume_command)
+    if bool(getattr(args, "launch", False)) and not report.dry_run:
+        return _run_launcher(launcher, report)
     return 0
 
 
@@ -103,6 +187,9 @@ def _handle_catalog(args: argparse.Namespace, active_engine: RehitchEngine) -> i
         else:
             print("\n".join(f"{k:12s} {v}" for k, v in counts.items()))
         return 0
+    if args.limit <= 0:
+        print("`--limit` must be a positive integer.", file=sys.stderr)
+        return 2
     query = " ".join(args.query).strip() or None
     rows = active_engine.search_catalog(
         query=query,
@@ -130,22 +217,9 @@ def _dispatch_command(
         print(to_json(statuses) if args.json else format_providers(statuses))
         return 0
     if cmd == "list":
-        rows = active_engine.list_sessions(
-            harness=args.harness,
-            cwd=args.cwd,
-            limit=args.limit,
-            include_subagents=bool(args.include_subagents),
-        )
-        print(to_json(rows) if args.json else format_sessions(rows))
-        return 0
+        return _handle_list(args, active_engine)
     if cmd == "inspect":
-        inspected = active_engine.inspect(
-            args.target,
-            harness=args.harness,
-            verbose=bool(args.verbose),
-        )
-        print(to_json(inspected) if args.json else format_inspect(inspected))
-        return 0
+        return _handle_inspect(args, active_engine)
     if cmd == "transfer":
         return _handle_transfer(args, active_engine, launcher)
     if cmd == "catalog":
@@ -185,13 +259,13 @@ def main(
     launcher : LauncherFn | None
         Optional subprocess launch callback executed when `--launch` is requested.
     is_tty : bool | None
-        Optional TTY flag overriding `sys.stdin.isatty()`.
+        Optional TTY flag overriding `sys.stdin.isatty() and sys.stdout.isatty()`.
 
 
     Returns
     -------
     exit_code : int
-        Exit code (`0` success, `1` domain error, `2` CLI/TTY error, `3` target conflict, `4` verification failure).
+        Exit code (`0` success, `1` domain error, `2` CLI/TTY error, `3` target conflict, `4` verification failure, `130` interrupt).
 
 
     Raises
@@ -206,9 +280,20 @@ def main(
         code = exc.code if isinstance(exc.code, int) else 2
         return 0 if code == 0 else 2
 
-    active_engine = engine if engine is not None else RehitchEngineBuilder().build()
     try:
+        active_engine = engine if engine is not None else RehitchEngineBuilder().build()
         return _dispatch_command(args, active_engine, picker, launcher, is_tty)
+    except AmbiguousSessionError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        for cand in exc.candidates:
+            print(f"  - {cand}", file=sys.stderr)
+        return exc.exit_code
     except RehitchError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return exc.exit_code
+    except KeyboardInterrupt:
+        print("Interrupted.", file=sys.stderr)
+        return 130
+    except OSError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1

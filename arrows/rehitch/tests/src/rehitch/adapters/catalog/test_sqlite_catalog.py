@@ -57,3 +57,58 @@ def test_sqlite_catalog_incremental_upsert_and_multi_token_search(tmp_path: Path
     with closing(sqlite3.connect(str(tmp_path / "data" / "catalog.db"))) as conn:
         cols = {str(r[1]) for r in conn.execute("PRAGMA table_info('sessions')").fetchall()}
     assert not (cols & {"messages", "events", "body", "text"})
+
+
+def test_catalog_readonly_search_excludes_subagents_prunes_stale_and_unicode_casefold(
+    tmp_path: Path,
+) -> None:
+    import pytest
+
+    from rehitch.domain.exceptions import CorruptSessionError
+
+    missing_db = tmp_path / "never_created" / "catalog.db"
+    ro_store = SqliteCatalogStore(missing_db)
+    assert ro_store.search(query="anything", harness=None, cwd=None, include_paths=False, limit=10) == []
+    assert not missing_db.exists()
+
+    link_db = tmp_path / "link_catalog.db"
+    symlink_created = True
+    try:
+        link_db.symlink_to(tmp_path / "target.db")
+    except OSError:
+        symlink_created = False
+    if symlink_created:
+        with pytest.raises(CorruptSessionError):
+            SqliteCatalogStore(link_db).search(query=None, harness=None, cwd=None, include_paths=False, limit=10)
+
+    db_path = tmp_path / "real_catalog.db"
+    store = SqliteCatalogStore(db_path)
+    parent = SessionDescriptor(
+        session_id="parent-1",
+        harness="codex",
+        source_path=str(tmp_path / "p.jsonl"),
+        cwd="/workspace/demo",
+        title="Straße Routing Fix",
+        updated_at="2026-12-07T10:00:00Z",
+        is_subagent=False,
+    )
+    child = SessionDescriptor(
+        session_id="child-sub-1",
+        harness="codex",
+        source_path=str(tmp_path / "c.jsonl"),
+        cwd="/workspace/demo",
+        title="Straße Subagent",
+        updated_at="2026-12-07T10:01:00Z",
+        is_subagent=True,
+        parent_session_id="parent-1",
+    )
+    store.upsert_descriptors([parent, child])
+
+    # Excludes subagents by default, matches Unicode casefold (STRASSE == Straße), normalizes trailing slash in cwd.
+    hits = store.search(query="STRASSE", harness="codex", cwd="/workspace/demo/", include_paths=False, limit=10)
+    assert [h.session_id for h in hits] == ["parent-1"]
+
+    # Prunes removed sessions on refresh.
+    assert store.prune_missing("codex", ["parent-1"]) == 1
+    all_rows = store.search(query=None, harness="codex", cwd=None, include_paths=False, limit=10, include_subagents=True)
+    assert [r.session_id for r in all_rows] == ["parent-1"]

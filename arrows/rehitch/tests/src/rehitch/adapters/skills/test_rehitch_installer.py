@@ -41,14 +41,15 @@ def test_skill_installer_respects_dry_run_and_unmanaged_sentinel(tmp_path: Path)
         "codex": "skipped_unmanaged",
         "opencode": "installed",
     }
-    for skill_file in (
-        paths.claude_home / "skills" / "rehitch" / "SKILL.md",
-        paths.antigravity_home.parent / "skills" / "rehitch" / "SKILL.md",
-        paths.opencode_config_dir / "skills" / "rehitch" / "SKILL.md",
+    for harness_name, skill_file in (
+        ("claude", paths.claude_home / "skills" / "rehitch" / "SKILL.md"),
+        ("antigravity", paths.antigravity_home.parent / "skills" / "rehitch" / "SKILL.md"),
+        ("opencode", paths.opencode_config_dir / "skills" / "rehitch" / "SKILL.md"),
     ):
         text = skill_file.read_text(encoding="utf-8")
         assert "name: rehitch" in text
         assert REHITCH_SKILL_SENTINEL in text
+        assert f"--from {harness_name}" in text
         assert "--exclude-current-turn" in text
 
     assert unmanaged_codex.read_text(encoding="utf-8") == "# User Custom Skill\nDo not touch.\n"
@@ -65,3 +66,8 @@ def test_skill_installer_respects_dry_run_and_unmanaged_sentinel(tmp_path: Path)
     }
     assert unmanaged_codex.exists()
     assert not (paths.claude_home / "skills" / "rehitch" / "SKILL.md").exists()
+
+    # Directory named SKILL.md is safely skipped instead of crashing with IsADirectoryError.
+    (paths.claude_home / "skills" / "rehitch" / "SKILL.md").mkdir(parents=True, exist_ok=True)
+    dir_actions = {h: s for h, _, s in installer.install_all(dry_run=False)}
+    assert dir_actions["claude"] == "skipped_unmanaged"

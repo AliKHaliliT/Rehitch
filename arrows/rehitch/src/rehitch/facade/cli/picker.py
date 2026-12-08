@@ -2,13 +2,18 @@ from collections.abc import Sequence
 
 import questionary
 
+from rehitch.adapters.filesystem import paths_match
 from rehitch.domain.schemas.provenance import HARNESS_IDS, HarnessId
 from rehitch.facade.schemas import SessionSummaryReport
 
 
+def _clean_single_line(value: str) -> str:
+    return " ".join(value.split())
+
+
 def _format_choice_label(session: SessionSummaryReport, current_cwd: str | None) -> str:
-    title = session.title or session.session_id[:12]
-    cwd_mark = " *" if current_cwd and session.cwd == current_cwd else ""
+    title = _clean_single_line(session.title) if session.title else session.session_id[:12]
+    cwd_mark = " *" if current_cwd and paths_match(session.cwd, current_cwd) else ""
     model = f" · {session.primary_model}" if session.primary_model else ""
     when = session.updated_at or ""
     return f"[{session.harness}] {title}{model}{cwd_mark} ({when})"
@@ -46,7 +51,7 @@ def select_transfer_interactively(
 
     ordered = sorted(
         sessions,
-        key=lambda s: (0 if current_cwd and s.cwd == current_cwd else 1),
+        key=lambda s: (0 if current_cwd and paths_match(s.cwd, current_cwd) else 1),
     )
     choices = [
         questionary.Choice(title=_format_choice_label(item, current_cwd), value=item)

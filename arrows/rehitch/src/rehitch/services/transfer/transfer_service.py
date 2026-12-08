@@ -5,6 +5,7 @@ from pathlib import Path
 from rehitch.core.config import RehitchConfig
 from rehitch.domain.exceptions import (
     AmbiguousSessionError,
+    CorruptSessionError,
     SessionNotFoundError,
     VerificationFailedError,
 )
@@ -13,7 +14,6 @@ from rehitch.domain.schemas.artifacts import ArtifactSnapshotEvent
 from rehitch.domain.schemas.events import (
     AssistantMessageEvent,
     CompactionEvent,
-    InterruptedTurnEvent,
     ReasoningSummaryEvent,
     StateSwitchEvent,
     SubagentRunEvent,
@@ -33,9 +33,31 @@ from rehitch.domain.schemas.transfers import (
 from rehitch.services.formatting import extract_embedded_rehitch_items
 from rehitch.services.normalization import fit_to_target_window, normalize_turn_boundary
 
+_PROVENANCE_KINDS = (
+    "reasoning_summary",
+    "state_switch",
+    "subagent_run",
+    "artifact_snapshot",
+    "memory_snapshot",
+    "interrupted_turn",
+)
+
 
 def _utc_now_rfc3339() -> str:
     return datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def _timestamp_sort_key(descriptor: SessionDescriptor) -> tuple[float, str]:
+    raw = descriptor.updated_at or descriptor.started_at or ""
+    if raw:
+        try:
+            parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            if parsed.tzinfo is None:
+                parsed = parsed.replace(tzinfo=UTC)
+            return parsed.timestamp(), descriptor.session_id
+        except ValueError:
+            pass
+    return -1.0, descriptor.session_id
 
 
 def _clean_user_texts(events: tuple[TimelineEvent, ...]) -> list[str]:
@@ -56,23 +78,19 @@ def _clean_assistant_texts(events: tuple[TimelineEvent, ...]) -> list[str]:
     return texts
 
 
-def _count_non_message_provenance(events: tuple[TimelineEvent, ...]) -> int:
-    total = 0
+def _provenance_counts_by_kind(events: tuple[TimelineEvent, ...]) -> dict[str, int]:
+    counts: dict[str, int] = dict.fromkeys(_PROVENANCE_KINDS, 0)
     for ev in events:
-        if isinstance(ev, ReasoningSummaryEvent) and bool(ev.summary_text):
-            total += 1
-        elif isinstance(
-            ev,
-            (
-                StateSwitchEvent,
-                SubagentRunEvent,
-                ArtifactSnapshotEvent,
-                MemorySnapshotEvent,
-                InterruptedTurnEvent,
-            ),
-        ):
-            total += 1
-    return total
+        if isinstance(ev, ReasoningSummaryEvent):
+            if ev.summary_text:
+                counts["reasoning_summary"] += 1
+        elif ev.kind in counts:
+            counts[ev.kind] += 1
+    return counts
+
+
+def _count_non_message_provenance(events: tuple[TimelineEvent, ...]) -> int:
+    return sum(_provenance_counts_by_kind(events).values())
 
 
 def _count_events(
@@ -141,18 +159,37 @@ def verify_round_trip(
     act_assistants = _clean_assistant_texts(actual.events)
     exp_tools = sum(1 for ev in expected.events if isinstance(ev, ToolExchangeEvent))
     act_tools = sum(1 for ev in actual.events if isinstance(ev, ToolExchangeEvent))
-    exp_prov = _count_non_message_provenance(expected.events)
-    act_prov = _count_non_message_provenance(actual.events)
+    exp_by_kind = _provenance_counts_by_kind(expected.events)
+    act_by_kind = _provenance_counts_by_kind(actual.events)
+    exp_prov = sum(exp_by_kind.values())
+    act_prov = sum(act_by_kind.values())
+    exp_compactions = sum(1 for ev in expected.events if isinstance(ev, CompactionEvent))
+    act_compactions = sum(1 for ev in actual.events if isinstance(ev, CompactionEvent))
 
     warnings: list[str] = []
     if exp_users != act_users:
-        warnings.append(f"[{target_harness}] User message text sequence mismatch.")
+        warnings.append(
+            f"[{target_harness}] User message text sequence mismatch ({len(exp_users)} vs {len(act_users)})."
+        )
     if exp_assistants != act_assistants:
-        warnings.append(f"[{target_harness}] Assistant message text sequence mismatch.")
+        warnings.append(
+            f"[{target_harness}] Assistant message text sequence mismatch ({len(exp_assistants)} vs {len(act_assistants)})."
+        )
     if exp_tools != act_tools:
         warnings.append(f"[{target_harness}] Tool exchange count mismatch ({exp_tools} vs {act_tools}).")
-    if exp_prov != act_prov:
-        warnings.append(f"[{target_harness}] Provenance event count mismatch ({exp_prov} vs {act_prov}).")
+    if exp_by_kind != act_by_kind:
+        diffs = ", ".join(
+            f"{k}: {exp_by_kind[k]} vs {act_by_kind[k]}"
+            for k in _PROVENANCE_KINDS
+            if exp_by_kind[k] != act_by_kind[k]
+        )
+        warnings.append(
+            f"[{target_harness}] Provenance event count mismatch ({exp_prov} vs {act_prov}; {diffs})."
+        )
+    if exp_compactions != act_compactions:
+        warnings.append(
+            f"[{target_harness}] Compaction event count mismatch ({exp_compactions} vs {act_compactions})."
+        )
 
     return VerificationReport(
         verified=not warnings,
@@ -230,15 +267,18 @@ class TransferService:
         self,
         source_spec: str,
         descriptors: list[tuple[IHarnessAdapter, SessionDescriptor]],
+        all_descriptors: list[tuple[IHarnessAdapter, SessionDescriptor]],
     ) -> tuple[IHarnessAdapter, str]:
         if source_spec == "--latest":
             if not descriptors:
                 raise SessionNotFoundError("No discoverable local sessions exist.")
-            descriptors.sort(key=lambda pair: pair[1].updated_at or "", reverse=True)
+            descriptors.sort(key=lambda pair: _timestamp_sort_key(pair[1]), reverse=True)
             best_adapter, best_desc = descriptors[0]
             return best_adapter, best_desc.source_path
 
         exact = [pair for pair in descriptors if pair[1].session_id == source_spec]
+        if not exact:
+            exact = [pair for pair in all_descriptors if pair[1].session_id == source_spec]
         if len(exact) == 1:
             return exact[0][0], exact[0][1].source_path
         if len(exact) > 1:
@@ -257,6 +297,22 @@ class TransferService:
                 )
         raise SessionNotFoundError(f"No session found matching '{source_spec}'.")
 
+    def _resolve_existing_file(
+        self,
+        source_spec: str,
+        candidates: list[IHarnessAdapter],
+    ) -> tuple[IHarnessAdapter, str]:
+        for adapter in candidates:
+            if adapter.owns_path(source_spec):
+                return adapter, source_spec
+        for adapter in candidates:
+            try:
+                adapter.read_session(source_spec)
+                return adapter, source_spec
+            except (CorruptSessionError, SessionNotFoundError):
+                continue
+        raise SessionNotFoundError(f"No harness adapter recognizes source path: {source_spec}")
+
     def resolve_source(
         self,
         source_spec: str,
@@ -266,13 +322,13 @@ class TransferService:
 
         """
 
-        Resolve a file path, exact session ID, unique ID prefix, or `--latest` selector.
+        Resolve a file path, DB locator, exact session ID, unique ID prefix, or `--latest` selector.
 
 
         Parameters
         ----------
         source_spec : str
-            Path on disk, exact session ID, minimum six-character ID prefix, or `--latest`.
+            Path on disk, DB locator (`opencode.db#<id>`), exact session ID, minimum six-character ID prefix, or `--latest`.
         source_harness : HarnessId | None
             Optional source harness restriction narrowing session lookup.
         cwd_filter : str | None
@@ -288,25 +344,30 @@ class TransferService:
         Raises
         ------
         SessionNotFoundError
-            When zero adapters recognize the provided local filesystem path.
+            When `source_spec` is empty or zero adapters recognize the local path or identifier.
 
         """
 
+        if not source_spec or not source_spec.strip():
+            raise SessionNotFoundError("Session source specification cannot be empty.")
+
         candidates = self._candidate_adapters(source_harness)
-        candidate_path = Path(source_spec)
-        if source_spec != "--latest" and candidate_path.exists():
+        if source_spec != "--latest":
             for adapter in candidates:
                 if adapter.owns_path(source_spec):
-                    return adapter, str(candidate_path)
-            raise SessionNotFoundError(f"No harness adapter recognizes source path: {source_spec}")
+                    return adapter, source_spec
+            candidate_path = Path(source_spec)
+            if candidate_path.is_file():
+                return self._resolve_existing_file(source_spec, candidates)
 
-        descriptors = [
+        effective_cwd_filter = cwd_filter if source_spec == "--latest" else None
+        all_descriptors = [
             (adapter, item)
             for adapter in candidates
-            for item in adapter.list_sessions(cwd_filter=cwd_filter)
-            if not item.is_subagent
+            for item in adapter.list_sessions(cwd_filter=effective_cwd_filter)
         ]
-        return self._match_descriptor_by_id(source_spec, descriptors)
+        top_level = [(adapter, item) for adapter, item in all_descriptors if not item.is_subagent]
+        return self._match_descriptor_by_id(source_spec, top_level, all_descriptors)
 
     def _candidate_adapters(self, source_harness: HarnessId | None) -> list[IHarnessAdapter]:
         if source_harness is not None:
@@ -321,8 +382,8 @@ class TransferService:
         raw_session: CanonicalSession,
         fitted: CanonicalSession,
         target_adapter: IHarnessAdapter,
-        origin: OriginStamp,
-        archive_path: str | None,
+        effective_cwd: str | None,
+        options: TransferOptions,
         est_tokens: int,
         counts: TransformationCounts,
     ) -> TransferOutcome:
@@ -337,14 +398,16 @@ class TransferService:
             expected_rehitch_events=_count_non_message_provenance(fitted.events),
             actual_rehitch_events=0,
         )
+        resume_hint = options.output_bundle_path or effective_cwd
         return TransferOutcome(
             source_session_id=raw_session.session_id,
             source_harness=raw_session.source_harness,
             target_harness=target_adapter.harness_id(),
             target_session_id="dry-run",
             target_path="",
-            archive_path=archive_path,
-            resume_command=target_adapter.resume_command("<target-id>", origin.cwd),
+            archive_path=None,
+            effective_cwd=effective_cwd,
+            resume_command=target_adapter.resume_command("<target-id>", resume_hint),
             dry_run=True,
             estimated_tokens=est_tokens,
             counts=counts,
@@ -366,7 +429,7 @@ class TransferService:
         Parameters
         ----------
         source_spec : str
-            Path on disk, exact session ID, prefix, or `--latest` selector.
+            Path on disk, DB locator, exact session ID, prefix, or `--latest` selector.
         source_harness : HarnessId | None
             Optional source harness restriction.
         options : TransferOptions
@@ -395,7 +458,7 @@ class TransferService:
         source_adapter, resolved_path = self.resolve_source(
             source_spec=source_spec,
             source_harness=source_harness,
-            cwd_filter=options.cwd_override,
+            cwd_filter=options.cwd_override if source_spec == "--latest" else None,
         )
         raw_session = source_adapter.read_session(resolved_path)
         bounded_session, trimmed_count = normalize_turn_boundary(
@@ -406,6 +469,7 @@ class TransferService:
             if options.max_tokens is not None
             else target_adapter.default_token_budget()
         )
+        effective_cwd = options.cwd_override or raw_session.cwd
         journal = self._journal_factory()
         try:
             fitted, archive_path, est_tokens = fit_to_target_window(bounded_session, budget, journal)
@@ -415,7 +479,7 @@ class TransferService:
                 source_path=raw_session.source_path,
                 primary_model=raw_session.primary_model,
                 reasoning_effort=raw_session.reasoning_effort,
-                cwd=options.cwd_override or raw_session.cwd,
+                cwd=raw_session.cwd,
                 transferred_at=_utc_now_rfc3339(),
                 prior_hops=raw_session.origin_chain,
             )
@@ -425,8 +489,8 @@ class TransferService:
                     raw_session,
                     fitted,
                     target_adapter,
-                    origin,
-                    archive_path,
+                    effective_cwd,
+                    options,
                     est_tokens,
                     counts,
                 )
@@ -450,12 +514,13 @@ class TransferService:
                 target_path=written.primary_path,
                 sidecar_paths=written.sidecar_paths,
                 archive_path=archive_path,
+                effective_cwd=effective_cwd,
                 resume_command=written.resume_command,
                 dry_run=False,
                 estimated_tokens=est_tokens,
                 counts=counts,
                 verification=report,
             )
-        except Exception:
+        except BaseException:
             journal.rollback()
             raise

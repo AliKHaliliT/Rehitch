@@ -11,6 +11,7 @@ WIRE_32BIT = 5
 
 MAX_PROTO_FIELDS = 100_000
 MAX_PROTO_VALUE_BYTES = 67_108_864
+_MAX_UINT64 = (1 << 64) - 1
 
 
 @dataclass(frozen=True, slots=True)
@@ -27,17 +28,22 @@ class ProtoField:
     value: int | bytes
 
 
+def _validate_field_number(field_number: int) -> None:
+    if field_number <= 0:
+        raise ValueError(f"Protobuf field number must be positive, got {field_number}")
+
+
 def encode_varint(value: int) -> bytes:
 
     """
 
-    Encode a non-negative integer as a canonical unsigned base-128 protobuf varint.
+    Encode an unsigned 64-bit integer as a canonical base-128 protobuf varint.
 
 
     Parameters
     ----------
     value : int
-        Non-negative integer value to encode.
+        Unsigned 64-bit integer (`0 <= value < 2**64`) to encode.
 
 
     Returns
@@ -49,12 +55,12 @@ def encode_varint(value: int) -> bytes:
     Raises
     ------
     ValueError
-        When `value` is negative.
+        When `value` is negative or exceeds 64-bit unsigned range.
 
     """
 
-    if value < 0:
-        raise ValueError(f"Protobuf varint requires a non-negative integer, got {value}")
+    if value < 0 or value > _MAX_UINT64:
+        raise ValueError(f"Protobuf varint requires an unsigned 64-bit integer, got {value}")
     chunks = bytearray()
     remaining = value
     while True:
@@ -91,18 +97,20 @@ def decode_varint(data: bytes, offset: int) -> tuple[int, int]:
     Raises
     ------
     CorruptSessionError
-        When the varint is truncated or exceeds 10 continuation bytes.
+        When the varint is truncated or exceeds 64-bit unsigned bounds.
 
     """
 
     result = 0
     shift = 0
     pos = offset
-    for _ in range(10):
+    for idx in range(10):
         if pos >= len(data):
             raise CorruptSessionError("Antigravity protobuf varint is truncated.")
         byte = data[pos]
         pos += 1
+        if idx == 9 and byte > 0x01:
+            raise CorruptSessionError("Antigravity protobuf varint exceeds 64-bit unsigned bounds.")
         result |= (byte & 0x7F) << shift
         if not (byte & 0x80):
             return result, pos
@@ -122,7 +130,7 @@ def field_varint(field_number: int, value: int) -> bytes:
     field_number : int
         Positive protobuf field tag number.
     value : int
-        Non-negative integer value to encode.
+        Unsigned 64-bit integer value to encode.
 
 
     Returns
@@ -137,7 +145,76 @@ def field_varint(field_number: int, value: int) -> bytes:
 
     """
 
+    _validate_field_number(field_number)
     return encode_varint((field_number << 3) | WIRE_VARINT) + encode_varint(value)
+
+
+def field_64bit(field_number: int, payload: bytes) -> bytes:
+
+    """
+
+    Encode a wire-type `1` fixed 64-bit field.
+
+
+    Parameters
+    ----------
+    field_number : int
+        Positive protobuf field tag number.
+    payload : bytes
+        Exact eight-byte little-endian payload.
+
+
+    Returns
+    -------
+    encoded : bytes
+        Encoded tag plus eight-byte payload.
+
+
+    Raises
+    ------
+    ValueError
+        When `field_number` is non-positive or `payload` length is not 8 bytes.
+
+    """
+
+    _validate_field_number(field_number)
+    if len(payload) != 8:
+        raise ValueError(f"Protobuf 64-bit field requires 8 bytes, got {len(payload)}")
+    return encode_varint((field_number << 3) | WIRE_64BIT) + payload
+
+
+def field_32bit(field_number: int, payload: bytes) -> bytes:
+
+    """
+
+    Encode a wire-type `5` fixed 32-bit field.
+
+
+    Parameters
+    ----------
+    field_number : int
+        Positive protobuf field tag number.
+    payload : bytes
+        Exact four-byte little-endian payload.
+
+
+    Returns
+    -------
+    encoded : bytes
+        Encoded tag plus four-byte payload.
+
+
+    Raises
+    ------
+    ValueError
+        When `field_number` is non-positive or `payload` length is not 4 bytes.
+
+    """
+
+    _validate_field_number(field_number)
+    if len(payload) != 4:
+        raise ValueError(f"Protobuf 32-bit field requires 4 bytes, got {len(payload)}")
+    return encode_varint((field_number << 3) | WIRE_32BIT) + payload
 
 
 def field_bytes(field_number: int, payload: bytes) -> bytes:
@@ -167,6 +244,7 @@ def field_bytes(field_number: int, payload: bytes) -> bytes:
 
     """
 
+    _validate_field_number(field_number)
     return encode_varint((field_number << 3) | WIRE_BYTES) + encode_varint(len(payload)) + payload
 
 

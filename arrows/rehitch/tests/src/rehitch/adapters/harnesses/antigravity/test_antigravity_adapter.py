@@ -118,8 +118,9 @@ def _build_native_antigravity_store(tmp_path: Path) -> tuple[Path, Path, Path]:
         + field_bytes(
             20,
             field_text(1, "Running inspection tools now.")
-            + field_bytes(3, b"FAKE_GEMINI_THOUGHT_SIG_SECRET")
-            + field_bytes(8, b"FAKE_GEMINI_THOUGHT_SIG_BYTES")
+            + field_text(3, "Analyzing Antigravity lock sequence.")
+            + field_bytes(9, b"FAKE_GEMINI_THOUGHT_SIG_SECRET")
+            + field_bytes(10, b"FAKE_GEMINI_THOUGHT_SIG_BYTES")
             + field_text(6, "msg-p1")
             + field_bytes(7, call1),
         )
@@ -394,3 +395,154 @@ def test_claude_and_codex_bidirectional_transfers_with_antigravity(tmp_path: Pat
     )
     assert a_to_claude.verification.verified is True
     assert "Claude Fix Auth" in (a_to_claude.target_path and ClaudeAdapter(claude_home).read_session(a_to_claude.target_path).title or "")
+
+
+def test_antigravity_wal_summary_write_and_rollback_leaves_zero_corruption(tmp_path: Path) -> None:
+    cli_home, app_home, _ = _build_native_antigravity_store(tmp_path)
+    claude_home = tmp_path / "claude_home"
+    shutil.copytree(FIXTURES_ROOT / "claude", claude_home)
+    archives = tmp_path / "archives"
+
+    # C5: Put conversation_summaries.db into real WAL mode with an uncheckpointed write.
+    sum_db = cli_home / "conversation_summaries.db"
+    with closing(sqlite3.connect(str(sum_db))) as conn:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute(
+            "INSERT INTO conversation_summaries (conversation_id, title, preview, step_count) VALUES (?, ?, ?, ?)",
+            ("wal-preexisting-1", "Existing WAL Row", "preview", 2),
+        )
+        conn.commit()
+
+    claude = ClaudeAdapter(claude_home=claude_home)
+    agy = AntigravityAdapter(
+        antigravity_cli_home=cli_home,
+        antigravity_home=app_home,
+        cli_version_probe=lambda: "agy 1.4.12",
+    )
+    service = TransferService(
+        adapters={"claude": claude, "antigravity": agy},
+        config=RehitchConfig(),
+        journal_factory=lambda: FileTransactionJournal(archives),
+    )
+
+    # C5: Installing into a live WAL conversation_summaries.db must succeed without OperationalError.
+    outcome = service.transfer(
+        "11111111-1111-4111-8111-111111111111",
+        "claude",
+        TransferOptions(target_harness="antigravity"),
+    )
+    assert outcome.verification.verified is True
+    # H10: imported_memories.md is ALWAYS materialized inside session-scoped brain/<id>/ even when sync_memories=False.
+    assert (app_home / "brain" / outcome.target_session_id / "imported_memories.md").is_file()
+    with closing(sqlite3.connect(str(sum_db))) as conn:
+        ids = {str(r[0]) for r in conn.execute("SELECT conversation_id FROM conversation_summaries").fetchall()}
+    assert "wal-preexisting-1" in ids
+    assert outcome.target_session_id in ids
+    assert list(cli_home.glob("*.rehitch-bak-*")) == []
+
+    # C5: Now switch back to WAL and corrupt jetbox_summaries_proto.pb to verify WAL rollback leaves zero corruption.
+    with closing(sqlite3.connect(str(sum_db))) as conn:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute(
+            "INSERT INTO conversation_summaries (conversation_id, title, preview, step_count) VALUES (?, ?, ?, ?)",
+            ("wal-before-rollback", "Before Rollback", "p", 1),
+        )
+        conn.commit()
+    (cli_home / "jetbox_summaries_proto.pb").write_bytes(b"\x0a\x10truncated")
+    with pytest.raises(CorruptSessionError):
+        service.transfer(
+            "11111111-1111-4111-8111-111111111111",
+            "claude",
+            TransferOptions(target_harness="antigravity"),
+        )
+    with closing(sqlite3.connect(str(sum_db))) as conn:
+        after_ids = {str(r[0]) for r in conn.execute("SELECT conversation_id FROM conversation_summaries").fetchall()}
+    assert "wal-before-rollback" in after_ids
+    assert list(cli_home.glob("*.rehitch-bak-*")) == []
+
+
+def test_antigravity_visible_thinking_native_tool_popping_resolved_sort_and_jetski_cwd(
+    tmp_path: Path,
+) -> None:
+    from rehitch.adapters.harnesses.antigravity.brain_io import read_brain_artifacts
+    from rehitch.adapters.harnesses.antigravity.knowledge_reader import read_knowledge_memories
+
+    cli_home, app_home, db_path = _build_native_antigravity_store(tmp_path)
+
+    # C6 & C7: Planner field 3 visible thinking + field 7 call followed by native step_type=8 (view_file).
+    call_native = field_text(1, "native-c1") + field_text(2, "view_file") + field_text(3, '{"path":"src/auth.py"}')
+    planner_step = (
+        field_varint(1, 15)
+        + field_varint(4, 3)
+        + field_bytes(
+            20,
+            field_text(1, "Inspecting auth file.")
+            + field_text(3, "Visible field-3 thought trace")
+            + field_bytes(9, b"FAKE_GEMINI_THOUGHT_SIG_NATIVE")
+            + field_bytes(7, call_native),
+        )
+    )
+    view_step = (
+        field_varint(1, 8)
+        + field_varint(4, 3)
+        + field_bytes(12, field_text(2, "src/auth.py") + field_text(8, "def auth(): pass"))
+    )
+    final_step = field_varint(1, 15) + field_varint(4, 3) + field_bytes(20, field_text(1, "Done checking."))
+    with closing(sqlite3.connect(str(db_path))) as conn:
+        conn.executemany(
+            "INSERT INTO steps (idx, step_type, status, has_subtrajectory, metadata, step_payload, step_format) "
+            "VALUES (?, ?, 3, 0, ?, ?, 0)",
+            [(10, 15, None, planner_step), (11, 8, field_bytes(4, call_native), view_step), (12, 15, None, final_step)],
+        )
+        conn.commit()
+
+    # C8: task.md.resolved.10 must beat .resolved.9 and ignore .resolved.10.metadata.json.
+    brain_dir = app_home / "brain" / CONV_ID
+    (brain_dir / "task.md.resolved.9").write_text("- [ ] Older task rev 9\n", encoding="utf-8")
+    (brain_dir / "task.md.resolved.10").write_text("- [x] Winning task rev 10\n", encoding="utf-8")
+    (brain_dir / "task.md.resolved.10.metadata.json").write_text('{"rev": 10}', encoding="utf-8")
+
+    arts = read_brain_artifacts(app_home, CONV_ID)
+    task_arts = [a for a in arts if a.artifact_kind == "task_checklist"]
+    assert len(task_arts) == 1
+    assert "Winning task rev 10" in task_arts[0].content
+    assert '"rev"' not in task_arts[0].content
+
+    adapter = AntigravityAdapter(antigravity_cli_home=cli_home, antigravity_home=app_home)
+    session = adapter.read_session(str(db_path))
+    # C6: Visible field-3 thinking preserved; signature stripped.
+    assert any(
+        isinstance(ev, ReasoningSummaryEvent)
+        and "Visible field-3 thought trace" in ev.summary_text
+        and ev.opaque_signature_omitted
+        for ev in session.events
+    )
+    # C7: Native step 8 popped pending_calls -> zero false incomplete_tool_call markers!
+    assert not any(
+        isinstance(ev, ToolExchangeEvent) and ev.provenance.native_record_type == "incomplete_tool_call"
+        for ev in session.events
+    )
+
+    # H10: knowledge_reader returns [] on cwd=None and never substring-matches 'app' inside 'wrapper'.
+    assert read_knowledge_memories(app_home, None, CONV_ID) == []
+    ki_dir = app_home / "knowledge" / "wrapper_item"
+    (ki_dir / "artifacts").mkdir(parents=True, exist_ok=True)
+    (ki_dir / "metadata.json").write_text(
+        json.dumps({"title": "Wrapper Notes", "references": [{"type": "repository", "value": "/work/wrapper"}]}),
+        encoding="utf-8",
+    )
+    (ki_dir / "artifacts" / "note.md").write_text("Wrapper secret", encoding="utf-8")
+    assert all(m.title != "Wrapper Notes" for m in read_knowledge_memories(app_home, "/work/app", CONV_ID))
+
+    # C1 & H10: Sibling jetski/brain transcript is discovered and matched under cwd_filter.
+    jetski_dir = app_home.parent / "jetski" / "brain" / "99999999-9999-4999-8999-999999999999" / ".system_generated" / "logs"
+    jetski_dir.mkdir(parents=True, exist_ok=True)
+    (jetski_dir / "transcript.jsonl").write_text(
+        json.dumps({"type": "user", "cwd": "/workspace/jetski-proj", "text": "Hello Jetski", "timestamp": "2026-12-07T12:00:00Z"})
+        + "\n"
+        + json.dumps({"type": "assistant", "text": "Jetski reply", "timestamp": "2026-12-07T12:00:05Z"})
+        + "\n",
+        encoding="utf-8",
+    )
+    jetski_listed = adapter.list_sessions(cwd_filter="/workspace/jetski-proj/")
+    assert any(d.session_id == "99999999-9999-4999-8999-999999999999" for d in jetski_listed)

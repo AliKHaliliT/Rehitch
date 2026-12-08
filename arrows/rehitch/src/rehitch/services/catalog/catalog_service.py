@@ -1,5 +1,6 @@
 from collections.abc import Sequence
 
+from rehitch.core.logging import get_package_logger
 from rehitch.domain.interfaces import ICatalogStore, IHarnessAdapter
 from rehitch.domain.schemas.provenance import HarnessId
 from rehitch.domain.schemas.sessions import SessionDescriptor
@@ -53,12 +54,13 @@ class CatalogService:
 
         self._store = store
         self._adapters = tuple(adapters)
+        self._logger = get_package_logger("services.catalog")
 
     def refresh(self, cwd_filter: str | None = None) -> dict[HarnessId, int]:
 
         """
 
-        Refresh cached descriptors from all registered adapters without reading message bodies.
+        Refresh cached descriptors from all registered adapters with per-adapter fault isolation.
 
 
         Parameters
@@ -80,9 +82,17 @@ class CatalogService:
         """
 
         counts: dict[HarnessId, int] = {}
+        prune_fn = getattr(self._store, "prune_missing", None)
         for adapter in self._adapters:
-            descriptors = adapter.list_sessions(cwd_filter=cwd_filter)
-            counts[adapter.harness_id()] = self._store.upsert_descriptors(descriptors)
+            hid = adapter.harness_id()
+            try:
+                descriptors = adapter.list_sessions(cwd_filter=cwd_filter)
+                counts[hid] = self._store.upsert_descriptors(descriptors)
+                if cwd_filter is None and callable(prune_fn):
+                    prune_fn(hid, {d.session_id for d in descriptors})
+            except Exception as exc:
+                self._logger.warning("Skipping catalog refresh for harness '%s': %s", hid, exc)
+                counts[hid] = 0
         return counts
 
     def search(

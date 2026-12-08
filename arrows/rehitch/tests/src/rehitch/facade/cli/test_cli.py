@@ -181,3 +181,195 @@ def test_cli_subcommands_json_and_exit_codes(tmp_path: Path, capsys: object) -> 
     verify_engine = _build_cli_engine(tmp_path / "verify", _BrokenTargetAdapter("codex", "verify", tmp_path))
     assert cli_main(["transfer", "11111111-1111-4111-8111-111111111111", "--to", "codex"], engine=verify_engine) == 4
     _ = capsys, json
+
+
+def test_cli_inspect_latest_cwd_override_and_default_launcher(tmp_path: Path) -> None:
+    import sys
+
+    import pytest
+
+    from rehitch.domain.exceptions import RehitchError
+    from rehitch.facade.cli.cli import _default_launcher
+
+    engine = _build_cli_engine(tmp_path)
+
+    # C4: `rehitch inspect --latest` succeeds; missing both or supplying both exits 2.
+    assert cli_main(["inspect", "--latest", "--json"], engine=engine) == 0
+    assert cli_main(["inspect"], engine=engine) == 2
+    assert cli_main(["inspect", "11111111-1111-4111-8111-111111111111", "--latest"], engine=engine) == 2
+
+    # Flag validation: both target and --latest, non-positive --limit / --max-tokens exit 2.
+    assert cli_main(["transfer", "11111111-1111-4111-8111-111111111111", "--latest", "--to", "codex"], engine=engine) == 2
+    assert cli_main(["list", "--limit", "0"], engine=engine) == 2
+    assert cli_main(["transfer", "--latest", "--to", "codex", "--max-tokens", "0"], engine=engine) == 2
+
+    # C1: `rehitch transfer <explicit-id> --to codex --cwd /other/dir` succeeds and records effective_cwd.
+    assert (
+        cli_main(
+            [
+                "transfer",
+                "11111111-1111-4111-8111-111111111111",
+                "--from",
+                "claude",
+                "--to",
+                "codex",
+                "--cwd",
+                "/workspace/moved-target",
+                "--json",
+            ],
+            engine=engine,
+        )
+        == 0
+    )
+
+    # Root `--launch` before `transfer` subcommand is NOT shadowed by subparser default.
+    pre_launched: list[str] = []
+
+    def _capture_launch(cmd: str) -> int:
+        pre_launched.append(cmd)
+        return 0
+
+    assert (
+        cli_main(
+            ["--launch", "transfer", "11111111-1111-4111-8111-111111111111", "--to", "codex"],
+            engine=engine,
+            launcher=_capture_launch,
+        )
+        == 0
+    )
+    assert pre_launched and pre_launched[0].startswith("codex resume ")
+
+    # C3: `_default_launcher` executes compound `&&` commands, respects quoted paths with spaces, passes `cwd`,
+    # and raises `RehitchError` cleanly for missing binaries.
+    work_dir = tmp_path / "launch work dir"
+    work_dir.mkdir()
+    marker_file = work_dir / "ran with spaces.txt"
+    py_exe = sys.executable
+    py_quoted = f'"{py_exe}"' if " " in py_exe else py_exe
+    cmd = (
+        f'{py_quoted} -c "import pathlib; pathlib.Path(\'step1.ok\').write_text(\'1\')"'
+        f' && {py_quoted} -c "import pathlib, sys; pathlib.Path(sys.argv[1]).write_text(\'2\')" "{marker_file}"'
+    )
+    assert _default_launcher(cmd, cwd=str(work_dir)) == 0
+    assert (work_dir / "step1.ok").read_text(encoding="utf-8") == "1"
+    assert marker_file.read_text(encoding="utf-8") == "2"
+
+    with pytest.raises(RehitchError):
+        _default_launcher("nonexistent_rehitch_binary_xyz_999 --resume abc")
+
+
+def test_cli_prioritization_ambiguous_candidates_unregistered_harness_and_opencode_picker(
+    tmp_path: Path,
+    capsys: object,
+) -> None:
+    import sqlite3
+    from contextlib import closing
+
+    import pytest
+
+    from rehitch.domain.exceptions import SessionNotFoundError
+
+    engine = _build_cli_engine(tmp_path)
+
+    # H12: `list_sessions(prioritize_cwd=..., limit=1)` prioritizes matching workspace BEFORE slicing `[:limit]`.
+    other_proj = tmp_path / "claude" / "projects" / "-workspace-newer-other"
+    other_proj.mkdir(parents=True, exist_ok=True)
+    other_sid = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
+    (other_proj / f"{other_sid}.jsonl").write_text(
+        json.dumps(
+            {
+                "type": "user",
+                "uuid": "u-new",
+                "parentUuid": None,
+                "sessionId": other_sid,
+                "cwd": "/workspace/newer-other",
+                "timestamp": "2027-01-01T00:00:00.000Z",
+                "message": {"role": "user", "content": "Newer foreign session"},
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    prioritized = engine.list_sessions(harness="claude", limit=1, prioritize_cwd="/workspace/demo/")
+    assert len(prioritized) == 1
+    assert prioritized[0].session_id == "11111111-1111-4111-8111-111111111111"
+
+    # H14: Unregistered harness raises SessionNotFoundError instead of falling back to all adapters.
+    partial_engine = RehitchEngine(
+        config=RehitchConfig(),
+        adapters={},
+        store_paths={},
+        catalog_store=engine._catalog_store,
+        catalog_service=engine._catalog_service,
+        transfer_service=engine._transfer_service,
+        skill_installer=engine._skill_installer,
+    )
+    with pytest.raises(SessionNotFoundError):
+        partial_engine.list_sessions(harness="claude")
+
+    # H14: AmbiguousSessionError displays candidate IDs on stderr.
+    dup1 = other_proj / "dddddddd-1111-4ddd-8ddd-111111111111.jsonl"
+    dup2 = other_proj / "dddddddd-2222-4ddd-8ddd-222222222222.jsonl"
+    for p, sid in ((dup1, "dddddddd-1111-4ddd-8ddd-111111111111"), (dup2, "dddddddd-2222-4ddd-8ddd-222222222222")):
+        p.write_text(
+            json.dumps(
+                {
+                    "type": "user",
+                    "uuid": "u1",
+                    "parentUuid": None,
+                    "sessionId": sid,
+                    "cwd": "/workspace/demo",
+                    "timestamp": "2026-12-07T09:00:00.000Z",
+                    "message": {"role": "user", "content": "Hi"},
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+    _ = capsys.readouterr()  # type: ignore[attr-defined]
+    amb_rc = cli_main(["inspect", "dddddddd"], engine=engine)
+    assert amb_rc == 1
+    captured = capsys.readouterr()  # type: ignore[attr-defined]
+    assert "dddddddd-1111-4ddd-8ddd-111111111111" in captured.err
+    assert "dddddddd-2222-4ddd-8ddd-222222222222" in captured.err
+
+    # C2: Interactive picker selects an OpenCode SQLite `opencode.db#ses_...` session and transfers it cleanly.
+    oc_db = tmp_path / "opencode" / "opencode.db"
+    oc_db.parent.mkdir(parents=True, exist_ok=True)
+    with closing(sqlite3.connect(str(oc_db))) as conn:
+        conn.executescript(
+            """
+            CREATE TABLE session_v2 (id TEXT PRIMARY KEY, parent_id TEXT, directory TEXT, title TEXT, time_created INTEGER, time_updated INTEGER, data TEXT);
+            CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, time_created INTEGER, data TEXT NOT NULL);
+            """
+        )
+        conn.execute(
+            "INSERT INTO session_v2 VALUES ('ses_picker_sql', NULL, '/workspace/demo', 'SQLite Picker Session', 1796637600000, 1796637690000, ?)",
+            (json.dumps({"location": {"type": "directory", "path": "/workspace/demo"}}),),
+        )
+        conn.execute(
+            "INSERT INTO session_message VALUES ('mp1', 'ses_picker_sql', 1796637600000, ?)",
+            (json.dumps({"id": "mp1", "type": "user", "time": {"created": 1796637600000}, "text": "From SQLite picker"}),),
+        )
+        conn.execute(
+            "INSERT INTO session_message VALUES ('mp2', 'ses_picker_sql', 1796637610000, ?)",
+            (
+                json.dumps(
+                    {
+                        "id": "mp2",
+                        "type": "assistant",
+                        "time": {"created": 1796637610000},
+                        "model": {"id": "opencode-sonnet", "providerID": "anthropic"},
+                        "content": [{"type": "text", "text": "Picker reply."}],
+                    }
+                ),
+            ),
+        )
+        conn.commit()
+    rc_sql_pick = cli_main(
+        [],
+        engine=engine,
+        picker=lambda rows, _cwd: (next(r for r in rows if r.session_id == "ses_picker_sql"), "claude"),
+        is_tty=True,
+    )
+    assert rc_sql_pick == 0

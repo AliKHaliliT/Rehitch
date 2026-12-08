@@ -1,4 +1,4 @@
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class RehitchConfig(BaseModel):
@@ -38,10 +38,10 @@ class RehitchConfig(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    max_source_bytes: int = 268_435_456
-    max_record_bytes: int = 67_108_864
-    max_records: int = 100_000
-    default_search_limit: int = 25
+    max_source_bytes: int = Field(default=268_435_456, gt=0)
+    max_record_bytes: int = Field(default=67_108_864, gt=0)
+    max_records: int = Field(default=100_000, gt=0)
+    default_search_limit: int = Field(default=25, gt=0)
     max_tokens_by_harness: dict[str, int] = Field(
         default_factory=lambda: {
             "claude": 160_000,
@@ -50,6 +50,14 @@ class RehitchConfig(BaseModel):
             "opencode": 160_000,
         }
     )
+
+    @field_validator("max_tokens_by_harness")
+    @classmethod
+    def _validate_positive_budgets(cls, value: dict[str, int]) -> dict[str, int]:
+        for harness, budget in value.items():
+            if budget <= 0:
+                raise ValueError(f"Token budget for '{harness}' must be positive, got {budget}.")
+        return dict(value)
 
     def budget_for(self, harness_id: str) -> int:
 
