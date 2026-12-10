@@ -283,7 +283,7 @@ def test_active_compaction_fit_preserves_latest_llm_summary_for_non_replay_targe
 
 def test_tier3_eviction_retains_prior_native_compaction_summary(tmp_path: Path) -> None:
     journal = FileTransactionJournal(tmp_path / "archives")
-    big = "payload " * 300
+    big = "payload " * 600
     events: list[TimelineEvent] = [
         UserMessageEvent(text="Turn 0 start", turn_index=0, provenance=_ref(0)),
         AssistantMessageEvent(text="Turn 0 ok", turn_index=0, provenance=_ref(1)),
@@ -384,3 +384,42 @@ def test_giant_single_turn_tool_output_is_archived_and_bounded(tmp_path: Path) -
     t1_tool = next(ev for ev in fitted_m.events if isinstance(ev, ToolExchangeEvent))
     assert archive_m in t1_tool.output_text
     assert len(t1_tool.output_text) < len(giant_log)
+
+
+def test_giant_english_prose_tool_output_shrinks_within_budget(tmp_path: Path) -> None:
+    journal = FileTransactionJournal(tmp_path / "archives")
+    prose_paragraph = (
+        "Documentation explains how offline transfers preserve chronological provenance across "
+        "every supported local coding harness without calling external network services.\n"
+    )
+    giant_prose = "PROSE_HEAD\n" + (prose_paragraph * 500) + "PROSE_TAIL"
+    session = CanonicalSession(
+        session_id="giant-prose",
+        source_harness="claude",
+        source_path="/workspace/giant-prose.jsonl",
+        source_sha256="2" * 64,
+        events=(
+            UserMessageEvent(text="Read documentation", turn_index=0, provenance=_ref(0)),
+            ToolExchangeEvent(
+                call_id="call_prose",
+                tool_name="Read",
+                source_harness="claude",
+                arguments_json='{"file_path":"docs/GUIDE.md"}',
+                output_text=giant_prose,
+                turn_index=0,
+                provenance=_ref(1),
+            ),
+            AssistantMessageEvent(text="Summarized the guide.", turn_index=0, provenance=_ref(2)),
+        ),
+        raw_record_count=3,
+    )
+
+    fitted, archive_path, est = fit_to_target_window(session, max_tokens=1_000, journal=journal)
+    journal.commit()
+
+    assert archive_path is not None
+    assert est <= 1_000
+    tool_ev = next(ev for ev in fitted.events if isinstance(ev, ToolExchangeEvent))
+    assert "PROSE_HEAD" in tool_ev.output_text
+    assert "PROSE_TAIL" in tool_ev.output_text
+    assert archive_path in tool_ev.output_text

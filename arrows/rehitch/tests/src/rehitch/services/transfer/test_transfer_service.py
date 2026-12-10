@@ -609,7 +609,7 @@ def test_model_aware_budget_supports_1m_claude_and_gemini_in_opencode(tmp_path: 
     dst_dir = tmp_path / "dst_1m"
     src_dir.mkdir()
     ref = ProvenanceRef(source_harness="claude", source_session_id="m1-large", record_index=0)
-    large_body = "x" * 700_000
+    large_body = "word " * 175_000
     session_1m = CanonicalSession(
         session_id="m1-large",
         source_harness="claude",
@@ -655,7 +655,7 @@ def test_antigravity_default_budget_stays_safe_for_200k_models_unless_overridden
     dst_dir = tmp_path / "dst_agy_safe"
     src_dir.mkdir()
     ref = ProvenanceRef(source_harness="claude", source_session_id="agy-175k", record_index=0)
-    large_turn = "w" * 700_000
+    large_turn = "word " * 175_000
     session = CanonicalSession(
         session_id="agy-175k",
         source_harness="claude",

@@ -65,7 +65,7 @@ rehitch/
 │       ├── services/           # Business logic orchestration
 │       │   ├── catalog/        # Metadata refresh and query orchestration
 │       │   ├── formatting/     # Base64url XML provenance codec and cross-harness tool prefixing
-│       │   ├── normalization/  # Settled turn-boundary trimmer and offline overflow window fitter
+│       │   ├── normalization/  # Settled turn-boundary trimmer, offline token estimator, and window fitter
 │       │   └── transfer/       # Atomic transfer pipeline and read-back parity verifier
 │       │
 │       ├── adapters/           # Concrete IO and harness implementations

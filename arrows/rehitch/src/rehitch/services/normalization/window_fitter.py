@@ -14,6 +14,10 @@ from rehitch.domain.schemas.events import (
 from rehitch.domain.schemas.memories import MemorySnapshotEvent
 from rehitch.domain.schemas.sessions import CanonicalSession
 from rehitch.services.formatting import format_rehitch_event
+from rehitch.services.normalization.token_estimator import (
+    estimate_event_tokens,
+    estimate_text_tokens,
+)
 
 _PATH_ARG_KEYS = frozenset(
     {
@@ -31,50 +35,6 @@ _PATH_ARG_KEYS = frozenset(
         "notebook_path",
     }
 )
-
-
-def _serialized_text_bytes(event: TimelineEvent) -> int:
-    if isinstance(event, UserMessageEvent) and event.attachments:
-        stripped_user = event.model_copy(update={"attachments": ()})
-        return len(stripped_user.model_dump_json().encode("utf-8"))
-    if isinstance(event, ToolExchangeEvent) and event.output_attachments:
-        stripped_tool = event.model_copy(update={"output_attachments": ()})
-        return len(stripped_tool.model_dump_json().encode("utf-8"))
-    return len(event.model_dump_json().encode("utf-8"))
-
-
-def estimate_event_tokens(event: TimelineEvent) -> int:
-
-    """
-
-    Estimate target context tokens consumed by one canonical timeline event.
-
-
-    Parameters
-    ----------
-    event : TimelineEvent
-        Canonical timeline event to measure offline.
-
-
-    Returns
-    -------
-    tokens : int
-        Conservative token count derived from non-binary UTF-8 byte length plus 512 per attachment.
-
-
-    Raises
-    ------
-    None.
-
-    """
-
-    raw_bytes = _serialized_text_bytes(event)
-    tokens = max(1, raw_bytes // 4) + 8
-    if isinstance(event, UserMessageEvent):
-        tokens += 512 * len(event.attachments)
-    elif isinstance(event, ToolExchangeEvent):
-        tokens += 512 * len(event.output_attachments)
-    return tokens
 
 
 def _markdown_fence(body: str) -> str:
@@ -264,7 +224,9 @@ def _shrink_field_in_place(
         raw = ev.output_text if isinstance(ev, ToolExchangeEvent) else getattr(ev, "text", "")
         if not isinstance(raw, str) or len(raw) <= _MIN_TRUNCATE_SOURCE_CHARS:
             continue
-        excess_chars = (total - max_tokens) * 4 + 64
+        raw_tok = max(1, estimate_text_tokens(raw))
+        chars_per_token = max(2.0, (len(raw) / raw_tok) * 1.1)
+        excess_chars = int((total - max_tokens) * chars_per_token) + 128
         target_chars = max(256, len(raw) - excess_chars)
         shortened = _truncate_middle_text(raw, target_chars, marker)
         if len(shortened) >= len(raw):
