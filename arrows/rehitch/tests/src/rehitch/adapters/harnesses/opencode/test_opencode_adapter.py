@@ -452,3 +452,83 @@ def test_opencode_cli_version_gate_rollback_delete_and_no_primary_model(tmp_path
     report = verify_round_trip(no_primary, re_read, "opencode")
     assert report.verified is True
     journal.commit()
+
+
+def test_opencode_shared_db_bounds_per_session_not_whole_database(tmp_path: Path) -> None:
+    import pytest
+
+    from rehitch.domain.exceptions import CorruptSessionError
+
+    db_path = tmp_path / "large_shared_opencode.db"
+    with closing(sqlite3.connect(str(db_path))) as conn:
+        conn.executescript(
+            """
+            CREATE TABLE session_v2 (id TEXT PRIMARY KEY, parent_id TEXT, directory TEXT, title TEXT, time_created INTEGER, time_updated INTEGER, data TEXT);
+            CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, time_created INTEGER, data TEXT NOT NULL);
+            CREATE TABLE session (id TEXT PRIMARY KEY, directory TEXT, title TEXT, time_created INTEGER, time_updated INTEGER);
+            CREATE TABLE message (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, data TEXT NOT NULL);
+            CREATE TABLE part (id TEXT PRIMARY KEY, message_id TEXT NOT NULL, session_id TEXT NOT NULL, data TEXT NOT NULL);
+            """
+        )
+        for idx in range(6):
+            sid = f"ses_bulky_{idx}"
+            conn.execute(
+                "INSERT INTO session_v2 VALUES (?, NULL, '/workspace/demo', ?, 1796637600000, 1796637610000, ?)",
+                (sid, f"Bulky {idx}", json.dumps({"location": {"type": "directory", "path": "/workspace/demo"}})),
+            )
+            conn.execute(
+                "INSERT INTO session_message VALUES (?, ?, 1796637600000, ?)",
+                (f"m_bulk_{idx}", sid, json.dumps({"id": f"m_bulk_{idx}", "type": "user", "text": "X" * 12_000})),
+            )
+        conn.execute(
+            "INSERT INTO session_v2 VALUES ('ses_small_ok', NULL, '/workspace/demo', 'Small OK', 1796637620000, 1796637630000, ?)",
+            (json.dumps({"location": {"type": "directory", "path": "/workspace/demo"}}),),
+        )
+        conn.execute(
+            "INSERT INTO session_message VALUES ('m_small_1', 'ses_small_ok', 1796637620000, ?)",
+            (json.dumps({"id": "m_small_1", "type": "user", "text": "Tiny session"}),),
+        )
+        conn.execute(
+            "INSERT INTO session VALUES ('ses_v1_small', '/workspace/demo', 'V1 Small', 1796637600000, 1796637610000)"
+        )
+        conn.execute(
+            "INSERT INTO message VALUES ('mv1_1', 'ses_v1_small', ?)",
+            (json.dumps({"id": "mv1_1", "role": "user", "time": {"created": 1796637600000}}),),
+        )
+        conn.execute(
+            "INSERT INTO part VALUES ('pv1_1', 'mv1_1', 'ses_v1_small', ?)",
+            (json.dumps({"type": "text", "text": "Small legacy"}),),
+        )
+        conn.execute(
+            "INSERT INTO session VALUES ('ses_v1_huge', '/workspace/demo', 'V1 Huge', 1796637600000, 1796637610000)"
+        )
+        conn.execute(
+            "INSERT INTO message VALUES ('mv1_h', 'ses_v1_huge', ?)",
+            (json.dumps({"id": "mv1_h", "role": "user", "time": {"created": 1796637600000}}),),
+        )
+        conn.execute(
+            "INSERT INTO part VALUES ('pv1_h', 'mv1_h', 'ses_v1_huge', ?)",
+            (json.dumps({"type": "text", "text": "Y" * 12_000}),),
+        )
+        conn.commit()
+
+    # Entire shared DB (~90 KB) is much larger than max_source_bytes (10_000).
+    assert db_path.stat().st_size > 10_000
+    adapter = OpenCodeAdapter(
+        opencode_db_path=db_path,
+        bundles_dir=tmp_path / "bundles_cap",
+        config=RehitchConfig(max_source_bytes=10_000),
+        cli_bridge=_FakeOpenCodeBridge(None),
+    )
+    listed = {d.session_id for d in adapter.list_sessions()}
+    assert {"ses_small_ok", "ses_v1_small", "ses_bulky_0"} <= listed
+
+    small = adapter.read_session(f"{db_path}#ses_small_ok")
+    assert small.title == "Small OK"
+    small_v1 = adapter.read_session(f"{db_path}#ses_v1_small")
+    assert small_v1.title == "V1 Small"
+
+    with pytest.raises(CorruptSessionError):
+        adapter.read_session(f"{db_path}#ses_bulky_0")
+    with pytest.raises(CorruptSessionError):
+        adapter.read_session(f"{db_path}#ses_v1_huge")

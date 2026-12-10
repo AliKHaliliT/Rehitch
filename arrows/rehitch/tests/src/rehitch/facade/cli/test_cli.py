@@ -373,3 +373,59 @@ def test_cli_prioritization_ambiguous_candidates_unregistered_harness_and_openco
         is_tty=True,
     )
     assert rc_sql_pick == 0
+
+
+def test_cli_source_limit_override_flags(tmp_path: Path) -> None:
+    from rehitch.facade.cli.parser import parse_args
+
+    engine = _build_cli_engine(tmp_path)
+
+    assert (
+        cli_main(
+            [
+                "transfer",
+                "--latest",
+                "--to",
+                "codex",
+                "--dry-run",
+                "--max-source-bytes",
+                "536870912",
+                "--max-records",
+                "250000",
+            ],
+            engine=engine,
+        )
+        == 0
+    )
+    assert cli_main(["--max-source-bytes", "400000000", "inspect", "--latest", "--json"], engine=engine) == 0
+    assert cli_main(["transfer", "--latest", "--to", "codex", "--max-source-bytes", "0"], engine=engine) == 2
+    assert cli_main(["inspect", "--latest", "--max-records", "-5"], engine=engine) == 2
+
+    args_sub = parse_args(
+        ["transfer", "--latest", "--to", "codex", "--max-source-bytes", "536870912", "--max-records", "250000"]
+    )
+    assert args_sub.max_source_bytes == 536_870_912
+    assert args_sub.max_records == 250_000
+
+    args_root = parse_args(["--max-source-bytes", "400000000", "inspect", "--latest"])
+    assert args_root.max_source_bytes == 400_000_000
+
+    # Real CLI engine creation without injected engine applies --max-source-bytes cap on a file path.
+    sample_jsonl = tmp_path / "tiny_sample.jsonl"
+    sample_jsonl.write_text(
+        json.dumps(
+            {
+                "type": "user",
+                "uuid": "u1",
+                "parentUuid": None,
+                "sessionId": "tiny-cli-cap",
+                "cwd": "/workspace/demo",
+                "timestamp": "2026-12-07T09:00:00.000Z",
+                "message": {"role": "user", "content": "A" * 500},
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    assert cli_main(["inspect", str(sample_jsonl), "--max-source-bytes", "100"]) == 1
+    assert cli_main(["inspect", str(sample_jsonl), "--max-source-bytes", "5000", "--json"]) == 0

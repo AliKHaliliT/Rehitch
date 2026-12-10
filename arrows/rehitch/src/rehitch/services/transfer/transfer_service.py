@@ -41,6 +41,31 @@ _PROVENANCE_KINDS = (
     "memory_snapshot",
     "interrupted_turn",
 )
+_NATIVE_COMPACTION_REPLAY_TARGETS: frozenset[HarnessId] = frozenset({"claude", "opencode"})
+
+
+def _active_model(session: CanonicalSession) -> str | None:
+    for ev in reversed(session.events):
+        if isinstance(ev, StateSwitchEvent) and ev.switch_type == "model" and ev.new_value:
+            return ev.new_value
+        if isinstance(ev, AssistantMessageEvent) and ev.model:
+            return ev.model
+    return session.primary_model
+
+
+def _resolve_target_budget(
+    target_adapter: IHarnessAdapter,
+    config: RehitchConfig,
+    session: CanonicalSession,
+    options: TransferOptions,
+) -> int:
+    if options.max_tokens is not None:
+        return options.max_tokens
+    adapter_default = target_adapter.default_token_budget()
+    harness = target_adapter.harness_id()
+    if adapter_default == config.budget_for(harness):
+        return config.budget_for(harness, model=_active_model(session))
+    return adapter_default
 
 
 def _utc_now_rfc3339() -> str:
@@ -464,15 +489,17 @@ class TransferService:
         bounded_session, trimmed_count = normalize_turn_boundary(
             raw_session, exclude_current_turn=options.exclude_current_turn
         )
-        budget = (
-            options.max_tokens
-            if options.max_tokens is not None
-            else target_adapter.default_token_budget()
-        )
+        budget = _resolve_target_budget(target_adapter, self._config, bounded_session, options)
+        native_replay = target_adapter.harness_id() in _NATIVE_COMPACTION_REPLAY_TARGETS
         effective_cwd = options.cwd_override or raw_session.cwd
         journal = self._journal_factory()
         try:
-            fitted, archive_path, est_tokens = fit_to_target_window(bounded_session, budget, journal)
+            fitted, archive_path, est_tokens = fit_to_target_window(
+                bounded_session,
+                budget,
+                journal,
+                native_compaction_replay=native_replay,
+            )
             origin = OriginStamp(
                 source_harness=raw_session.source_harness,
                 source_session_id=raw_session.session_id,

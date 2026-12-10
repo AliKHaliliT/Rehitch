@@ -80,20 +80,23 @@ def _extract_parent_id(row_map: Mapping[str, object], info: Mapping[str, object]
     return str(parent).strip() if isinstance(parent, str) and parent.strip() else None
 
 
-def _open_readonly(db_path: Path, max_source_bytes: int = MAX_SOURCE_BYTES) -> sqlite3.Connection:
+def _raw_field_bytes(raw: object) -> int:
+    if isinstance(raw, bytes):
+        return len(raw)
+    if isinstance(raw, str):
+        return len(raw.encode("utf-8"))
+    return 0
+
+
+def _open_readonly(db_path: Path) -> sqlite3.Connection:
     if db_path.is_symlink():
         raise CorruptSessionError(f"Refusing symlinked OpenCode SQLite DB: {db_path}")
     if not db_path.is_file():
         raise CorruptSessionError(f"Missing OpenCode SQLite DB: {db_path}")
-    total_size = db_path.stat().st_size
     for suffix in ("-wal", "-shm"):
         side = db_path.with_name(db_path.name + suffix)
         if side.is_symlink():
             raise CorruptSessionError(f"Refusing symlinked OpenCode SQLite sidecar: {side}")
-        if side.is_file() and suffix == "-wal":
-            total_size += side.stat().st_size
-    if total_size > max_source_bytes:
-        raise CorruptSessionError(f"OpenCode SQLite DB exceeds size limit: {db_path}")
     try:
         return sqlite3.connect(_ro_sqlite_uri(db_path), uri=True, timeout=5)
     except sqlite3.Error as exc:
@@ -130,7 +133,7 @@ def list_opencode_db_sessions(
     cwd_filter : str | None
         Optional workspace directory filter.
     max_source_bytes : int
-        Maximum permitted database byte size including WAL sidecar.
+        Maximum permitted byte size for any single session metadata payload row.
 
 
     Returns
@@ -151,12 +154,14 @@ def list_opencode_db_sessions(
     seen_ids: set[str] = set()
     byte_size = db_path.stat().st_size
     try:
-        with closing(_open_readonly(db_path, max_source_bytes=max_source_bytes)) as conn:
+        with closing(_open_readonly(db_path)) as conn:
             tables = _table_names(conn)
             for table in ("session_v2", "session"):
                 if table not in tables:
                     continue
-                for desc in _list_table_rows(conn, db_path, table, byte_size, cwd_filter):
+                for desc in _list_table_rows(
+                    conn, db_path, table, byte_size, cwd_filter, max_source_bytes
+                ):
                     if desc.session_id not in seen_ids:
                         descriptors.append(desc)
                         seen_ids.add(desc.session_id)
@@ -172,14 +177,17 @@ def _list_table_rows(
     table: str,
     byte_size: int,
     cwd_filter: str | None,
+    max_source_bytes: int,
 ) -> list[SessionDescriptor]:
     cols = _table_columns(conn, table)
     if "id" not in cols:
         return []
-    rows = conn.execute(f"SELECT {', '.join(cols)} FROM {table}").fetchall()  # noqa: S608  # validated columns from PRAGMA table_info
+    cursor = conn.execute(f"SELECT {', '.join(cols)} FROM {table}")  # noqa: S608  # validated columns from PRAGMA table_info
     descriptors: list[SessionDescriptor] = []
-    for raw in rows:
+    for raw in cursor:
         row_map = dict(zip(cols, raw, strict=True))
+        if _raw_field_bytes(row_map.get("data")) > max_source_bytes:
+            continue
         info = _try_decode_json_map(row_map.get("data"))
         session_id = str(row_map["id"])
         cwd = _extract_location_cwd(info, row_map)
@@ -228,24 +236,32 @@ def _load_v2_messages(
     conn: sqlite3.Connection,
     session_id: str,
     max_records: int,
-) -> list[dict[str, object]]:
+    max_source_bytes: int,
+) -> tuple[list[dict[str, object]], int]:
     m_cols = _table_columns(conn, "session_message")
     order_col = "time_created ASC, rowid ASC" if "time_created" in m_cols else "rowid ASC"
-    m_rows = conn.execute(
+    cursor = conn.execute(
         f"SELECT {', '.join(m_cols)} FROM session_message WHERE session_id = ? ORDER BY {order_col}",  # noqa: S608  # validated columns
         (session_id,),
-    ).fetchall()
-    if len(m_rows) > max_records:
-        raise CorruptSessionError("OpenCode DB message count exceeds safety limit.")
+    )
     messages: list[dict[str, object]] = []
-    for raw in m_rows:
+    row_count = 0
+    consumed_bytes = 0
+    for raw in cursor:
+        row_count += 1
+        if row_count > max_records:
+            raise CorruptSessionError("OpenCode DB message count exceeds safety limit.")
         mmap = dict(zip(m_cols, raw, strict=True))
-        parsed = _decode_json_field(mmap.get("data"))
+        raw_data = mmap.get("data")
+        consumed_bytes += _raw_field_bytes(raw_data)
+        if consumed_bytes > max_source_bytes:
+            raise CorruptSessionError("OpenCode session payload exceeds maximum source size limit.")
+        parsed = _decode_json_field(raw_data)
         if isinstance(parsed, Mapping):
             msg = dict(parsed)
             msg.setdefault("id", str(mmap.get("id") or f"msg_{len(messages):x}"))
             messages.append(msg)
-    return messages
+    return messages, consumed_bytes
 
 
 def _find_child_rows(
@@ -268,8 +284,8 @@ def _find_child_rows(
             matched.append(cmap)
             seen.add(cid)
     if "data" in s_cols:
-        all_rows = conn.execute(f"SELECT {', '.join(s_cols)} FROM {table}").fetchall()  # noqa: S608  # validated columns
-        for raw in all_rows:
+        cursor = conn.execute(f"SELECT {', '.join(s_cols)} FROM {table}")  # noqa: S608  # validated columns
+        for raw in cursor:
             cmap = dict(zip(s_cols, raw, strict=True))
             cid = str(cmap["id"])
             if cid in seen or cid == session_id:
@@ -285,6 +301,7 @@ def _fetch_v2_bundle(
     conn: sqlite3.Connection,
     session_id: str,
     max_records: int,
+    max_source_bytes: int,
 ) -> tuple[dict[str, object], list[tuple[str, dict[str, object]]]] | None:
     s_cols = _table_columns(conn, "session_v2")
     s_row = conn.execute(
@@ -294,81 +311,124 @@ def _fetch_v2_bundle(
     if s_row is None:
         return None
     row_map = dict(zip(s_cols, s_row, strict=True))
+    used_bytes = _raw_field_bytes(row_map.get("data"))
+    if used_bytes > max_source_bytes:
+        raise CorruptSessionError("OpenCode session payload exceeds maximum source size limit.")
     info = _row_info_dict(row_map, session_id)
-    messages = _load_v2_messages(conn, session_id, max_records)
+    messages, msg_bytes = _load_v2_messages(conn, session_id, max_records, max_source_bytes - used_bytes)
+    used_bytes += msg_bytes
     children: list[tuple[str, dict[str, object]]] = []
     for cmap in _find_child_rows(conn, "session_v2", s_cols, session_id):
         cid = str(cmap["id"])
+        used_bytes += _raw_field_bytes(cmap.get("data"))
+        if used_bytes > max_source_bytes:
+            raise CorruptSessionError("OpenCode session payload exceeds maximum source size limit.")
         c_info = _row_info_dict(cmap, cid)
-        c_msgs = _load_v2_messages(conn, cid, max_records)
+        c_msgs, c_bytes = _load_v2_messages(conn, cid, max_records, max_source_bytes - used_bytes)
+        used_bytes += c_bytes
         children.append((cid, {"schemaVersion": "v2", "info": c_info, "messages": c_msgs}))
     return {"schemaVersion": "v2", "info": info, "messages": messages}, children
 
 
-def _load_legacy_parts(
+def _iter_legacy_parts(
     conn: sqlite3.Connection,
     session_id: str,
     msg_ids: list[str],
     p_cols: list[str],
-) -> list[tuple[object, ...]]:
+) -> sqlite3.Cursor | list[tuple[object, ...]]:
     order_col = "time_created ASC, rowid ASC" if "time_created" in p_cols else "rowid ASC"
     if "session_id" in p_cols:
         return conn.execute(
             f"SELECT {', '.join(p_cols)} FROM part WHERE session_id = ? ORDER BY {order_col}",  # noqa: S608  # validated columns
             (session_id,),
-        ).fetchall()
+        )
     if not msg_ids or "message_id" not in p_cols:
         return []
     placeholders = ", ".join("?" for _ in msg_ids)
     return conn.execute(
         f"SELECT {', '.join(p_cols)} FROM part WHERE message_id IN ({placeholders}) ORDER BY {order_col}",  # noqa: S608  # validated columns
         msg_ids,
-    ).fetchall()
+    )
+
+
+def _load_legacy_parts_map(
+    conn: sqlite3.Connection,
+    session_id: str,
+    msg_ids: list[str],
+    p_cols: list[str],
+    row_count: int,
+    max_records: int,
+    consumed_bytes: int,
+    max_source_bytes: int,
+) -> tuple[dict[str, list[dict[str, object]]], int]:
+    parts_by_msg: dict[str, list[dict[str, object]]] = {}
+    for raw in _iter_legacy_parts(conn, session_id, msg_ids, p_cols):
+        row_count += 1
+        if row_count > max_records:
+            raise CorruptSessionError("Legacy OpenCode DB record count exceeds safety limit.")
+        pmap = dict(zip(p_cols, raw, strict=True))
+        raw_data = pmap.get("data")
+        consumed_bytes += _raw_field_bytes(raw_data)
+        if consumed_bytes > max_source_bytes:
+            raise CorruptSessionError("OpenCode session payload exceeds maximum source size limit.")
+        mid = str(pmap.get("message_id") or "")
+        parsed_part = _decode_json_field(raw_data)
+        if isinstance(parsed_part, Mapping):
+            parts_by_msg.setdefault(mid, []).append(dict(parsed_part))
+    return parts_by_msg, consumed_bytes
 
 
 def _load_legacy_session_messages(
     conn: sqlite3.Connection,
     session_id: str,
     max_records: int,
-) -> list[dict[str, object]]:
+    max_source_bytes: int,
+) -> tuple[list[dict[str, object]], int]:
     m_cols = _table_columns(conn, "message")
     p_cols = _table_columns(conn, "part")
     m_order = "time_created ASC, rowid ASC" if "time_created" in m_cols else "rowid ASC"
-    m_rows = conn.execute(
+    m_cursor = conn.execute(
         f"SELECT {', '.join(m_cols)} FROM message WHERE session_id = ? ORDER BY {m_order}",  # noqa: S608  # validated columns
         (session_id,),
-    ).fetchall()
-    msg_ids = [str(dict(zip(m_cols, raw, strict=True)).get("id") or "") for raw in m_rows]
-    p_rows = _load_legacy_parts(conn, session_id, [mid for mid in msg_ids if mid], p_cols)
-    if len(m_rows) + len(p_rows) > max_records:
-        raise CorruptSessionError("Legacy OpenCode DB record count exceeds safety limit.")
-
-    parts_by_msg: dict[str, list[dict[str, object]]] = {}
-    for raw in p_rows:
-        pmap = dict(zip(p_cols, raw, strict=True))
-        mid = str(pmap.get("message_id") or "")
-        parsed_part = _decode_json_field(pmap.get("data"))
-        if isinstance(parsed_part, Mapping):
-            parts_by_msg.setdefault(mid, []).append(dict(parsed_part))
-
-    legacy_msgs: list[dict[str, object]] = []
-    for raw in m_rows:
+    )
+    msg_entries: list[tuple[str, dict[str, object]]] = []
+    msg_ids: list[str] = []
+    row_count = 0
+    consumed_bytes = 0
+    for raw in m_cursor:
+        row_count += 1
+        if row_count > max_records:
+            raise CorruptSessionError("Legacy OpenCode DB record count exceeds safety limit.")
         mmap = dict(zip(m_cols, raw, strict=True))
-        mid = str(mmap.get("id") or f"msg_{len(legacy_msgs):x}")
-        minfo = _decode_json_field(mmap.get("data"))
+        raw_data = mmap.get("data")
+        consumed_bytes += _raw_field_bytes(raw_data)
+        if consumed_bytes > max_source_bytes:
+            raise CorruptSessionError("OpenCode session payload exceeds maximum source size limit.")
+        mid = str(mmap.get("id") or f"msg_{len(msg_entries):x}")
+        if mmap.get("id"):
+            msg_ids.append(mid)
+        minfo = _decode_json_field(raw_data)
         if isinstance(minfo, Mapping):
             dinfo = dict(minfo)
             dinfo.setdefault("id", mid)
-            legacy_msgs.append({"info": dinfo, "parts": parts_by_msg.get(mid, [])})
-    return legacy_msgs
+            msg_entries.append((mid, dinfo))
+
+    parts_by_msg, consumed_bytes = _load_legacy_parts_map(
+        conn, session_id, msg_ids, p_cols, row_count, max_records, consumed_bytes, max_source_bytes
+    )
+    legacy_msgs: list[dict[str, object]] = [
+        {"info": dinfo, "parts": parts_by_msg.get(mid, [])} for mid, dinfo in msg_entries
+    ]
+    return legacy_msgs, consumed_bytes
 
 
 def _fetch_legacy_bundle(
     conn: sqlite3.Connection,
     session_id: str,
     max_records: int,
+    max_source_bytes: int,
     include_children: bool = True,
-) -> tuple[dict[str, object], list[tuple[str, dict[str, object]]]] | None:
+) -> tuple[dict[str, object], list[tuple[str, dict[str, object]]], int] | None:
     s_cols = _table_columns(conn, "session")
     s_row = conn.execute(
         f"SELECT {', '.join(s_cols)} FROM session WHERE id = ?",  # noqa: S608  # validated columns
@@ -377,16 +437,25 @@ def _fetch_legacy_bundle(
     if s_row is None:
         return None
     row_map = dict(zip(s_cols, s_row, strict=True))
+    used_bytes = _raw_field_bytes(row_map.get("data"))
+    if used_bytes > max_source_bytes:
+        raise CorruptSessionError("OpenCode session payload exceeds maximum source size limit.")
     info = _row_info_dict(row_map, session_id)
-    legacy_msgs = _load_legacy_session_messages(conn, session_id, max_records)
+    legacy_msgs, msg_bytes = _load_legacy_session_messages(
+        conn, session_id, max_records, max_source_bytes - used_bytes
+    )
+    used_bytes += msg_bytes
     children: list[tuple[str, dict[str, object]]] = []
     if include_children:
         for cmap in _find_child_rows(conn, "session", s_cols, session_id):
             cid = str(cmap["id"])
-            child_res = _fetch_legacy_bundle(conn, cid, max_records, include_children=False)
+            child_res = _fetch_legacy_bundle(
+                conn, cid, max_records, max_source_bytes - used_bytes, include_children=False
+            )
             if child_res is not None:
                 children.append((cid, child_res[0]))
-    return {"info": info, "messages": legacy_msgs}, children
+                used_bytes += child_res[2]
+    return {"info": info, "messages": legacy_msgs}, children, used_bytes
 
 
 def read_opencode_db_bundle(
@@ -410,7 +479,7 @@ def read_opencode_db_bundle(
     max_records : int
         Maximum permitted message/part rows before rejecting as oversized.
     max_source_bytes : int
-        Maximum permitted database byte size including WAL sidecar.
+        Maximum permitted cumulative UTF-8 payload bytes for the fetched session and its children.
 
 
     Returns
@@ -429,18 +498,18 @@ def read_opencode_db_bundle(
     """
 
     try:
-        with closing(_open_readonly(db_path, max_source_bytes=max_source_bytes)) as conn:
+        with closing(_open_readonly(db_path)) as conn:
             tables = _table_names(conn)
             if "session_v2" not in tables and "session" not in tables:
                 raise CorruptSessionError(f"Unsupported OpenCode SQLite schema in {db_path}")
             if "session_v2" in tables:
-                v2_res = _fetch_v2_bundle(conn, session_id, max_records)
+                v2_res = _fetch_v2_bundle(conn, session_id, max_records, max_source_bytes)
                 if v2_res is not None:
                     return v2_res
             if "session" in tables:
-                legacy_res = _fetch_legacy_bundle(conn, session_id, max_records)
+                legacy_res = _fetch_legacy_bundle(conn, session_id, max_records, max_source_bytes)
                 if legacy_res is not None:
-                    return legacy_res
+                    return legacy_res[0], legacy_res[1]
     except sqlite3.Error as exc:
         raise CorruptSessionError(f"Failed reading OpenCode SQLite DB {db_path}: {exc}") from exc
     raise SessionNotFoundError(f"OpenCode session not found in DB {db_path}: {session_id}")

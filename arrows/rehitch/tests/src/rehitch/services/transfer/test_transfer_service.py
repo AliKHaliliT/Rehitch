@@ -537,3 +537,109 @@ def test_transfer_service_cwd_override_with_explicit_id_and_utc_latest_sort(tmp_
     assert latest_adapter.harness_id() == "claude"
     assert latest_path.endswith("newer222.json")
 
+
+def _write_multi_compacted_claude_jsonl(claude_home: Path, session_id: str) -> Path:
+    proj = claude_home / "projects" / "-workspace-compact-demo"
+    proj.mkdir(parents=True, exist_ok=True)
+    path = proj / f"{session_id}.jsonl"
+    big = "context " * 350
+    cwd = "/workspace/compact-demo"
+    rows = [
+        {"type": "user", "uuid": "u0", "parentUuid": None, "sessionId": session_id, "cwd": cwd, "timestamp": "2026-12-07T09:00:00.000Z", "message": {"role": "user", "content": "Initial goal"}},
+        {"type": "assistant", "uuid": "a0", "parentUuid": "u0", "sessionId": session_id, "cwd": cwd, "timestamp": "2026-12-07T09:00:01.000Z", "message": {"id": "m0", "role": "assistant", "model": "claude-sonnet-4-5", "content": [{"type": "text", "text": "Initial reply"}]}},
+        {"type": "user", "uuid": "u1", "parentUuid": "a0", "sessionId": session_id, "cwd": cwd, "timestamp": "2026-12-07T09:01:00.000Z", "message": {"role": "user", "content": big}},
+        {"type": "assistant", "uuid": "a1", "parentUuid": "u1", "sessionId": session_id, "cwd": cwd, "timestamp": "2026-12-07T09:01:05.000Z", "message": {"id": "m1", "role": "assistant", "model": "claude-sonnet-4-5", "content": [{"type": "text", "text": big}]}},
+        {"type": "system", "subtype": "compact_boundary", "uuid": "cb1", "parentUuid": None, "logicalParentUuid": "a1", "sessionId": session_id, "cwd": cwd, "timestamp": "2026-12-07T09:02:00.000Z", "compactMetadata": {"trigger": "auto"}},
+        {"type": "user", "isCompactSummary": True, "uuid": "cs1", "parentUuid": "cb1", "sessionId": session_id, "cwd": cwd, "timestamp": "2026-12-07T09:02:01.000Z", "message": {"role": "user", "content": "Exact LLM checkpoint #1"}},
+        {"type": "user", "uuid": "u2", "parentUuid": "cs1", "sessionId": session_id, "cwd": cwd, "timestamp": "2026-12-07T09:03:00.000Z", "message": {"role": "user", "content": big}},
+        {"type": "system", "subtype": "compact_boundary", "uuid": "cb2", "parentUuid": None, "logicalParentUuid": "u2", "sessionId": session_id, "cwd": cwd, "timestamp": "2026-12-07T09:04:00.000Z", "compactMetadata": {"trigger": "auto"}},
+        {"type": "user", "isCompactSummary": True, "uuid": "cs2", "parentUuid": "cb2", "sessionId": session_id, "cwd": cwd, "timestamp": "2026-12-07T09:04:01.000Z", "message": {"role": "user", "content": "Exact LLM checkpoint #2"}},
+        {"type": "user", "uuid": "u3", "parentUuid": "cs2", "sessionId": session_id, "cwd": cwd, "timestamp": "2026-12-07T09:05:00.000Z", "message": {"role": "user", "content": "Live prompt after compaction 2"}},
+        {"type": "assistant", "uuid": "a3", "parentUuid": "u3", "sessionId": session_id, "cwd": cwd, "timestamp": "2026-12-07T09:05:05.000Z", "message": {"id": "m3", "role": "assistant", "model": "claude-sonnet-4-5", "content": [{"type": "text", "text": "Live answer after compaction 2"}]}},
+    ]
+    path.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+    return path
+
+
+def test_multi_compacted_transfer_uses_native_passthrough_and_codex_active_fit(tmp_path: Path) -> None:
+    from rehitch.domain.schemas.events import CompactionEvent
+
+    adapters, _, archives = _seed_four_harness_env(tmp_path)
+    sid = "99999999-9999-4999-8999-999999999999"
+    src_path = _write_multi_compacted_claude_jsonl(tmp_path / "claude_home", sid)
+
+    service = TransferService(
+        adapters=adapters,
+        config=RehitchConfig(),
+        journal_factory=lambda: FileTransactionJournal(archives),
+    )
+
+    to_claude = service.transfer(str(src_path), "claude", TransferOptions(target_harness="claude", max_tokens=600))
+    assert to_claude.verification.verified is True
+    assert to_claude.archive_path is None
+    assert to_claude.counts.compactions_emitted == 2
+
+    to_opencode = service.transfer(str(src_path), "claude", TransferOptions(target_harness="opencode", max_tokens=600))
+    assert to_opencode.verification.verified is True
+    assert to_opencode.archive_path is None
+    assert to_opencode.counts.compactions_emitted == 2
+
+    to_codex = service.transfer(str(src_path), "claude", TransferOptions(target_harness="codex", max_tokens=600))
+    assert to_codex.verification.verified is True
+    assert to_codex.archive_path is not None
+    assert to_codex.estimated_tokens <= 600
+    codex_read = adapters["codex"].read_session(to_codex.target_path)
+    codex_comp = [ev for ev in codex_read.events if isinstance(ev, CompactionEvent)]
+    assert len(codex_comp) == 1
+    assert "Exact LLM checkpoint #2" in codex_comp[0].summary_text
+
+
+def test_model_aware_budget_supports_1m_claude_and_gemini_in_opencode(tmp_path: Path) -> None:
+    cfg = RehitchConfig()
+    assert cfg.budget_for("claude", "claude-opus-4-6[1m]") == 800_000
+    assert cfg.budget_for("claude", "claude-sonnet-4-5") == 160_000
+    assert cfg.budget_for("opencode", "gemini-3.1-pro") == 800_000
+    assert cfg.budget_for("opencode", "claude-opus-4-7[1m]") == 800_000
+
+    custom = RehitchConfig(max_tokens_by_harness={"claude": 50_000})
+    assert custom.budget_for("claude", "claude-opus-4-6[1m]") == 50_000
+
+    # End-to-end: a ~175k-token claude-opus-4-6[1m] session exceeds 160k yet fits under 800k without archiving.
+    src_dir = tmp_path / "src_1m"
+    dst_dir = tmp_path / "dst_1m"
+    src_dir.mkdir()
+    ref = ProvenanceRef(source_harness="claude", source_session_id="m1-large", record_index=0)
+    large_body = "x" * 700_000
+    session_1m = CanonicalSession(
+        session_id="m1-large",
+        source_harness="claude",
+        source_path=str(src_dir / "m1-large.json"),
+        source_sha256="a" * 64,
+        primary_model="claude-opus-4-6[1m]",
+        events=(
+            UserMessageEvent(text="Start", turn_index=0, provenance=ref),
+            AssistantMessageEvent(text=large_body, model="claude-opus-4-6[1m]", turn_index=0, provenance=ref),
+            UserMessageEvent(text="Follow-up", turn_index=1, provenance=ref),
+            AssistantMessageEvent(text="Done", model="claude-opus-4-6[1m]", turn_index=1, provenance=ref),
+        ),
+        raw_record_count=4,
+    )
+    (src_dir / "m1-large.json").write_text(session_1m.model_dump_json(), encoding="utf-8")
+
+    service = TransferService(
+        adapters={
+            "claude": _MemoryDiskAdapter("claude", dst_dir),
+            "codex": _MemoryDiskAdapter("codex", src_dir),
+        },
+        config=cfg,
+        journal_factory=lambda: FileTransactionJournal(tmp_path / "archives_1m"),
+    )
+    outcome = service.transfer(
+        str(src_dir / "m1-large.json"),
+        "codex",
+        TransferOptions(target_harness="claude"),
+    )
+    assert outcome.verification.verified is True
+    assert outcome.archive_path is None
+    assert outcome.estimated_tokens > 160_000
+

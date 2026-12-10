@@ -1,6 +1,6 @@
 # 0004. Archive overflow turns offline instead of LLM summary
 
-Status: Accepted
+Status: Superseded by [0008](0008-fit-active-compaction-windows-and-bound-opencode-per-session.md)
 Date: 2026-12-07
 
 ## Context

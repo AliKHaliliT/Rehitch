@@ -7,6 +7,7 @@ import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
+from rehitch.core.config import RehitchConfig
 from rehitch.domain.exceptions import AmbiguousSessionError, RehitchError, SessionNotFoundError
 from rehitch.domain.schemas.provenance import HarnessId
 from rehitch.facade.cli.parser import parse_args
@@ -234,6 +235,23 @@ def _dispatch_command(
     return 2
 
 
+def _resolve_cli_config(args: argparse.Namespace) -> tuple[RehitchConfig | None, str | None]:
+    max_source_bytes = getattr(args, "max_source_bytes", None)
+    max_records = getattr(args, "max_records", None)
+    if max_source_bytes is not None and max_source_bytes <= 0:
+        return None, "`--max-source-bytes` must be a positive integer."
+    if max_records is not None and max_records <= 0:
+        return None, "`--max-records` must be a positive integer."
+    if max_source_bytes is None and max_records is None:
+        return None, None
+    overrides: dict[str, int] = {}
+    if max_source_bytes is not None:
+        overrides["max_source_bytes"] = max_source_bytes
+    if max_records is not None:
+        overrides["max_records"] = max_records
+    return RehitchConfig(**overrides), None
+
+
 def main(
     argv: Sequence[str] | None = None,
     *,
@@ -280,8 +298,19 @@ def main(
         code = exc.code if isinstance(exc.code, int) else 2
         return 0 if code == 0 else 2
 
+    cli_config, config_err = _resolve_cli_config(args)
+    if config_err is not None:
+        print(config_err, file=sys.stderr)
+        return 2
+
     try:
-        active_engine = engine if engine is not None else RehitchEngineBuilder().build()
+        if engine is not None:
+            active_engine = engine
+        else:
+            builder = RehitchEngineBuilder()
+            if cli_config is not None:
+                builder = builder.with_config(cli_config)
+            active_engine = builder.build()
         return _dispatch_command(args, active_engine, picker, launcher, is_tty)
     except AmbiguousSessionError as exc:
         print(f"error: {exc}", file=sys.stderr)

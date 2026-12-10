@@ -222,9 +222,99 @@ def _latest_artifact_indices(events: tuple[TimelineEvent, ...]) -> set[int]:
     return set(latest_by_kind.values())
 
 
+_MIN_TRUNCATE_SOURCE_CHARS = 512
+
+
+def _last_compaction_index(events: tuple[TimelineEvent, ...]) -> int | None:
+    for idx in range(len(events) - 1, -1, -1):
+        if isinstance(events[idx], CompactionEvent):
+            return idx
+    return None
+
+
+def _active_window_tokens(events: tuple[TimelineEvent, ...], last_comp_idx: int | None) -> int:
+    start = last_comp_idx if last_comp_idx is not None else 0
+    return sum(estimate_event_tokens(ev) for ev in events[start:])
+
+
+def _truncate_middle_text(text: str, target_chars: int, marker: str) -> str:
+    if len(text) <= _MIN_TRUNCATE_SOURCE_CHARS or len(text) <= target_chars:
+        return text
+    available = target_chars - len(marker)
+    if available < 128:
+        return text[:64] + marker + text[-64:]
+    head_len = available // 2
+    tail_len = available - head_len
+    return text[:head_len] + marker + text[-tail_len:]
+
+
+def _shrink_field_in_place(
+    events: list[TimelineEvent],
+    indices: list[int],
+    max_tokens: int,
+    archive_path: str,
+    label: str,
+) -> int:
+    total = sum(estimate_event_tokens(ev) for ev in events)
+    marker = f"\n...[truncated by rehitch; full {label} archived at {archive_path}]...\n"
+    for idx in indices:
+        if total <= max_tokens:
+            break
+        ev = events[idx]
+        raw = ev.output_text if isinstance(ev, ToolExchangeEvent) else getattr(ev, "text", "")
+        if not isinstance(raw, str) or len(raw) <= _MIN_TRUNCATE_SOURCE_CHARS:
+            continue
+        excess_chars = (total - max_tokens) * 4 + 64
+        target_chars = max(256, len(raw) - excess_chars)
+        shortened = _truncate_middle_text(raw, target_chars, marker)
+        if len(shortened) >= len(raw):
+            continue
+        old_tok = estimate_event_tokens(ev)
+        updated: TimelineEvent = (
+            ev.model_copy(update={"output_text": shortened})
+            if isinstance(ev, ToolExchangeEvent)
+            else ev.model_copy(update={"text": shortened})
+        )
+        new_tok = estimate_event_tokens(updated)
+        events[idx] = updated
+        total -= old_tok - new_tok
+    return total
+
+
+def _tool_output_len(ev: TimelineEvent) -> int:
+    return len(ev.output_text) if isinstance(ev, ToolExchangeEvent) else 0
+
+
+def _msg_text_len(ev: TimelineEvent) -> int:
+    return len(ev.text) if isinstance(ev, (UserMessageEvent, AssistantMessageEvent)) else 0
+
+
+def _shrink_oversized_events(
+    events: list[TimelineEvent],
+    max_tokens: int,
+    archive_path: str,
+) -> tuple[list[TimelineEvent], int]:
+    working = list(events)
+    tool_indices = sorted(
+        (i for i, ev in enumerate(working) if isinstance(ev, ToolExchangeEvent)),
+        key=lambda i: _tool_output_len(working[i]),
+        reverse=True,
+    )
+    total = _shrink_field_in_place(working, tool_indices, max_tokens, archive_path, "tool output")
+    if total > max_tokens:
+        msg_indices = sorted(
+            (i for i, ev in enumerate(working) if isinstance(ev, (UserMessageEvent, AssistantMessageEvent))),
+            key=lambda i: _msg_text_len(working[i]),
+            reverse=True,
+        )
+        total = _shrink_field_in_place(working, msg_indices, max_tokens, archive_path, "message text")
+    return working, total
+
+
 def _build_compaction_summary(
     evicted: list[TimelineEvent],
     archive_path: str,
+    max_tokens: int,
 ) -> str:
     min_turn = min(ev.turn_index for ev in evicted)
     max_turn = max(ev.turn_index for ev in evicted)
@@ -246,45 +336,79 @@ def _build_compaction_summary(
             parts.append(f"{sub.role_or_name} ({sub.status}){detail}")
         extra_s = f"; +{len(subagents) - 10} more" if len(subagents) > 10 else ""
         lines.append("Subagent runs compacted: " + "; ".join(parts) + extra_s)
+    prior_summaries = [
+        ev.summary_text.strip()
+        for ev in evicted
+        if isinstance(ev, CompactionEvent) and ev.summary_text.strip()
+    ]
+    if prior_summaries:
+        max_prior_chars = max(512, (max_tokens // 5) * 4)
+        latest_prior = prior_summaries[-1]
+        if len(latest_prior) > max_prior_chars:
+            latest_prior = latest_prior[:max_prior_chars].rstrip() + "..."
+        lines.extend(["", "Prior compaction summary:", latest_prior])
     return "\n".join(lines)
 
 
-def fit_to_target_window(
+def _try_active_compaction_fit(
+    session: CanonicalSession,
+    last_comp_idx: int,
+    max_tokens: int,
+    journal: ITransactionJournal,
+) -> tuple[CanonicalSession, str, int] | None:
+    head_indices, _ = _turn_zero_head_indices(session.events)
+    latest_artifacts = _latest_artifact_indices(session.events)
+
+    kept_head: list[TimelineEvent] = []
+    preserved_pre: list[TimelineEvent] = []
+    evicted_pre: list[TimelineEvent] = []
+    for idx in range(last_comp_idx):
+        ev = session.events[idx]
+        if idx in head_indices:
+            kept_head.append(ev)
+        elif isinstance(ev, (StateSwitchEvent, MemorySnapshotEvent)) or idx in latest_artifacts:
+            preserved_pre.append(ev)
+        else:
+            evicted_pre.append(ev)
+
+    if not evicted_pre:
+        return None
+
+    active_tail = session.events[last_comp_idx:]
+    projected = (
+        sum(estimate_event_tokens(ev) for ev in kept_head)
+        + sum(estimate_event_tokens(ev) for ev in preserved_pre)
+        + sum(estimate_event_tokens(ev) for ev in active_tail)
+        + 32
+    )
+    if projected > max_tokens:
+        return None
+
+    markdown = render_full_archive_markdown(session)
+    archive_path = journal.write_archive(f"{session.session_id}-overflow.md", markdown)
+
+    native_comp = session.events[last_comp_idx]
+    if not isinstance(native_comp, CompactionEvent):
+        return None
+    summary = native_comp.summary_text
+    if archive_path not in summary:
+        summary = f"{summary}\n\nArchive: {archive_path}" if summary else f"Archive: {archive_path}"
+    enriched_comp = native_comp.model_copy(
+        update={"summary_text": summary, "archive_path": archive_path}
+    )
+    fitted_events = (*kept_head, *preserved_pre, enriched_comp, *session.events[last_comp_idx + 1 :])
+    fitted_session = session.model_copy(update={"events": fitted_events})
+    fitted_tokens = sum(estimate_event_tokens(ev) for ev in fitted_events)
+    return fitted_session, archive_path, fitted_tokens
+
+
+def _evict_middle_turns(
     session: CanonicalSession,
     max_tokens: int,
     journal: ITransactionJournal,
-) -> tuple[CanonicalSession, str | None, int]:
-
-    """
-
-    Fit an overflowing session inside `max_tokens` offline while archiving complete history.
-
-
-    Parameters
-    ----------
-    session : CanonicalSession
-        Boundary-normalized canonical session to size against the target window.
-    max_tokens : int
-        Maximum estimated token budget permitted for native emission.
-    journal : ITransactionJournal
-        Transaction journal storing the full Markdown overflow archive when compacted.
-
-
-    Returns
-    -------
-    fitted : tuple[CanonicalSession, str | None, int]
-        Window-fitted session, archive path if overflowed and compacted, and estimated fitted token count.
-
-
-    Raises
-    ------
-    None.
-
-    """
-
-    total_tokens = sum(estimate_event_tokens(ev) for ev in session.events)
-    if total_tokens <= max_tokens:
-        return session, None, total_tokens
+) -> tuple[list[TimelineEvent], str | None]:
+    if sum(1 for ev in session.events if isinstance(ev, UserMessageEvent)) <= 1:
+        return list(session.events), None
 
     head_indices, head_end = _turn_zero_head_indices(session.events)
     latest_artifacts = _latest_artifact_indices(session.events)
@@ -309,19 +433,82 @@ def fit_to_target_window(
             evicted.append(ev)
 
     if not evicted:
-        return session, None, total_tokens
+        return list(session.events), None
 
     markdown = render_full_archive_markdown(session)
     archive_path = journal.write_archive(f"{session.session_id}-overflow.md", markdown)
-
     compaction = CompactionEvent(
-        summary_text=_build_compaction_summary(evicted, archive_path),
+        summary_text=_build_compaction_summary(evicted, archive_path, max_tokens),
         archive_path=archive_path,
         auto=True,
         turn_index=evicted[-1].turn_index,
         provenance=evicted[0].provenance,
     )
-    fitted_events = (*kept_head, *preserved_middle, compaction, *kept_tail)
-    fitted_session = session.model_copy(update={"events": fitted_events})
-    fitted_tokens = sum(estimate_event_tokens(ev) for ev in fitted_events)
+    return [*kept_head, *preserved_middle, compaction, *kept_tail], archive_path
+
+
+def fit_to_target_window(
+    session: CanonicalSession,
+    max_tokens: int,
+    journal: ITransactionJournal,
+    *,
+    native_compaction_replay: bool = False,
+) -> tuple[CanonicalSession, str | None, int]:
+
+    """
+
+    Fit an overflowing session inside `max_tokens` offline while archiving complete history.
+
+
+    Parameters
+    ----------
+    session : CanonicalSession
+        Boundary-normalized canonical session to size against the target window.
+    max_tokens : int
+        Maximum estimated token budget permitted for native emission.
+    journal : ITransactionJournal
+        Transaction journal storing the full Markdown overflow archive when compacted.
+    native_compaction_replay : bool
+        When true, targets skip pre-compaction history natively so sessions whose active slice fits pass through intact.
+
+
+    Returns
+    -------
+    fitted : tuple[CanonicalSession, str | None, int]
+        Window-fitted session, archive path if overflowed and compacted, and estimated fitted token count.
+
+
+    Raises
+    ------
+    None.
+
+    """
+
+    total_tokens = sum(estimate_event_tokens(ev) for ev in session.events)
+    if total_tokens <= max_tokens:
+        return session, None, total_tokens
+
+    last_comp_idx = _last_compaction_index(session.events)
+    if last_comp_idx is not None:
+        active_tokens = _active_window_tokens(session.events, last_comp_idx)
+        if native_compaction_replay and active_tokens <= max_tokens:
+            return session, None, active_tokens
+        if not native_compaction_replay and active_tokens <= max_tokens:
+            active_fit = _try_active_compaction_fit(session, last_comp_idx, max_tokens, journal)
+            if active_fit is not None:
+                return active_fit
+
+    working_events, archive_path = _evict_middle_turns(session, max_tokens, journal)
+    fitted_tokens = sum(estimate_event_tokens(ev) for ev in working_events)
+    if fitted_tokens > max_tokens:
+        if archive_path is None:
+            markdown = render_full_archive_markdown(session)
+            archive_path = journal.write_archive(f"{session.session_id}-overflow.md", markdown)
+        working_events, fitted_tokens = _shrink_oversized_events(
+            working_events, max_tokens, archive_path
+        )
+        if tuple(working_events) == session.events and fitted_tokens == total_tokens:
+            return session, None, total_tokens
+
+    fitted_session = session.model_copy(update={"events": tuple(working_events)})
     return fitted_session, archive_path, fitted_tokens
