@@ -4,7 +4,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 _DEFAULT_MAX_TOKENS_BY_HARNESS: dict[str, int] = {
     "claude": 160_000,
     "codex": 220_000,
-    "antigravity": 800_000,
+    "antigravity": 160_000,
     "opencode": 160_000,
 }
 _LARGE_CONTEXT_BUDGET = 800_000

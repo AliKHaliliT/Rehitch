@@ -643,3 +643,71 @@ def test_model_aware_budget_supports_1m_claude_and_gemini_in_opencode(tmp_path: 
     assert outcome.archive_path is None
     assert outcome.estimated_tokens > 160_000
 
+
+def test_antigravity_default_budget_stays_safe_for_200k_models_unless_overridden(tmp_path: Path) -> None:
+    cfg = RehitchConfig()
+    assert cfg.budget_for("antigravity") == 160_000
+    assert cfg.budget_for("antigravity", "gemini-3.1-pro") == 160_000
+    assert cfg.budget_for("antigravity", "claude-opus-4-6[1m]") == 160_000
+    assert RehitchConfig(max_tokens_by_harness={"antigravity": 800_000}).budget_for("antigravity") == 800_000
+
+    src_dir = tmp_path / "src_agy_safe"
+    dst_dir = tmp_path / "dst_agy_safe"
+    src_dir.mkdir()
+    ref = ProvenanceRef(source_harness="claude", source_session_id="agy-175k", record_index=0)
+    large_turn = "w" * 700_000
+    session = CanonicalSession(
+        session_id="agy-175k",
+        source_harness="claude",
+        source_path=str(src_dir / "agy-175k.json"),
+        source_sha256="b" * 64,
+        primary_model="gemini-3.1-pro",
+        events=(
+            UserMessageEvent(text="Turn 0 goal", turn_index=0, provenance=ref),
+            AssistantMessageEvent(text="Turn 0 reply", model="gemini-3.1-pro", turn_index=0, provenance=ref),
+            UserMessageEvent(text="Turn 1 heavy work", turn_index=1, provenance=ref),
+            AssistantMessageEvent(text=large_turn, model="gemini-3.1-pro", turn_index=1, provenance=ref),
+            UserMessageEvent(text="Turn 2 final", turn_index=2, provenance=ref),
+            AssistantMessageEvent(text="Turn 2 done", model="gemini-3.1-pro", turn_index=2, provenance=ref),
+        ),
+        raw_record_count=6,
+    )
+    (src_dir / "agy-175k.json").write_text(session.model_dump_json(), encoding="utf-8")
+
+    service = TransferService(
+        adapters={
+            "claude": _MemoryDiskAdapter("claude", src_dir),
+            "antigravity": _MemoryDiskAdapter("antigravity", dst_dir),
+        },
+        config=cfg,
+        journal_factory=lambda: FileTransactionJournal(tmp_path / "archives_agy"),
+    )
+
+    default_out = service.transfer(
+        str(src_dir / "agy-175k.json"),
+        "claude",
+        TransferOptions(target_harness="antigravity"),
+    )
+    assert default_out.verification.verified is True
+    assert default_out.archive_path is not None
+    assert default_out.estimated_tokens <= 160_000
+
+    # Explicit --max-tokens override lets users target a larger Gemini window when desired.
+    tuned_dir = tmp_path / "dst_agy_tuned"
+    tuned_service = TransferService(
+        adapters={
+            "claude": _MemoryDiskAdapter("claude", src_dir),
+            "antigravity": _MemoryDiskAdapter("antigravity", tuned_dir),
+        },
+        config=cfg,
+        journal_factory=lambda: FileTransactionJournal(tmp_path / "archives_agy_tuned"),
+    )
+    tuned_out = tuned_service.transfer(
+        str(src_dir / "agy-175k.json"),
+        "claude",
+        TransferOptions(target_harness="antigravity", max_tokens=800_000),
+    )
+    assert tuned_out.verification.verified is True
+    assert tuned_out.archive_path is None
+    assert tuned_out.estimated_tokens > 160_000
+

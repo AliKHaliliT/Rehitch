@@ -14,4 +14,4 @@
 
 ## Blocked
 
-- Nothing blocked.
+- Map native Antigravity CHECKPOINT protobuf steps once a compacted Antigravity SQLite conversation database sample is captured during manual testing (2026-12-10)

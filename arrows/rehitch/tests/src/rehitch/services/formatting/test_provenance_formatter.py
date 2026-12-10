@@ -54,7 +54,7 @@ def _sample_ref(harness: HarnessId = "antigravity") -> ProvenanceRef:
 def test_core_config_logging_and_exceptions() -> None:
     cfg = RehitchConfig()
     assert cfg.budget_for("claude") == 160_000
-    assert cfg.budget_for("antigravity") == 800_000
+    assert cfg.budget_for("antigravity") == 160_000
     assert cfg.budget_for("unknown") == 160_000
 
     logger = get_package_logger("services.formatting")
