@@ -32,8 +32,8 @@ from rehitch.domain.schemas.provenance import HarnessId, OriginStamp
 from rehitch.domain.schemas.sessions import CanonicalSession, SessionDescriptor
 from rehitch.domain.schemas.transfers import TransferOptions, WrittenTarget
 
-SUPPORTED_AGY_VERSIONS: tuple[str, ...] = ("1.1.16", "1.4.12")
-_SUPPORTED_VERSION_RE = re.compile(r"(?<!\d)(?:1\.1\.16|1\.4\.12)(?!\d)")
+SUPPORTED_AGY_VERSIONS: tuple[str, ...] = ("1.1.16", "1.4.12", "1.5.31")
+_SUPPORTED_VERSION_RE = re.compile(r"(?<!\d)(?:1\.1\.16|1\.4\.12|1\.5\.31)(?!\d)")
 
 
 def _probe_agy_binary() -> str | None:
@@ -604,32 +604,39 @@ class AntigravityAdapter(IHarnessAdapter):
         if effective_cwd[:7].lower() == "file://":
             effective_cwd = file_uri_to_path(effective_cwd)
 
-        db_bytes, step_count, last_user_idx, preview, memories, artifacts = build_antigravity_db_bytes(
+        attachments_dir = self._app_root() / "brain" / target_session_id / "attachments"
+        built = build_antigravity_db_bytes(
             session=session,
             origin=origin,
             target_session_id=target_session_id,
             effective_cwd=effective_cwd,
+            attachments_dir=attachments_dir,
         )
         title = session.title or f"Rehitch from {origin.source_harness}"
-        primary_path, db_sidecars = install_antigravity_database(
-            antigravity_cli_home=self._cli_root(),
-            target_session_id=target_session_id,
-            db_bytes=db_bytes,
-            title=title,
-            preview=preview,
-            step_count=step_count,
-            last_user_input_idx=last_user_idx,
-            effective_cwd=effective_cwd,
-            timestamp=session.updated_at or session.started_at,
-            journal=journal,
-        )
         brain_sidecars = write_brain_artifacts(
             antigravity_home=self._app_root(),
             target_session_id=target_session_id,
-            artifacts=artifacts,
-            memories=memories,
+            artifacts=built.artifacts,
+            memories=built.memories,
             sync_memories=options.sync_memories,
             journal=journal,
+            attachments=built.attachments,
+        )
+        primary_path, db_sidecars = install_antigravity_database(
+            antigravity_cli_home=self._cli_root(),
+            target_session_id=target_session_id,
+            db_bytes=built.db_bytes,
+            title=title,
+            preview=built.preview,
+            step_count=built.step_count,
+            last_user_input_idx=built.last_user_idx,
+            effective_cwd=effective_cwd,
+            timestamp=session.updated_at or session.started_at,
+            journal=journal,
+            trajectory_id=built.trajectory_id,
+            meta_blob=built.meta_blob,
+            created_timestamp=session.started_at,
+            git_branch=session.git_branch,
         )
         return WrittenTarget(
             target_harness="antigravity",

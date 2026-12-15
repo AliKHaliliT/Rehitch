@@ -10,7 +10,10 @@ from pathlib import Path
 from typing import Literal, cast
 
 from rehitch.adapters.filesystem import file_uri_to_path, read_bounded_jsonl
-from rehitch.adapters.harnesses.antigravity.brain_io import read_brain_artifacts
+from rehitch.adapters.harnesses.antigravity.brain_io import (
+    extract_antigravity_attachments,
+    read_brain_artifacts,
+)
 from rehitch.adapters.harnesses.antigravity.knowledge_reader import read_knowledge_memories
 from rehitch.adapters.harnesses.antigravity.proto_wire import (
     WIRE_BYTES,
@@ -167,6 +170,19 @@ def _decode_trajectory_metadata(blob: bytes | None) -> tuple[str | None, str | N
     return _decode_metadata_cwd(fields), _decode_metadata_ts(fields)
 
 
+def _decode_trajectory_git_branch(blob: bytes | None) -> str | None:
+    if not blob:
+        return None
+    try:
+        ws_blob = first_bytes(decode_fields(blob), 1)
+        if not ws_blob:
+            return None
+        branch = first_text(decode_fields(ws_blob), 4)
+        return branch.strip() if branch and branch.strip() else None
+    except CorruptSessionError:
+        return None
+
+
 def _read_child_db_details(
     antigravity_cli_home: Path,
     child_id: str,
@@ -296,6 +312,7 @@ def _read_sqlite_payload(
     str | None,
     str | None,
     str | None,
+    str | None,
     list[tuple[int, int, int, bytes | None, bytes]],
     list[SubagentRunEvent],
     str,
@@ -314,7 +331,9 @@ def _read_sqlite_payload(
             meta_row = conn.execute(
                 "SELECT data FROM trajectory_metadata_blob WHERE id = 'main'"
             ).fetchone()
-            cwd, started_at = _decode_trajectory_metadata(meta_row[0] if meta_row else None)
+            meta_blob = meta_row[0] if meta_row else None
+            cwd, started_at = _decode_trajectory_metadata(meta_blob)
+            git_branch = _decode_trajectory_git_branch(meta_blob)
             step_rows = conn.execute(
                 "SELECT idx, step_type, status, metadata, step_payload FROM steps ORDER BY idx ASC"
             ).fetchall()
@@ -342,7 +361,7 @@ def _read_sqlite_payload(
         )
         for r in step_rows
     ]
-    return session_id, cwd, started_at, updated_at, title, steps, child_runs, digest
+    return session_id, cwd, git_branch, started_at, updated_at, title, steps, child_runs, digest
 
 
 def _decode_tool_call_proto(
@@ -379,7 +398,7 @@ def _decode_user_input_text(nested: tuple[ProtoField, ...]) -> str:
 
 
 def _decode_planner_thinking(nested: tuple[ProtoField, ...]) -> tuple[str, bool]:
-    has_opaque = any(all_bytes(nested, fnum) for fnum in (9, 10))
+    has_opaque = any(all_bytes(nested, fnum) for fnum in (9, 10, 14))
     thinking_parts: list[str] = []
     for raw_think in all_bytes(nested, 3):
         try:
@@ -393,10 +412,16 @@ def _decode_planner_thinking(nested: tuple[ProtoField, ...]) -> tuple[str, bool]
 
 
 class _AgyParseState:
-    def __init__(self, session_id: str, subagents: list[SubagentRunEvent]) -> None:
+    def __init__(
+        self,
+        session_id: str,
+        subagents: list[SubagentRunEvent],
+        attachments_dir: Path | None = None,
+    ) -> None:
         self.session_id = session_id
         self.subagents_by_id = {run.subagent_id: run for run in subagents}
         self.consumed_subagents: set[str] = set()
+        self.attachments_dir = attachments_dir
         self.origins: list[OriginStamp] = []
         self.events: list[TimelineEvent] = []
         self.pending_calls: list[tuple[str, HarnessId, str, str, int, int]] = []
@@ -421,10 +446,12 @@ class _AgyParseState:
         raw_text = _decode_user_input_text(nested)
         next_turn = max(0, self.turn_index + 1)
         cleaned = self.handle_text_with_embedded(raw_text, next_turn)
+        cleaned, attachments = extract_antigravity_attachments(cleaned, self.attachments_dir)
         self.turn_index = next_turn
         self.events.append(
             UserMessageEvent(
                 text=cleaned,
+                attachments=attachments,
                 turn_index=next_turn,
                 provenance=ProvenanceRef(
                     source_harness="antigravity",
@@ -565,6 +592,7 @@ class _AgyParseState:
             args_json = json.dumps(args_dict, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
 
         dec_src, dec_name, clean_out = decode_tool_name(tool_name, "antigravity", raw_out)
+        clean_out, out_attachments = extract_antigravity_attachments(clean_out, self.attachments_dir)
         final_src = src_h if src_h != "antigravity" else dec_src
         self.events.append(
             ToolExchangeEvent(
@@ -573,6 +601,7 @@ class _AgyParseState:
                 source_harness=final_src,
                 arguments_json=args_json,
                 output_text=clean_out,
+                output_attachments=out_attachments,
                 is_error=(status != STATUS_DONE),
                 turn_index=max(0, self.turn_index),
                 provenance=ProvenanceRef(
@@ -1013,7 +1042,7 @@ def _read_antigravity_db(
     max_records: int,
     include_children: bool = True,
 ) -> CanonicalSession:
-    session_id, cwd, started_at, updated_at, title, steps, child_runs, digest = _read_sqlite_payload(
+    session_id, cwd, git_branch, started_at, updated_at, title, steps, child_runs, digest = _read_sqlite_payload(
         session_path,
         antigravity_cli_home,
         max_source_bytes,
@@ -1023,7 +1052,12 @@ def _read_antigravity_db(
     if not steps:
         raise CorruptSessionError(f"Empty Antigravity step table in {session_path}")
 
-    state = _AgyParseState(session_id=session_id, subagents=child_runs)
+    attachments_dir = antigravity_home / "brain" / session_id / "attachments"
+    state = _AgyParseState(
+        session_id=session_id,
+        subagents=child_runs,
+        attachments_dir=attachments_dir,
+    )
     for step_idx, step_type, status, metadata, payload in steps:
         fields = decode_fields(payload)
         if step_type == STEP_USER_INPUT:
@@ -1045,10 +1079,11 @@ def _read_antigravity_db(
         source_path=str(session_path),
         source_sha256=digest,
         cwd=cwd,
+        git_branch=git_branch,
         title=title,
         started_at=started_at,
         updated_at=updated_at or started_at,
-        cli_version="1.4.12",
+        cli_version="1.5.31",
         origin_chain=tuple(state.origins),
         events=all_events,
         raw_record_count=len(steps),

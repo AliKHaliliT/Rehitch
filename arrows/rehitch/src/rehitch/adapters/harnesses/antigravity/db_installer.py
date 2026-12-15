@@ -6,6 +6,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from rehitch.adapters.filesystem import path_to_file_uri
+from rehitch.adapters.harnesses.antigravity.domain_to_native import (
+    PROJECT_ID,
+    build_timestamp_proto,
+    build_workspace_proto,
+)
 from rehitch.adapters.harnesses.antigravity.proto_wire import (
     WIRE_32BIT,
     WIRE_64BIT,
@@ -22,7 +27,8 @@ from rehitch.adapters.harnesses.antigravity.proto_wire import (
 from rehitch.domain.exceptions import CorruptSessionError
 from rehitch.domain.interfaces import ITransactionJournal
 
-PROJECT_ID = "antigravity-cli"
+SUMMARY_DB_USER_VERSION = 3
+SUMMARY_STATUS_IDLE = "CASCADE_RUN_STATUS_IDLE"
 
 _SUMMARY_DDL = """
 CREATE TABLE IF NOT EXISTS conversation_summaries (
@@ -30,7 +36,7 @@ CREATE TABLE IF NOT EXISTS conversation_summaries (
     title TEXT NOT NULL DEFAULT '',
     preview TEXT NOT NULL DEFAULT '',
     step_count INTEGER NOT NULL DEFAULT 0,
-    last_modified_time TEXT NOT NULL DEFAULT '',
+    last_modified_time DATETIME NOT NULL DEFAULT '',
     workspace_uris TEXT NOT NULL DEFAULT '[]',
     status TEXT NOT NULL DEFAULT '',
     source TEXT NOT NULL DEFAULT '',
@@ -40,11 +46,13 @@ CREATE TABLE IF NOT EXISTS conversation_summaries (
     nesting_depth INTEGER NOT NULL DEFAULT 0,
     battle_id TEXT NOT NULL DEFAULT '',
     winning_conversation_id TEXT NOT NULL DEFAULT '',
-    not_fully_idle INTEGER NOT NULL DEFAULT 0,
-    killed INTEGER NOT NULL DEFAULT 0,
-    last_user_input_time TEXT NOT NULL DEFAULT '',
-    last_user_input_step_index INTEGER NOT NULL DEFAULT 0,
-    app_data_dir TEXT NOT NULL DEFAULT ''
+    not_fully_idle NUMERIC NOT NULL DEFAULT false,
+    killed NUMERIC NOT NULL DEFAULT false,
+    last_user_input_time DATETIME NOT NULL DEFAULT '',
+    last_user_input_step_index INTEGER NOT NULL DEFAULT -1,
+    app_data_dir TEXT NOT NULL DEFAULT '',
+    raw_summary BLOB,
+    group_id TEXT NOT NULL DEFAULT ''
 );
 """
 
@@ -53,79 +61,134 @@ def _format_summary_timestamp(timestamp: str | None) -> str:
     if timestamp:
         try:
             parsed = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
-            if parsed.tzinfo is None:
-                parsed = parsed.replace(tzinfo=UTC)
-            return parsed.astimezone(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+            dt = parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
+            return dt.strftime("%Y-%m-%d %H:%M:%S.%f+00:00")
         except ValueError:
             pass
-    return datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    return datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S.%f+00:00")
 
 
-def _snapshot_existing_summary_db(existing_db: Path, work_db: Path) -> None:
-    for suffix in ("-wal", "-shm"):
-        side = existing_db.with_name(existing_db.name + suffix)
-        if side.is_symlink():
-            raise CorruptSessionError(f"Refusing symlinked summary DB sidecar: {side}")
-    ro_uri = f"{existing_db.resolve().as_uri()}?mode=ro"
-    try:
-        with closing(sqlite3.connect(ro_uri, uri=True, timeout=5)) as src:
-            with closing(sqlite3.connect(str(work_db), timeout=5)) as dst:
-                src.backup(dst)
-    except sqlite3.Error as exc:
-        raise CorruptSessionError(f"Unreadable summary DB {existing_db}: {exc}") from exc
-
-
-def _build_updated_summary_db_bytes(
-    existing_db: Path,
-    values_map: dict[str, object],
+def _build_raw_summary_proto(
+    *,
+    summary_text: str,
+    step_count: int,
+    modified_timestamp: str | None,
+    created_timestamp: str | None,
+    trajectory_id: str,
+    ws_uri: str,
+    git_branch: str | None,
+    last_user_input_idx: int,
+    meta_blob: bytes,
 ) -> bytes:
-    if existing_db.is_symlink():
-        raise CorruptSessionError(f"Refusing symlinked summary DB: {existing_db}")
-
-    with tempfile.TemporaryDirectory(prefix="rehitch-agy-sum-") as tmp_dir:
-        work_db = Path(tmp_dir) / "conversation_summaries.db"
-        if existing_db.is_file():
-            _snapshot_existing_summary_db(existing_db, work_db)
-
-        try:
-            with closing(sqlite3.connect(str(work_db), timeout=5)) as conn:
-                conn.isolation_level = None
-                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-                conn.execute("PRAGMA journal_mode=DELETE")
-                conn.execute("BEGIN IMMEDIATE")
-                conn.execute(_SUMMARY_DDL)
-                cols_info = conn.execute("PRAGMA table_info('conversation_summaries')").fetchall()
-                present_cols = [str(row[1]) for row in cols_info if str(row[1]) in values_map]
-                if "conversation_id" not in present_cols:
-                    conn.execute("ROLLBACK")
-                    raise CorruptSessionError(f"Unsupported conversation_summaries schema: {existing_db}")
-                placeholders = ", ".join("?" for _ in present_cols)
-                col_names = ", ".join(present_cols)
-                row_vals = [values_map[col] for col in present_cols]
-                conn.execute(
-                    f"INSERT OR REPLACE INTO conversation_summaries ({col_names}) VALUES ({placeholders})",  # noqa: S608  # validated static column names
-                    row_vals,
-                )
-                conn.execute("COMMIT")
-        except sqlite3.Error as exc:
-            raise CorruptSessionError(f"Failed updating summary DB {existing_db}: {exc}") from exc
-        return work_db.read_bytes()
+    return (
+        field_text(1, summary_text[:4_096])
+        + field_varint(2, max(0, step_count))
+        + field_bytes(3, build_timestamp_proto(modified_timestamp))
+        + field_text(4, trajectory_id)
+        + field_varint(5, 1)
+        + field_bytes(7, build_timestamp_proto(created_timestamp or modified_timestamp))
+        + field_bytes(9, build_workspace_proto(ws_uri, git_branch))
+        + field_bytes(10, build_timestamp_proto(modified_timestamp))
+        + field_text(15, "")
+        + field_varint(16, max(0, last_user_input_idx))
+        + field_bytes(17, meta_blob)
+        + field_varint(22, 4)
+        + field_varint(28, 4)
+    )
 
 
-def _stage_wal_sidecar_removal(summary_db: Path, journal: ITransactionJournal) -> None:
+def _check_summary_symlinks(summary_db: Path) -> None:
+    if summary_db.is_symlink():
+        raise CorruptSessionError(f"Refusing symlinked summary DB: {summary_db}")
     for suffix in ("-wal", "-shm"):
         side = summary_db.with_name(summary_db.name + suffix)
         if side.is_symlink():
             raise CorruptSessionError(f"Refusing symlinked summary DB sidecar: {side}")
-        if not side.is_file():
-            continue
-        saved_bytes = side.read_bytes()
-        side.unlink(missing_ok=True)
 
-        def _restore_sidecar(dst: Path = side, payload: bytes = saved_bytes) -> None:
-            dst.write_bytes(payload)
 
-        journal.register_cleanup(_restore_sidecar)
+def _build_fresh_summary_db_bytes(values_map: dict[str, object]) -> bytes:
+    with tempfile.TemporaryDirectory(prefix="rehitch-agy-sum-") as tmp_dir:
+        work_db = Path(tmp_dir) / "conversation_summaries.db"
+        try:
+            with closing(sqlite3.connect(str(work_db), timeout=5)) as conn:
+                conn.execute(f"PRAGMA user_version = {SUMMARY_DB_USER_VERSION}")
+                conn.execute("PRAGMA journal_mode = WAL")
+                conn.executescript(_SUMMARY_DDL)
+                cols = list(values_map.keys())
+                placeholders = ", ".join("?" for _ in cols)
+                col_names = ", ".join(cols)
+                conn.execute(
+                    f"INSERT OR REPLACE INTO conversation_summaries ({col_names}) VALUES ({placeholders})",  # noqa: S608  # validated static column names
+                    [values_map[c] for c in cols],
+                )
+                conn.commit()
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        except sqlite3.Error as exc:
+            raise CorruptSessionError(f"Failed creating summary DB: {exc}") from exc
+        return work_db.read_bytes()
+
+
+def _upsert_existing_summary_db(
+    summary_db: Path,
+    values_map: dict[str, object],
+    target_session_id: str,
+    journal: ITransactionJournal,
+) -> None:
+    _check_summary_symlinks(summary_db)
+    previous_cols: list[str] = []
+    previous_row: tuple[object, ...] | None = None
+    try:
+        with closing(sqlite3.connect(str(summary_db), timeout=5.0)) as conn:
+            conn.isolation_level = None
+            conn.execute("BEGIN IMMEDIATE")
+            cols_info = conn.execute("PRAGMA table_info('conversation_summaries')").fetchall()
+            all_table_cols = [str(row[1]) for row in cols_info]
+            present_cols = [col for col in all_table_cols if col in values_map]
+            if "conversation_id" not in present_cols:
+                conn.execute("ROLLBACK")
+                raise CorruptSessionError(f"Unsupported conversation_summaries schema: {summary_db}")
+            previous_cols = all_table_cols
+            select_cols = ", ".join(previous_cols)
+            previous_row = conn.execute(
+                f"SELECT {select_cols} FROM conversation_summaries WHERE conversation_id = ?",  # noqa: S608  # columns from PRAGMA table_info
+                (target_session_id,),
+            ).fetchone()
+            placeholders = ", ".join("?" for _ in present_cols)
+            col_names = ", ".join(present_cols)
+            conn.execute(
+                f"INSERT OR REPLACE INTO conversation_summaries ({col_names}) VALUES ({placeholders})",  # noqa: S608  # validated static column names
+                [values_map[col] for col in present_cols],
+            )
+            conn.execute("COMMIT")
+    except sqlite3.Error as exc:
+        raise CorruptSessionError(f"Failed updating summary DB {summary_db}: {exc}") from exc
+
+    def _rollback_row(
+        db_path: Path = summary_db,
+        conv_id: str = target_session_id,
+        saved_cols: list[str] = previous_cols,
+        saved_row: tuple[object, ...] | None = previous_row,
+    ) -> None:
+        if not db_path.is_file() or db_path.is_symlink():
+            return
+        with closing(sqlite3.connect(str(db_path), timeout=5.0)) as conn:
+            conn.isolation_level = None
+            conn.execute("BEGIN IMMEDIATE")
+            if saved_row is not None and saved_cols:
+                col_str = ", ".join(saved_cols)
+                ph_str = ", ".join("?" for _ in saved_cols)
+                conn.execute(
+                    f"INSERT OR REPLACE INTO conversation_summaries ({col_str}) VALUES ({ph_str})",  # noqa: S608  # columns from PRAGMA table_info
+                    list(saved_row),
+                )
+            else:
+                conn.execute(
+                    "DELETE FROM conversation_summaries WHERE conversation_id = ?",
+                    (conv_id,),
+                )
+            conn.execute("COMMIT")
+
+    journal.register_cleanup(_rollback_row)
 
 
 def _reencode_raw_field(field_number: int, wire_type: int, value: int | bytes) -> bytes:
@@ -178,11 +241,16 @@ def install_antigravity_database(
     effective_cwd: str,
     timestamp: str | None,
     journal: ITransactionJournal,
+    *,
+    trajectory_id: str = "",
+    meta_blob: bytes = b"",
+    created_timestamp: str | None = None,
+    git_branch: str | None = None,
 ) -> tuple[str, list[str]]:
 
     """
 
-    Atomically install conversation SQLite DB, summary row, and jetbox protobuf summary cache.
+    Atomically install conversation SQLite DB, WAL-safe summary row, and jetbox summary cache.
 
 
     Parameters
@@ -192,7 +260,7 @@ def install_antigravity_database(
     target_session_id : str
         Newly allocated target conversation UUID.
     db_bytes : bytes
-        Serialized 7-table Antigravity conversation SQLite DB bytes.
+        Serialized WAL-mode Antigravity conversation SQLite DB bytes.
     title : str
         Session title recorded in `conversation_summaries` and `jetbox_summaries_proto.pb`.
     preview : str
@@ -206,7 +274,15 @@ def install_antigravity_database(
     timestamp : str | None
         Timestamp recorded for last modification and user input time.
     journal : ITransactionJournal
-        Atomic journal registering rollback backups and newly created files.
+        Atomic journal registering rollback callbacks, backups, and newly created files.
+    trajectory_id : str
+        Matching `trajectory_meta.trajectory_id` UUID encoded in `raw_summary` field 4.
+    meta_blob : bytes
+        Serialized `trajectory_metadata_blob` bytes embedded in `raw_summary` field 17.
+    created_timestamp : str | None
+        Optional session creation timestamp encoded in `raw_summary` field 7.
+    git_branch : str | None
+        Optional active git branch name encoded in `raw_summary` field 9.
 
 
     Returns
@@ -217,19 +293,36 @@ def install_antigravity_database(
 
     Raises
     ------
-    None.
+    CorruptSessionError
+        When an existing summary DB or protobuf cache fails validation or SQLite update fails.
 
     """
 
-    conv_path = antigravity_cli_home / "conversations" / f"{target_session_id}.db"
-    journal.write_bytes_exclusive(str(conv_path), db_bytes)
-    sidecars: list[str] = []
+    pb_path = antigravity_cli_home / "jetbox_summaries_proto.pb"
+    summary_db = antigravity_cli_home / "conversation_summaries.db"
+    if pb_path.is_symlink() or summary_db.is_symlink():
+        raise CorruptSessionError(f"Refusing symlinked Antigravity store file under {antigravity_cli_home}")
 
+    pb_bytes = _build_updated_summary_cache_bytes(
+        pb_path=pb_path,
+        target_session_id=target_session_id,
+        title=title[:4_096],
+        step_count=step_count,
+    )
+
+    ws_uri = path_to_file_uri(effective_cwd)
     formatted_ts = _format_summary_timestamp(timestamp)
-    workspace_json = json.dumps(
-        [path_to_file_uri(effective_cwd)],
-        ensure_ascii=False,
-        separators=(",", ":"),
+    workspace_json = json.dumps([ws_uri], ensure_ascii=False, separators=(",", ":"))
+    raw_summary = _build_raw_summary_proto(
+        summary_text=title or preview or target_session_id,
+        step_count=step_count,
+        modified_timestamp=timestamp,
+        created_timestamp=created_timestamp,
+        trajectory_id=trajectory_id or target_session_id,
+        ws_uri=ws_uri,
+        git_branch=git_branch,
+        last_user_input_idx=last_user_input_idx,
+        meta_blob=meta_blob,
     )
     values_map: dict[str, object] = {
         "conversation_id": target_session_id,
@@ -238,8 +331,8 @@ def install_antigravity_database(
         "step_count": step_count,
         "last_modified_time": formatted_ts,
         "workspace_uris": workspace_json,
-        "status": "",
-        "source": "antigravity-cli",
+        "status": SUMMARY_STATUS_IDLE,
+        "source": "",
         "project_id": PROJECT_ID,
         "agent_name": "",
         "parent_conversation_id": "",
@@ -251,24 +344,21 @@ def install_antigravity_database(
         "last_user_input_time": formatted_ts,
         "last_user_input_step_index": last_user_input_idx,
         "app_data_dir": "antigravity-cli",
+        "raw_summary": raw_summary,
+        "group_id": "",
     }
 
-    summary_db = antigravity_cli_home / "conversation_summaries.db"
-    updated_summary_bytes = _build_updated_summary_db_bytes(summary_db, values_map)
+    conv_path = antigravity_cli_home / "conversations" / f"{target_session_id}.db"
+    journal.write_bytes_exclusive(str(conv_path), db_bytes)
+    sidecars: list[str] = []
+
     if summary_db.exists():
-        _stage_wal_sidecar_removal(summary_db, journal)
-        journal.replace_bytes_with_backup(str(summary_db), updated_summary_bytes)
+        _upsert_existing_summary_db(summary_db, values_map, target_session_id, journal)
     else:
-        journal.write_bytes_exclusive(str(summary_db), updated_summary_bytes)
+        fresh_summary_bytes = _build_fresh_summary_db_bytes(values_map)
+        journal.write_bytes_exclusive(str(summary_db), fresh_summary_bytes)
     sidecars.append(str(summary_db))
 
-    pb_path = antigravity_cli_home / "jetbox_summaries_proto.pb"
-    pb_bytes = _build_updated_summary_cache_bytes(
-        pb_path=pb_path,
-        target_session_id=target_session_id,
-        title=title[:4_096],
-        step_count=step_count,
-    )
     if pb_path.exists():
         journal.replace_bytes_with_backup(str(pb_path), pb_bytes)
     else:

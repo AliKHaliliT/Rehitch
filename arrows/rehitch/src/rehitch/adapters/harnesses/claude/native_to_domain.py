@@ -1,4 +1,5 @@
 import json
+import re
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -26,6 +27,42 @@ from rehitch.domain.schemas.memories import MemorySnapshotEvent
 from rehitch.domain.schemas.provenance import OriginStamp, ProvenanceRef
 from rehitch.domain.schemas.sessions import CanonicalSession
 from rehitch.services.formatting import decode_tool_name, extract_embedded_rehitch_items
+
+_LOCAL_COMMAND_BLOCK_RE = re.compile(
+    r"<(?P<tag>command-name|command-message|command-args|local-command-stdout|local-command-caveat)>.*?</(?P=tag)>",
+    re.DOTALL,
+)
+
+
+def is_claude_local_command_wrapper(text: str) -> bool:
+
+    """
+
+    Check whether a Claude user text payload contains only local CLI slash-command wrapper tags.
+
+
+    Parameters
+    ----------
+    text : str
+        Raw user message text from a Claude Code JSONL record.
+
+
+    Returns
+    -------
+    is_wrapper : bool
+        `True` when `text` holds at least one local command wrapper block and no user prose outside it.
+
+
+    Raises
+    ------
+    None.
+
+    """
+
+    stripped = text.strip()
+    if not stripped or _LOCAL_COMMAND_BLOCK_RE.search(stripped) is None:
+        return False
+    return not _LOCAL_COMMAND_BLOCK_RE.sub("", stripped).strip()
 
 
 def _string_val(value: object) -> str | None:
@@ -261,6 +298,8 @@ class _ClaudeParseState:
         rec_idx: int,
         ts: str | None,
     ) -> None:
+        if is_claude_local_command_wrapper(content):
+            return
         origins, leading, trailing, cleaned = _split_embedded_around_prose(content)
         if origins and not self.origins:
             self.origins.extend(origins)
@@ -299,6 +338,35 @@ class _ClaudeParseState:
                     attachments.append(img)
         return text_parts, attachments, tool_results
 
+    def _emit_user_blocks(
+        self,
+        text_parts: list[str],
+        attachments: list[MediaAttachment],
+        rec: Mapping[str, object],
+        rec_idx: int,
+        ts: str | None,
+    ) -> None:
+        raw_joined = "\n".join(text_parts)
+        if not attachments and is_claude_local_command_wrapper(raw_joined):
+            return
+        origins, leading, trailing, cleaned = _split_embedded_around_prose(raw_joined)
+        if origins and not self.origins:
+            self.origins.extend(origins)
+        self.events.extend(leading)
+        if cleaned or attachments:
+            self.turn_index += 1
+            self._record_turn_timestamp(self.turn_index, ts)
+            self.events.append(
+                UserMessageEvent(
+                    text=cleaned,
+                    attachments=tuple(attachments),
+                    timestamp=ts,
+                    turn_index=self.turn_index,
+                    provenance=self._ref(rec_idx, 0, "user", _string_val(rec.get("uuid"))),
+                )
+            )
+        self.events.extend(trailing)
+
     def handle_user(self, rec: Mapping[str, object], rec_idx: int) -> None:
         if bool(rec.get("isMeta")):
             return
@@ -320,24 +388,7 @@ class _ClaudeParseState:
         for b_idx, block in tool_results:
             self._pair_tool_result(block, rec_idx, b_idx, ts, tur_agent_id)
         if text_parts or attachments:
-            raw_joined = "\n".join(text_parts)
-            origins, leading, trailing, cleaned = _split_embedded_around_prose(raw_joined)
-            if origins and not self.origins:
-                self.origins.extend(origins)
-            self.events.extend(leading)
-            if cleaned or attachments:
-                self.turn_index += 1
-                self._record_turn_timestamp(self.turn_index, ts)
-                self.events.append(
-                    UserMessageEvent(
-                        text=cleaned,
-                        attachments=tuple(attachments),
-                        timestamp=ts,
-                        turn_index=self.turn_index,
-                        provenance=self._ref(rec_idx, 0, "user", _string_val(rec.get("uuid"))),
-                    )
-                )
-            self.events.extend(trailing)
+            self._emit_user_blocks(text_parts, attachments, rec, rec_idx, ts)
 
     def _pair_tool_result(
         self,

@@ -35,15 +35,23 @@ def _parse_frontmatter(cleaned: str, default_title: str) -> tuple[MemoryCategory
     if fm_match is None:
         return category, title, cleaned
     header, body = fm_match.group(1), (fm_match.group(2) or "").strip()
+    seen_top_type = False
+    seen_top_name = False
     for line in header.splitlines():
-        if line.startswith("type:"):
-            raw_cat = _strip_yaml_quotes(line.split(":", 1)[1])
+        stripped_line = line.strip()
+        is_indented = len(line) > len(line.lstrip(" \t"))
+        if stripped_line.startswith("type:") and (not is_indented or not seen_top_type):
+            raw_cat = _strip_yaml_quotes(stripped_line.split(":", 1)[1])
             if raw_cat in _VALID_CATEGORIES:
                 category = raw_cat  # type: ignore[assignment]
-        elif line.startswith("name:"):
-            parsed_name = _strip_yaml_quotes(line.split(":", 1)[1])
+                if not is_indented:
+                    seen_top_type = True
+        elif stripped_line.startswith("name:") and (not is_indented or not seen_top_name):
+            parsed_name = _strip_yaml_quotes(stripped_line.split(":", 1)[1])
             if parsed_name:
                 title = parsed_name
+                if not is_indented:
+                    seen_top_name = True
     return category, title, body
 
 
@@ -224,15 +232,16 @@ def sync_claude_memory_file(
     if not cwd or not memories:
         return None
     memory_file = claude_home / "projects" / claude_project_slug(cwd) / "memory" / "MEMORY.md"
+    existing = memory_file.read_text(encoding="utf-8", errors="replace") if memory_file.exists() else ""
+    stripped = _FENCED_BLOCK_RE.sub("", existing).replace("\r\n", "\n").replace("\r", "\n").strip()
     to_sync = [
         mem
         for mem in memories
-        if not (source_harness == "claude" and paths_match(mem.source_path, str(memory_file)))
+        if not paths_match(mem.source_path, str(memory_file))
+        and (not stripped or mem.content.replace("\r\n", "\n").replace("\r", "\n").strip() not in stripped)
     ]
     if not to_sync:
         return None
-    existing = memory_file.read_text(encoding="utf-8", errors="replace") if memory_file.exists() else ""
-    stripped = _FENCED_BLOCK_RE.sub("", existing).strip()
     entries = "\n\n".join(f"### {mem.title}\n{mem.content}" for mem in to_sync)
     bounded = _compose_bounded_memory(stripped, entries, source_harness)
     if bounded is None:

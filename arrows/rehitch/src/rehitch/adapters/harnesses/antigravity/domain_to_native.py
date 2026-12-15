@@ -2,11 +2,14 @@ import json
 import sqlite3
 import tempfile
 import uuid
+from collections.abc import Sequence
 from contextlib import closing
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
 from rehitch.adapters.filesystem import path_to_file_uri
+from rehitch.adapters.harnesses.antigravity.brain_io import StagedAttachment, stage_attachment
 from rehitch.adapters.harnesses.antigravity.proto_wire import (
     decode_fields,
     field_bytes,
@@ -18,6 +21,7 @@ from rehitch.adapters.harnesses.antigravity.proto_wire import (
 from rehitch.domain.schemas.artifacts import ArtifactSnapshotEvent
 from rehitch.domain.schemas.events import (
     AssistantMessageEvent,
+    MediaAttachment,
     ReasoningSummaryEvent,
     TimelineEvent,
     ToolExchangeEvent,
@@ -33,7 +37,8 @@ STEP_PLANNER_RESPONSE = 15
 STEP_GENERIC = 132
 STATUS_DONE = 3
 STATUS_ERROR = 4
-PROJECT_ID = "antigravity-cli"
+PROJECT_ID = "default-cli-project"
+CONVERSATION_DB_USER_VERSION = 1
 
 _DDL = """
 CREATE TABLE trajectory_meta (
@@ -44,67 +49,185 @@ CREATE TABLE trajectory_meta (
 );
 CREATE TABLE steps (
     idx INTEGER PRIMARY KEY,
-    step_type INTEGER NOT NULL,
-    status INTEGER NOT NULL,
-    has_subtrajectory INTEGER NOT NULL DEFAULT 0,
+    step_type INTEGER NOT NULL DEFAULT 0,
+    status INTEGER NOT NULL DEFAULT 0,
+    has_subtrajectory NUMERIC NOT NULL DEFAULT false,
     metadata BLOB,
     error_details BLOB,
     permissions BLOB,
     task_details BLOB,
     render_info BLOB,
-    step_payload BLOB NOT NULL,
+    step_payload BLOB,
     step_format INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX idx_steps_status ON steps(status);
 CREATE INDEX idx_steps_step_type ON steps(step_type);
 CREATE TABLE gen_metadata (
     idx INTEGER PRIMARY KEY,
-    data BLOB NOT NULL
+    data BLOB,
+    size INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE executor_metadata (
-    id TEXT PRIMARY KEY,
-    data BLOB NOT NULL
+    idx INTEGER PRIMARY KEY,
+    data BLOB
 );
 CREATE TABLE parent_references (
-    id TEXT PRIMARY KEY,
-    data BLOB NOT NULL
+    idx INTEGER PRIMARY KEY,
+    data BLOB
 );
 CREATE TABLE trajectory_metadata_blob (
-    id TEXT PRIMARY KEY,
-    data BLOB NOT NULL
+    id TEXT PRIMARY KEY DEFAULT "main",
+    data BLOB
 );
 CREATE TABLE battle_mode_infos (
-    id TEXT PRIMARY KEY,
-    data BLOB NOT NULL
+    idx INTEGER PRIMARY KEY,
+    data BLOB
 );
 """
 
 
-def _parse_epoch_seconds(timestamp: str | None) -> int:
-    if not timestamp:
-        return int(datetime.now(UTC).timestamp())
-    try:
-        parsed = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
-        if parsed.tzinfo is None:
-            parsed = parsed.replace(tzinfo=UTC)
-        return int(parsed.timestamp())
-    except ValueError:
-        return int(datetime.now(UTC).timestamp())
+@dataclass(frozen=True, slots=True)
+class BuiltAntigravityDb:
+
+    """
+
+    Serialized Antigravity conversation database bytes paired with summary and brain payloads.
+
+    """
+
+    db_bytes: bytes
+    trajectory_id: str
+    meta_blob: bytes
+    step_count: int
+    last_user_idx: int
+    preview: str
+    memories: list[MemorySnapshotEvent]
+    artifacts: list[ArtifactSnapshotEvent]
+    attachments: tuple[StagedAttachment, ...]
+
+
+def parse_timestamp_parts(timestamp: str | None) -> tuple[int, int]:
+
+    """
+
+    Parse an optional ISO-8601 timestamp into protobuf `(seconds, nanoseconds)` UTC integers.
+
+
+    Parameters
+    ----------
+    timestamp : str | None
+        Optional ISO-8601 or SQLite UTC timestamp string; defaults to current UTC time.
+
+
+    Returns
+    -------
+    parts : tuple[int, int]
+        Whole UTC epoch seconds and fractional nanoseconds in `[0, 999_999_999]`.
+
+
+    Raises
+    ------
+    None.
+
+    """
+
+    dt: datetime | None = None
+    if timestamp:
+        try:
+            parsed = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+            dt = parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
+        except ValueError:
+            dt = None
+    if dt is None:
+        dt = datetime.now(UTC)
+    epoch = dt.timestamp()
+    seconds = int(epoch)
+    nanos = dt.microsecond * 1_000
+    return seconds, nanos
+
+
+def build_timestamp_proto(timestamp: str | None) -> bytes:
+
+    """
+
+    Encode a UTC timestamp into Google `Timestamp` protobuf wire bytes (`field 1` sec, `field 2` nanos).
+
+
+    Parameters
+    ----------
+    timestamp : str | None
+        Optional ISO-8601 or SQLite timestamp string.
+
+
+    Returns
+    -------
+    encoded : bytes
+        Wire-encoded protobuf Timestamp message.
+
+
+    Raises
+    ------
+    None.
+
+    """
+
+    seconds, nanos = parse_timestamp_parts(timestamp)
+    encoded = field_varint(1, max(0, seconds))
+    if nanos > 0:
+        encoded += field_varint(2, nanos)
+    return encoded
+
+
+def build_workspace_proto(ws_uri: str, git_branch: str | None = None) -> bytes:
+
+    """
+
+    Encode an Antigravity workspace entry (`uri`, `git_root_uri`, remote, optional `branch`).
+
+
+    Parameters
+    ----------
+    ws_uri : str
+        Canonical `file://` workspace URI.
+    git_branch : str | None
+        Optional active git branch name stored in field 4.
+
+
+    Returns
+    -------
+    encoded : bytes
+        Wire-encoded protobuf workspace message matching `agy` 1.5.31.
+
+
+    Raises
+    ------
+    None.
+
+    """
+
+    encoded = field_text(1, ws_uri) + field_text(2, ws_uri) + field_text(3, "")
+    if git_branch:
+        encoded += field_text(4, git_branch)
+    return encoded
 
 
 def _build_trajectory_metadata_blob(
     conversation_id: str,
     cwd: str,
     timestamp: str | None,
+    git_branch: str | None = None,
 ) -> bytes:
     ws_uri = path_to_file_uri(cwd)
-    ts_blob = field_varint(1, _parse_epoch_seconds(timestamp))
+    ws_blob = build_workspace_proto(ws_uri, git_branch)
+    ts_blob = build_timestamp_proto(timestamp)
     return (
-        field_bytes(1, field_text(1, ws_uri))
+        field_bytes(1, ws_blob)
         + field_bytes(2, ts_blob)
+        + field_text(3, str(uuid.uuid4()))
         + field_text(6, conversation_id)
         + field_text(7, ws_uri)
         + field_text(18, PROJECT_ID)
+        + field_varint(25, 2)
     )
 
 
@@ -132,14 +255,17 @@ class _AgyWriterState:
         target_session_id: str,
         trajectory_id: str,
         origin: OriginStamp,
+        attachments_dir: Path,
     ) -> None:
         self.target_session_id = target_session_id
         self.trajectory_id = trajectory_id
         self.origin_block = format_origin_block(origin, "antigravity")
+        self.attachments_dir = attachments_dir
         self.origin_emitted = False
         self.inline_buffer: list[str] = []
         self.step_rows: list[tuple[int, int, int, bytes | None, bytes]] = []
         self.text_steps: list[tuple[int, int]] = []
+        self.staged_attachments: list[StagedAttachment] = []
         self.first_user_preview = ""
         self.last_user_idx = 0
 
@@ -152,6 +278,15 @@ class _AgyWriterState:
             parts.extend(self.inline_buffer)
             self.inline_buffer.clear()
         return parts
+
+    def _stage_attachments(self, attachments: Sequence[MediaAttachment]) -> list[str]:
+        markers: list[str] = []
+        for att in attachments:
+            staged, marker = stage_attachment(att, len(self.staged_attachments), self.attachments_dir)
+            if staged is not None:
+                self.staged_attachments.append(staged)
+            markers.append(marker)
+        return markers
 
     def _append_step(
         self,
@@ -166,9 +301,12 @@ class _AgyWriterState:
 
     def emit_user(self, ev: UserMessageEvent) -> None:
         prefix = self._consume_prefix()
-        full_text = "\n\n".join([*prefix, ev.text]) if prefix else ev.text
+        att_markers = self._stage_attachments(ev.attachments)
+        body_parts = [part for part in (ev.text, *att_markers) if part]
+        body_text = "\n".join(body_parts)
+        full_text = "\n\n".join([*prefix, body_text]) if prefix and body_text else ("\n\n".join(prefix) if prefix else body_text)
         if not self.first_user_preview:
-            self.first_user_preview = ev.text[:240]
+            self.first_user_preview = (ev.text or body_text)[:240]
         idx = len(self.step_rows)
         ref = _step_reference_meta(self.trajectory_id, idx, self.target_session_id)
         meta = field_bytes(20, ref)
@@ -225,7 +363,9 @@ class _AgyWriterState:
             field_bytes(1, field_text(1, k) + field_text(2, _arg_value_text(v)))
             for k, v in _parse_args_dict(ev.arguments_json).items()
         )
-        out_body = f"{tool_meta_header}\n{ev.output_text}" if tool_meta_header else ev.output_text
+        att_markers = self._stage_attachments(ev.output_attachments)
+        out_parts = [part for part in (tool_meta_header, ev.output_text, *att_markers) if part]
+        out_body = "\n".join(out_parts)
         res_inner = field_text(1, out_body) + field_bytes(
             2, field_text(1, "rehitch_call_id") + field_text(2, ev.call_id)
         )
@@ -299,11 +439,12 @@ def build_antigravity_db_bytes(
     origin: OriginStamp,
     target_session_id: str,
     effective_cwd: str,
-) -> tuple[bytes, int, int, str, list[MemorySnapshotEvent], list[ArtifactSnapshotEvent]]:
+    attachments_dir: Path | None = None,
+) -> BuiltAntigravityDb:
 
     """
 
-    Serialize a canonical session into Antigravity 7-table SQLite bytes with step metadata linkage.
+    Serialize a canonical session into Antigravity 1.5.31 WAL-mode SQLite bytes and sidecar payloads.
 
 
     Parameters
@@ -316,12 +457,15 @@ def build_antigravity_db_bytes(
         Newly allocated UUIDv4 target conversation ID.
     effective_cwd : str
         Normalized target workspace working directory path.
+    attachments_dir : Path | None
+        Destination brain attachments directory referenced by step attachment markers.
 
 
     Returns
     -------
-    built : tuple[bytes, int, int, str, list[MemorySnapshotEvent], list[ArtifactSnapshotEvent]]
-        Raw `.db` file bytes, step count, last user input step index, preview text, memories, artifacts.
+    BuiltAntigravityDb
+        Serialized `.db` bytes (`PRAGMA user_version = 1`, WAL mode), trajectory metadata blob,
+        step metrics, and staged memories, artifacts, and binary attachments.
 
 
     Raises
@@ -331,17 +475,30 @@ def build_antigravity_db_bytes(
     """
 
     trajectory_id = str(uuid.uuid4())
-    writer = _AgyWriterState(target_session_id=target_session_id, trajectory_id=trajectory_id, origin=origin)
+    att_dir = attachments_dir or (Path("brain") / target_session_id / "attachments")
+    writer = _AgyWriterState(
+        target_session_id=target_session_id,
+        trajectory_id=trajectory_id,
+        origin=origin,
+        attachments_dir=att_dir,
+    )
     memories: list[MemorySnapshotEvent] = []
     artifacts: list[ArtifactSnapshotEvent] = []
     for ev in session.events:
         writer.emit_event(ev, memories, artifacts)
     writer.flush_trailing_inline()
 
-    meta_blob = _build_trajectory_metadata_blob(target_session_id, effective_cwd, session.started_at)
+    meta_blob = _build_trajectory_metadata_blob(
+        target_session_id,
+        effective_cwd,
+        session.started_at,
+        git_branch=session.git_branch,
+    )
     with tempfile.TemporaryDirectory(prefix="rehitch-agy-build-") as tmp_dir:
         db_file = Path(tmp_dir) / f"{target_session_id}.db"
         with closing(sqlite3.connect(str(db_file), timeout=5)) as conn:
+            conn.execute(f"PRAGMA user_version = {CONVERSATION_DB_USER_VERSION}")
+            conn.execute("PRAGMA journal_mode = WAL")
             conn.executescript(_DDL)
             conn.execute(
                 "INSERT INTO trajectory_meta (trajectory_id, cascade_id, trajectory_type, source) "
@@ -358,13 +515,17 @@ def build_antigravity_db_bytes(
                 writer.step_rows,
             )
             conn.commit()
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         db_bytes = db_file.read_bytes()
 
-    return (
-        db_bytes,
-        len(writer.step_rows),
-        writer.last_user_idx,
-        writer.first_user_preview,
-        memories,
-        artifacts,
+    return BuiltAntigravityDb(
+        db_bytes=db_bytes,
+        trajectory_id=trajectory_id,
+        meta_blob=meta_blob,
+        step_count=len(writer.step_rows),
+        last_user_idx=writer.last_user_idx,
+        preview=writer.first_user_preview,
+        memories=memories,
+        artifacts=artifacts,
+        attachments=tuple(writer.staged_attachments),
     )

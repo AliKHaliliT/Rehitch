@@ -546,3 +546,302 @@ def test_antigravity_visible_thinking_native_tool_popping_resolved_sort_and_jets
     )
     jetski_listed = adapter.list_sessions(cwd_filter="/workspace/jetski-proj/")
     assert any(d.session_id == "99999999-9999-4999-8999-999999999999" for d in jetski_listed)
+
+
+def _open_agy_1531_summary_db(cli_home: Path) -> sqlite3.Connection:
+    sum_db = cli_home / "conversation_summaries.db"
+    live_conn = sqlite3.connect(str(sum_db))
+    live_conn.execute("PRAGMA user_version = 3")
+    live_conn.execute("PRAGMA journal_mode = WAL")
+    live_conn.execute(
+        """
+        CREATE TABLE conversation_summaries (
+            conversation_id TEXT PRIMARY KEY,
+            title TEXT NOT NULL DEFAULT '',
+            preview TEXT NOT NULL DEFAULT '',
+            step_count INTEGER NOT NULL DEFAULT 0,
+            last_modified_time DATETIME NOT NULL DEFAULT '',
+            workspace_uris TEXT NOT NULL DEFAULT '[]',
+            status TEXT NOT NULL DEFAULT '',
+            source TEXT NOT NULL DEFAULT '',
+            project_id TEXT NOT NULL DEFAULT '',
+            agent_name TEXT NOT NULL DEFAULT '',
+            parent_conversation_id TEXT NOT NULL DEFAULT '',
+            nesting_depth INTEGER NOT NULL DEFAULT 0,
+            battle_id TEXT NOT NULL DEFAULT '',
+            winning_conversation_id TEXT NOT NULL DEFAULT '',
+            not_fully_idle NUMERIC NOT NULL DEFAULT false,
+            killed NUMERIC NOT NULL DEFAULT false,
+            last_user_input_time DATETIME NOT NULL DEFAULT '',
+            last_user_input_step_index INTEGER NOT NULL DEFAULT -1,
+            app_data_dir TEXT NOT NULL DEFAULT '',
+            raw_summary BLOB,
+            group_id TEXT NOT NULL DEFAULT ''
+        )
+        """
+    )
+    live_conn.execute(
+        "INSERT INTO conversation_summaries (conversation_id, title, preview, step_count, status, project_id) "
+        "VALUES ('native-open-row', 'Native', 'hello', 2, 'CASCADE_RUN_STATUS_IDLE', 'default-cli-project')"
+    )
+    live_conn.commit()
+    return live_conn
+
+
+def test_antigravity_1_5_31_raw_summary_and_concurrent_wal_write(tmp_path: Path) -> None:
+    cli_home = tmp_path / "agy_1531_cli"
+    (cli_home / "conversations").mkdir(parents=True, exist_ok=True)
+    app_home = tmp_path / "agy_1531_app"
+    app_home.mkdir(parents=True, exist_ok=True)
+    claude_home = tmp_path / "claude_1531_home"
+    shutil.copytree(FIXTURES_ROOT / "claude", claude_home)
+    archives = tmp_path / "archives"
+
+    live_conn = _open_agy_1531_summary_db(cli_home)
+    claude = ClaudeAdapter(claude_home=claude_home)
+    agy_1531 = AntigravityAdapter(
+        antigravity_cli_home=cli_home,
+        antigravity_home=app_home,
+        cli_version_probe=lambda: "agy 1.5.31",
+    )
+    service = TransferService(
+        adapters={"claude": claude, "antigravity": agy_1531},
+        config=RehitchConfig(),
+        journal_factory=lambda: FileTransactionJournal(archives),
+    )
+
+    try:
+        out = service.transfer(
+            "11111111-1111-4111-8111-111111111111",
+            "claude",
+            TransferOptions(target_harness="antigravity"),
+        )
+        assert out.verification.verified is True
+        row = live_conn.execute(
+            "SELECT status, source, project_id, raw_summary, step_count FROM conversation_summaries WHERE conversation_id = ?",
+            (out.target_session_id,),
+        ).fetchone()
+        assert row is not None
+        assert row[0] == "CASCADE_RUN_STATUS_IDLE"
+        assert row[1] == ""
+        assert row[2] == "default-cli-project"
+        raw_summary = row[3]
+        assert isinstance(raw_summary, bytes) and len(raw_summary) > 100
+        rs_fields = decode_fields(raw_summary)
+        assert first_varint(rs_fields, 2) == row[4]
+        assert first_varint(rs_fields, 5) == 1
+        assert first_varint(rs_fields, 22) == 4
+        assert first_varint(rs_fields, 28) == 4
+    finally:
+        live_conn.close()
+
+    with closing(sqlite3.connect(out.target_path)) as conv_conn:
+        assert conv_conn.execute("PRAGMA user_version").fetchone()[0] == 1
+        assert conv_conn.execute("PRAGMA journal_mode").fetchone()[0].lower() == "wal"
+        traj_id = conv_conn.execute("SELECT trajectory_id FROM trajectory_meta").fetchone()[0]
+        meta_blob = conv_conn.execute("SELECT data FROM trajectory_metadata_blob WHERE id = 'main'").fetchone()[0]
+        assert first_text(rs_fields, 4) == traj_id
+        assert first_bytes(rs_fields, 17) == meta_blob
+        meta_fields = decode_fields(meta_blob)
+        assert first_text(meta_fields, 18) == "default-cli-project"
+        assert first_varint(meta_fields, 25) == 2
+
+
+def test_antigravity_brain_attachments_round_trip_and_refuse_traversal(tmp_path: Path) -> None:
+    import base64
+    import struct
+
+    from rehitch.adapters.harnesses.antigravity.brain_io import extract_antigravity_attachments
+    from rehitch.domain.schemas.events import MediaAttachment
+    from rehitch.domain.schemas.provenance import OriginStamp, ProvenanceRef
+    from rehitch.domain.schemas.sessions import CanonicalSession
+
+    cli_home = tmp_path / "agy_att_cli"
+    (cli_home / "conversations").mkdir(parents=True, exist_ok=True)
+    app_home = tmp_path / "agy_att_app"
+    app_home.mkdir(parents=True, exist_ok=True)
+    claude_home = tmp_path / "claude_att_home"
+    claude_home.mkdir(parents=True, exist_ok=True)
+    archives = tmp_path / "archives"
+
+    png_bytes = (
+        b"\x89PNG\r\n\x1a\n"
+        + struct.pack(">I", 13)
+        + b"IHDR"
+        + struct.pack(">II", 64, 64)
+        + b"\x08\x02\x00\x00\x00\x00\x00\x00\x00"
+    )
+    png_b64 = base64.b64encode(png_bytes).decode("ascii")
+    ref = ProvenanceRef(source_harness="claude", source_session_id="img-src", record_index=0)
+    src_session = CanonicalSession(
+        session_id="img-src",
+        source_harness="claude",
+        source_path=str(tmp_path / "img-src.jsonl"),
+        source_sha256="a" * 64,
+        cwd="/workspace/demo",
+        git_branch="main",
+        title="Image Round-Trip",
+        started_at="2026-12-15T20:00:00.000Z",
+        updated_at="2026-12-15T20:05:00.000Z",
+        events=(
+            UserMessageEvent(
+                text="Inspect screenshot",
+                attachments=(MediaAttachment(mime_type="image/png", base64_data=png_b64, filename="shot.png"),),
+                turn_index=0,
+                provenance=ref,
+            ),
+            ToolExchangeEvent(
+                call_id="tool_img_1",
+                tool_name="Read",
+                source_harness="claude",
+                arguments_json='{"file_path":"sample.png"}',
+                output_text="Read image",
+                output_attachments=(MediaAttachment(mime_type="image/png", base64_data=png_b64, filename="sample.png"),),
+                turn_index=0,
+                provenance=ref,
+            ),
+            AssistantMessageEvent(text="Looks sharp.", model="claude-sonnet-5-5", turn_index=0, provenance=ref),
+        ),
+        raw_record_count=3,
+    )
+    claude = ClaudeAdapter(claude_home=claude_home)
+    seed_journal = FileTransactionJournal(archives)
+    seed_written = claude.write_session(
+        src_session,
+        OriginStamp(
+            source_harness="claude",
+            source_session_id="img-src",
+            source_path="/workspace/img-src.jsonl",
+            primary_model="claude-sonnet-5-5",
+            cwd="/workspace/demo",
+            transferred_at="2026-12-15T20:00:00.000Z",
+        ),
+        TransferOptions(target_harness="claude"),
+        seed_journal,
+    )
+    seed_journal.commit()
+
+    agy_1531 = AntigravityAdapter(
+        antigravity_cli_home=cli_home,
+        antigravity_home=app_home,
+        cli_version_probe=lambda: "agy 1.5.31",
+    )
+    service = TransferService(
+        adapters={"claude": claude, "antigravity": agy_1531},
+        config=RehitchConfig(),
+        journal_factory=lambda: FileTransactionJournal(archives),
+    )
+
+    out = service.transfer(seed_written.primary_path, "claude", TransferOptions(target_harness="antigravity"))
+    assert out.verification.verified is True
+    att_dir = app_home / "brain" / out.target_session_id / "attachments"
+    saved_pngs = sorted(att_dir.glob("*.png"))
+    assert len(saved_pngs) == 2
+    assert all(p.read_bytes() == png_bytes for p in saved_pngs)
+
+    back = service.transfer(out.target_session_id, "antigravity", TransferOptions(target_harness="claude"))
+    assert back.verification.verified is True
+    back_session = claude.read_session(back.target_path)
+    assert back_session.git_branch == "main"
+    back_user = next(ev for ev in back_session.events if isinstance(ev, UserMessageEvent))
+    back_tool = next(ev for ev in back_session.events if isinstance(ev, ToolExchangeEvent))
+    assert base64.b64decode(back_user.attachments[0].base64_data) == png_bytes
+    assert base64.b64decode(back_tool.output_attachments[0].base64_data) == png_bytes
+
+    escaped_text, escaped_atts = extract_antigravity_attachments(
+        'Check\n[rehitch-attachment mime="image/png" file="../escape.png" name="evil.png" path="/etc/passwd"]',
+        att_dir,
+    )
+    assert escaped_atts == ()
+    assert "[attachment omitted: image/png (evil.png)]" in escaped_text
+
+
+def test_antigravity_1_5_31_field14_opaque_signature_is_stripped_and_counted(tmp_path: Path) -> None:
+    cli_home = tmp_path / "agy_sig_cli"
+    (cli_home / "conversations").mkdir(parents=True, exist_ok=True)
+    app_home = tmp_path / "agy_sig_app"
+    app_home.mkdir(parents=True, exist_ok=True)
+    claude_home = tmp_path / "claude_sig_home"
+    claude_home.mkdir(parents=True, exist_ok=True)
+
+    sig_conv = "99999999-1531-4531-8531-999999999999"
+    sig_db = cli_home / "conversations" / f"{sig_conv}.db"
+    step_u = field_varint(1, 14) + field_varint(4, 3) + field_bytes(19, field_text(2, "Check sig"))
+    step_p = (
+        field_varint(1, 15)
+        + field_varint(4, 3)
+        + field_bytes(
+            20,
+            field_text(1, "Done.")
+            + field_text(3, "Thinking trace")
+            + field_bytes(14, b"AGY_1531_OPAQUE_SIG_BYTES_645"),
+        )
+    )
+    with closing(sqlite3.connect(str(sig_db))) as sconn:
+        sconn.executescript(_DDL)
+        sconn.execute("INSERT INTO trajectory_meta VALUES ('t-sig', ?, 4, 17)", (sig_conv,))
+        sconn.executemany(
+            "INSERT INTO steps (idx, step_type, status, has_subtrajectory, metadata, step_payload, step_format) "
+            "VALUES (?, ?, 3, 0, NULL, ?, 0)",
+            [(0, 14, step_u), (1, 15, step_p)],
+        )
+        sconn.commit()
+
+    service = TransferService(
+        adapters={
+            "claude": ClaudeAdapter(claude_home=claude_home),
+            "antigravity": AntigravityAdapter(
+                antigravity_cli_home=cli_home,
+                antigravity_home=app_home,
+                cli_version_probe=lambda: "agy 1.5.31",
+            ),
+        },
+        config=RehitchConfig(),
+        journal_factory=lambda: FileTransactionJournal(tmp_path / "archives"),
+    )
+    sig_out = service.transfer(str(sig_db), "antigravity", TransferOptions(target_harness="claude"))
+    assert sig_out.verification.verified is True
+    assert sig_out.counts.opaque_signatures_stripped == 1
+    assert "AGY_1531_OPAQUE_SIG_BYTES_645" not in Path(sig_out.target_path).read_text(encoding="utf-8")
+
+
+def test_antigravity_in_place_summary_upsert_rolls_back_inserted_row(tmp_path: Path) -> None:
+    from rehitch.adapters.harnesses.antigravity.db_installer import install_antigravity_database
+
+    cli_home = tmp_path / "agy_rb_cli"
+    (cli_home / "conversations").mkdir(parents=True, exist_ok=True)
+    live_conn = _open_agy_1531_summary_db(cli_home)
+    journal = FileTransactionJournal(tmp_path / "archives")
+    target_id = "88888888-1531-4531-8531-888888888888"
+
+    try:
+        install_antigravity_database(
+            antigravity_cli_home=cli_home,
+            target_session_id=target_id,
+            db_bytes=b"SQLite format 3\x00",
+            title="Rollback Test",
+            preview="preview",
+            step_count=2,
+            last_user_input_idx=0,
+            effective_cwd="/workspace/demo",
+            timestamp="2026-12-15T20:00:00Z",
+            journal=journal,
+            trajectory_id="traj-rb",
+        )
+        present = live_conn.execute(
+            "SELECT COUNT(*) FROM conversation_summaries WHERE conversation_id = ?",
+            (target_id,),
+        ).fetchone()[0]
+        assert present == 1
+
+        journal.rollback()
+
+        remaining = {
+            str(r[0])
+            for r in live_conn.execute("SELECT conversation_id FROM conversation_summaries").fetchall()
+        }
+        assert target_id not in remaining
+        assert "native-open-row" in remaining
+        assert not (cli_home / "conversations" / f"{target_id}.db").exists()
+    finally:
+        live_conn.close()

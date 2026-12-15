@@ -62,12 +62,41 @@ def _sanitize_claude_tool_id(call_id: str) -> str:
     return f"{prefix}_{digest}"
 
 
-def _derive_initial_model(session: CanonicalSession) -> str:
-    if session.primary_model and not session.primary_model.startswith("<"):
-        return session.primary_model
+def _valid_model_name(raw: str | None) -> str | None:
+    if raw and not raw.startswith("<"):
+        return raw
+    return None
+
+
+def _origin_primary_model(origin: OriginStamp) -> str | None:
+    candidate = _valid_model_name(origin.primary_model)
+    if candidate:
+        return candidate
+    for hop in reversed(origin.prior_hops):
+        found = _origin_primary_model(hop)
+        if found:
+            return found
+    return None
+
+
+def _derive_initial_model(session: CanonicalSession, origin: OriginStamp) -> str:
+    direct = _valid_model_name(session.primary_model)
+    if direct:
+        return direct
     for ev in session.events:
-        if isinstance(ev, AssistantMessageEvent) and ev.model and not ev.model.startswith("<"):
-            return ev.model
+        if isinstance(ev, StateSwitchEvent) and ev.switch_type == "model":
+            prev = _valid_model_name(ev.previous_value)
+            if prev:
+                return prev
+            break
+    inherited = _origin_primary_model(origin)
+    if inherited:
+        return inherited
+    for ev in session.events:
+        if isinstance(ev, AssistantMessageEvent):
+            msg_model = _valid_model_name(ev.model)
+            if msg_model:
+                return msg_model
     return "claude-sonnet-4-5"
 
 
@@ -85,7 +114,7 @@ class _ClaudeWriterState:
         self.origin_block = format_origin_block(origin, "claude")
         self.records: list[dict[str, object]] = []
         self.parent_uuid: str | None = None
-        self.current_model = _derive_initial_model(session)
+        self.current_model = _derive_initial_model(session, origin)
         self.inline_buffer: list[str] = []
         self.origin_emitted = False
         self._open_assistant_msg_id: str | None = None

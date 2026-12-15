@@ -279,9 +279,22 @@ def test_codex_boilerplate_nested_thread_spawn_subagents_and_scoped_memories(tmp
     assert "alpha" in alpha_mems[0].content
     assert "Secret notes" not in alpha_mems[0].content
 
+    from rehitch.domain.schemas.memories import MemorySnapshotEvent
+    from rehitch.domain.schemas.provenance import ProvenanceRef
+
+    foreign_mem = MemorySnapshotEvent(
+        scope="project",
+        category="project",
+        title="Claude Alpha Rule",
+        content="Prefer strict typing in alpha.",
+        source_path="/claude/projects/-workspace-alpha/memory/rules.md",
+        provenance=ProvenanceRef(source_harness="claude", source_session_id="c1", record_index=0),
+    )
     mem_journal = FileTransactionJournal(tmp_path / "archives3")
-    sync_codex_memory_file(codex_home, "/workspace/alpha", "claude", alpha_mems, mem_journal)
+    sync_codex_memory_file(codex_home, "/workspace/alpha", "claude", [*alpha_mems, foreign_mem], mem_journal)
     mem_journal.commit()
     synced_text = mem_file.read_text(encoding="utf-8")
     assert "Other workspace fence" in synced_text
     assert 'cwd="/workspace/alpha"' in synced_text
+    assert "Prefer strict typing in alpha." in synced_text
+    assert synced_text.count("Notes for /workspace/alpha.") == 1

@@ -352,3 +352,150 @@ def test_claude_exit_plan_mode_anthropic_api_compliance_and_post_resume_sidecars
         isinstance(ev, MemorySnapshotEvent) and ev.title == "Post Resume Note" and ev.category == "feedback"
         for ev in resumed.events
     )
+
+
+def test_claude_nested_frontmatter_and_multihop_memory_sync_deduplication(tmp_path: Path) -> None:
+    from rehitch.adapters.harnesses.claude.memory_io import read_claude_memories, sync_claude_memory_file
+    from rehitch.domain.schemas.provenance import ProvenanceRef
+
+    claude_home = tmp_path / "claude_polish"
+    mem_dir = claude_home / "projects" / "-workspace-polish" / "memory"
+    mem_dir.mkdir(parents=True)
+
+    (mem_dir / "MEMORY.md").write_text("# Notes\n\n- Keep billing strict.\n", encoding="utf-8")
+    (mem_dir / "billing.md").write_text(
+        "---\nmetadata:\n  type: feedback\n  name: Billing Rules\n---\nNever skip tax validation.\n",
+        encoding="utf-8",
+    )
+    loaded_mems = read_claude_memories(claude_home, "/workspace/polish", "ses-1")
+    billing = next(m for m in loaded_mems if m.title == "Billing Rules")
+    assert billing.category == "feedback"
+    assert "Never skip tax validation." in billing.content
+
+    journal = FileTransactionJournal(tmp_path / "archives")
+    new_ki = MemorySnapshotEvent(
+        scope="project",
+        category="knowledge_item",
+        title="Antigravity Finding",
+        content="Use WAL-safe upsert on Windows.",
+        source_path="/agy/knowledge/wal/metadata.json",
+        provenance=ProvenanceRef(source_harness="antigravity", source_session_id="ag-9", record_index=0),
+    )
+    mem_path = sync_claude_memory_file(
+        claude_home,
+        "/workspace/polish",
+        "antigravity",
+        [*loaded_mems, new_ki],
+        journal,
+    )
+    journal.commit()
+    assert mem_path is not None
+    synced_text = Path(mem_path).read_text(encoding="utf-8")
+    assert "Antigravity Finding" in synced_text
+    assert "### MEMORY.md" not in synced_text
+    assert synced_text.count("Keep billing strict.") == 1
+
+
+def test_claude_filters_local_command_wrappers_and_inherits_origin_model(tmp_path: Path) -> None:
+    from rehitch.domain.schemas.events import UserMessageEvent
+    from rehitch.domain.schemas.provenance import OriginStamp, ProvenanceRef
+    from rehitch.domain.schemas.sessions import CanonicalSession
+
+    claude_home = tmp_path / "claude_cmd"
+    proj_dir = claude_home / "projects" / "-workspace-polish"
+    proj_dir.mkdir(parents=True)
+
+    ses_id = "22222222-3333-4444-8555-666666666666"
+    jsonl_path = proj_dir / f"{ses_id}.jsonl"
+    recs = [
+        {
+            "type": "user",
+            "uuid": "u-cmd-0",
+            "parentUuid": None,
+            "sessionId": ses_id,
+            "cwd": "/workspace/polish",
+            "timestamp": "2026-12-15T10:00:00Z",
+            "message": {"role": "user", "content": "<command-name>/compact</command-name>\n<command-message>compact</command-message>"},
+        },
+        {
+            "type": "user",
+            "uuid": "u-cmd-1",
+            "parentUuid": "u-cmd-0",
+            "sessionId": ses_id,
+            "cwd": "/workspace/polish",
+            "timestamp": "2026-12-15T10:00:01Z",
+            "message": {"role": "user", "content": "<local-command-stdout>\x1b[32mCompacted\x1b[0m</local-command-stdout>"},
+        },
+        {
+            "type": "user",
+            "uuid": "u-real-1",
+            "parentUuid": "u-cmd-1",
+            "sessionId": ses_id,
+            "cwd": "/workspace/polish",
+            "timestamp": "2026-12-15T10:00:02Z",
+            "message": {"role": "user", "content": "Explain why <command-name>/compact</command-name> appeared."},
+        },
+        {
+            "type": "assistant",
+            "uuid": "a-real-1",
+            "parentUuid": "u-real-1",
+            "sessionId": ses_id,
+            "cwd": "/workspace/polish",
+            "timestamp": "2026-12-15T10:00:03Z",
+            "message": {"id": "m1", "role": "assistant", "model": "claude-sonnet-5-5", "content": [{"type": "text", "text": "It is a local CLI wrapper."}]},
+        },
+    ]
+    jsonl_path.write_text("\n".join(json.dumps(r) for r in recs) + "\n", encoding="utf-8")
+    claude = ClaudeAdapter(claude_home=claude_home)
+    listed = claude.list_sessions()
+    assert listed[0].title == "Explain why <command-name>/compact</command-name> appeared."
+    parsed = claude.read_session(str(jsonl_path))
+    users = [ev for ev in parsed.events if isinstance(ev, UserMessageEvent)]
+    assert len(users) == 1
+    assert "Explain why" in users[0].text
+
+    ref = ProvenanceRef(source_harness="antigravity", source_session_id="ag-ret", record_index=0)
+    returning = CanonicalSession(
+        session_id="ag-ret",
+        source_harness="antigravity",
+        source_path="/agy/ag-ret.db",
+        source_sha256="c" * 64,
+        cwd="/workspace/polish",
+        primary_model=None,
+        events=(
+            UserMessageEvent(text="Turn 0", turn_index=0, provenance=ref),
+            AssistantMessageEvent(text="Reply 0", model=None, turn_index=0, provenance=ref),
+            StateSwitchEvent(switch_type="model", previous_value="claude-sonnet-5-5", new_value="claude-opus-5-5", turn_index=1, provenance=ref),
+            UserMessageEvent(text="Turn 1", turn_index=1, provenance=ref),
+            AssistantMessageEvent(text="Reply 1", model=None, turn_index=1, provenance=ref),
+        ),
+        raw_record_count=5,
+    )
+    ret_journal = FileTransactionJournal(tmp_path / "archives2")
+    ret_written = claude.write_session(
+        returning,
+        OriginStamp(
+            source_harness="antigravity",
+            source_session_id="ag-ret",
+            source_path="/agy/ag-ret.db",
+            primary_model=None,
+            cwd="/workspace/polish",
+            transferred_at="2026-12-15T10:10:00Z",
+            prior_hops=(
+                OriginStamp(
+                    source_harness="claude",
+                    source_session_id="orig-c",
+                    source_path="/c/orig.jsonl",
+                    primary_model="claude-sonnet-5-5",
+                    cwd="/workspace/polish",
+                    transferred_at="2026-12-15T10:05:00Z",
+                ),
+            ),
+        ),
+        TransferOptions(target_harness="claude"),
+        ret_journal,
+    )
+    ret_journal.commit()
+    ret_recs = [json.loads(line) for line in Path(ret_written.primary_path).read_text(encoding="utf-8").splitlines() if line.strip()]
+    asst_models = [r["message"]["model"] for r in ret_recs if r.get("type") == "assistant"]
+    assert asst_models == ["claude-sonnet-5-5", "claude-opus-5-5"]

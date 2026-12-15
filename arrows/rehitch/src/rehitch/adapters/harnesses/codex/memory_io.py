@@ -191,15 +191,16 @@ def sync_codex_memory_file(
     if not cwd or not memories:
         return None
     memory_file = codex_home / "memories" / "MEMORY.md"
+    existing = memory_file.read_text(encoding="utf-8", errors="replace") if memory_file.exists() else ""
+    preserved = _strip_matching_cwd_fences(existing, cwd).replace("\r\n", "\n").replace("\r", "\n")
     to_sync = [
         mem
         for mem in memories
-        if not (source_harness == "codex" and paths_match(mem.source_path, str(memory_file)))
+        if not paths_match(mem.source_path, str(memory_file))
+        and (not preserved or mem.content.replace("\r\n", "\n").replace("\r", "\n").strip() not in preserved)
     ]
     if not to_sync:
         return None
-    existing = memory_file.read_text(encoding="utf-8", errors="replace") if memory_file.exists() else ""
-    preserved = _strip_matching_cwd_fences(existing, cwd)
     safe_cwd = cwd.replace('"', "").replace("\n", " ").replace("\r", "")
     entries = "\n\n".join(f"### {mem.title} ({safe_cwd})\n{mem.content}" for mem in to_sync)
     fenced = f'<!-- rehitch:begin source={source_harness} cwd="{safe_cwd}" -->\n{entries}\n<!-- rehitch:end -->'

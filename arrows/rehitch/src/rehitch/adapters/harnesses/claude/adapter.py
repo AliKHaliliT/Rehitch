@@ -7,7 +7,10 @@ from pathlib import Path
 
 from rehitch.adapters.filesystem import MAX_SOURCE_BYTES, paths_match, resolve_paths
 from rehitch.adapters.harnesses.claude.domain_to_native import write_claude_session
-from rehitch.adapters.harnesses.claude.native_to_domain import read_claude_session
+from rehitch.adapters.harnesses.claude.native_to_domain import (
+    is_claude_local_command_wrapper,
+    read_claude_session,
+)
 from rehitch.core.config import RehitchConfig
 from rehitch.domain.exceptions import SessionNotFoundError
 from rehitch.domain.interfaces import IHarnessAdapter, ITransactionJournal
@@ -38,6 +41,12 @@ def _is_uuid_stem(stem: str) -> bool:
     return parsed.version == 4 and str(parsed) == stem.lower()
 
 
+def _snippet_from_text(text: object) -> str | None:
+    if isinstance(text, str) and text.strip() and not is_claude_local_command_wrapper(text):
+        return text.strip().splitlines()[0][:80]
+    return None
+
+
 def _extract_prompt_snippet(rec: dict[str, object]) -> str | None:
     if rec.get("type") != "user" or bool(rec.get("isMeta")):
         return None
@@ -45,14 +54,15 @@ def _extract_prompt_snippet(rec: dict[str, object]) -> str | None:
     if not isinstance(msg, dict):
         return None
     content = msg.get("content")
-    if isinstance(content, str) and content.strip():
-        return content.strip().splitlines()[0][:80]
+    direct = _snippet_from_text(content)
+    if direct is not None:
+        return direct
     if isinstance(content, list):
         for item in content:
             if isinstance(item, dict) and item.get("type") == "text":
-                raw_text = item.get("text")
-                if isinstance(raw_text, str) and raw_text.strip():
-                    return raw_text.strip().splitlines()[0][:80]
+                snippet = _snippet_from_text(item.get("text"))
+                if snippet is not None:
+                    return snippet
     return None
 
 

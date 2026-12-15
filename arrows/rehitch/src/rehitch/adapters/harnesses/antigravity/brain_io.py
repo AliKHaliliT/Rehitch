@@ -1,4 +1,7 @@
+import base64
 import re
+from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
@@ -6,17 +9,217 @@ from rehitch.adapters.filesystem import read_bounded_bytes
 from rehitch.domain.exceptions import CorruptSessionError
 from rehitch.domain.interfaces import ITransactionJournal
 from rehitch.domain.schemas.artifacts import ArtifactKind, ArtifactSnapshotEvent, TodoItem
+from rehitch.domain.schemas.events import MediaAttachment
 from rehitch.domain.schemas.memories import MemorySnapshotEvent
 from rehitch.domain.schemas.provenance import ProvenanceRef
 
 _CHECKBOX_PATTERN = re.compile(r"^\s*[-*]\s+\[([ xX/-])\]\s+(.+?)\s*$")
 _RESOLVED_SUFFIX_RE = re.compile(r"\.resolved(?:\.(\d+))?$")
+_SAFE_FILENAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,96}$")
+_UNSAFE_FILENAME_CHAR_RE = re.compile(r"[^A-Za-z0-9._-]")
+_ATTACHMENT_MARKER_RE = re.compile(
+    r'^\[rehitch-attachment\s+mime="([^"]+)"\s+file="([^"]+)"(?:\s+name="([^"]*)")?(?:\s+path="([^"]*)")?\]$'
+)
+_MIME_EXTENSIONS: dict[str, str] = {
+    "image/png": ".png",
+    "image/jpeg": ".jpg",
+    "image/jpg": ".jpg",
+    "image/gif": ".gif",
+    "image/webp": ".webp",
+    "application/pdf": ".pdf",
+}
 _ARTIFACT_FILES: tuple[tuple[str, ArtifactKind], ...] = (
     ("implementation_plan.md", "plan"),
     ("task.md", "task_checklist"),
     ("walkthrough.md", "walkthrough"),
 )
 _MAX_BRAIN_ARTIFACT_BYTES = 16_777_216
+
+
+@dataclass(frozen=True, slots=True)
+class StagedAttachment:
+
+    """
+
+    Decoded binary attachment queued for exclusive writes inside an Antigravity brain directory.
+
+    """
+
+    filename: str
+    mime_type: str
+    data_bytes: bytes
+    display_name: str | None = None
+
+
+def _safe_attachment_filename(attachment: MediaAttachment, index: int) -> str:
+    ext = _MIME_EXTENSIONS.get(attachment.mime_type.lower(), ".bin")
+    raw_name = Path(attachment.filename).name if attachment.filename else f"attachment{ext}"
+    cleaned = _UNSAFE_FILENAME_CHAR_RE.sub("_", raw_name).strip("._") or "attachment"
+    if "." not in cleaned:
+        cleaned = f"{cleaned}{ext}"
+    prefix = f"att-{index}-"
+    max_tail = 80 - len(prefix)
+    if len(cleaned) > max_tail:
+        stem, dot, suffix = cleaned.rpartition(".")
+        if dot and len(suffix) <= 10:
+            cleaned = f"{stem[: max(1, max_tail - len(suffix) - 1)]}.{suffix}"
+        else:
+            cleaned = cleaned[:max_tail]
+    return f"{prefix}{cleaned}"
+
+
+def _decode_attachment_bytes(base64_data: str) -> bytes | None:
+    payload = base64_data
+    if payload.startswith("data:"):
+        _, _, remainder = payload.partition(",")
+        payload = remainder
+    cleaned = "".join(payload.split())
+    if not cleaned:
+        return None
+    padded = cleaned + ("=" * (-len(cleaned) % 4))
+    try:
+        return base64.b64decode(padded, validate=True)
+    except ValueError:
+        return None
+
+
+def _escape_marker_attr(value: str) -> str:
+    return value.replace('"', "").replace("\r", " ").replace("\n", " ").strip()
+
+
+def stage_attachment(
+    attachment: MediaAttachment,
+    index: int,
+    attachments_dir: Path,
+) -> tuple[StagedAttachment | None, str]:
+
+    """
+
+    Decode one media attachment for brain-directory materialization and render its step marker.
+
+
+    Parameters
+    ----------
+    attachment : MediaAttachment
+        Canonical inline binary media payload carried on a message or tool output.
+    index : int
+        Monotonic zero-based index keeping attachment filenames collision-free.
+    attachments_dir : Path
+        Target `<antigravity_home>/brain/<session_id>/attachments` directory path.
+
+
+    Returns
+    -------
+    staged : tuple[StagedAttachment | None, str]
+        Staged binary record (or `None` when base64 decoding fails) and marker line for the step.
+
+
+    Raises
+    ------
+    None.
+
+    """
+
+    mime = _escape_marker_attr(attachment.mime_type or "application/octet-stream")
+    display_name = _escape_marker_attr(attachment.filename or "")
+    raw_bytes = _decode_attachment_bytes(attachment.base64_data)
+    if raw_bytes is None:
+        label = f"{mime} ({display_name})" if display_name else mime
+        return None, f"[attachment omitted: {label}]"
+    safe_name = _safe_attachment_filename(attachment, index)
+    full_path = _escape_marker_attr(str(attachments_dir / safe_name))
+    marker = (
+        f'[rehitch-attachment mime="{mime}" file="{safe_name}" '
+        f'name="{display_name}" path="{full_path}"]'
+    )
+    return (
+        StagedAttachment(
+            filename=safe_name,
+            mime_type=attachment.mime_type,
+            data_bytes=raw_bytes,
+            display_name=attachment.filename,
+        ),
+        marker,
+    )
+
+
+def _load_confined_attachment(
+    attachments_dir: Path | None,
+    safe_name: str,
+    mime_type: str,
+    display_name: str,
+) -> MediaAttachment | None:
+    if attachments_dir is None or not _SAFE_FILENAME_RE.fullmatch(safe_name) or ".." in safe_name:
+        return None
+    candidate = attachments_dir / safe_name
+    if not candidate.is_file() or candidate.is_symlink():
+        return None
+    try:
+        resolved_root = attachments_dir.resolve()
+        resolved_file = candidate.resolve()
+        resolved_file.relative_to(resolved_root)
+        raw_bytes, _ = read_bounded_bytes(
+            resolved_file,
+            max_source_bytes=_MAX_BRAIN_ARTIFACT_BYTES,
+            reject_symlink=True,
+        )
+    except (OSError, ValueError, CorruptSessionError):
+        return None
+    return MediaAttachment(
+        mime_type=mime_type,
+        base64_data=base64.b64encode(raw_bytes).decode("ascii"),
+        filename=display_name or None,
+    )
+
+
+def extract_antigravity_attachments(
+    text: str,
+    attachments_dir: Path | None,
+) -> tuple[str, tuple[MediaAttachment, ...]]:
+
+    """
+
+    Extract rehitch attachment markers from Antigravity step text and reload materialized binaries.
+
+
+    Parameters
+    ----------
+    text : str
+        Step prose or tool output potentially containing `[rehitch-attachment ...]` marker lines.
+    attachments_dir : Path | None
+        Confined `<antigravity_home>/brain/<session_id>/attachments` directory holding binaries.
+
+
+    Returns
+    -------
+    extracted : tuple[str, tuple[MediaAttachment, ...]]
+        Cleaned text with restored marker lines removed and recovered `MediaAttachment` tuples.
+
+
+    Raises
+    ------
+    None.
+
+    """
+
+    if "[rehitch-attachment " not in text:
+        return text, ()
+    kept_lines: list[str] = []
+    recovered: list[MediaAttachment] = []
+    for line in text.splitlines():
+        match = _ATTACHMENT_MARKER_RE.match(line.strip())
+        if match is None:
+            kept_lines.append(line)
+            continue
+        mime_type, safe_name, display_name = match.group(1), match.group(2), match.group(3) or ""
+        loaded = _load_confined_attachment(attachments_dir, safe_name, mime_type, display_name)
+        if loaded is not None:
+            recovered.append(loaded)
+        else:
+            label = f"{mime_type} ({display_name})" if display_name else mime_type
+            kept_lines.append(f"[attachment omitted: {label}]")
+    cleaned = "\n".join(kept_lines).strip()
+    return cleaned, tuple(recovered)
 
 
 def _parse_task_markdown(content: str) -> tuple[TodoItem, ...]:
@@ -169,11 +372,12 @@ def write_brain_artifacts(
     memories: list[MemorySnapshotEvent],
     sync_memories: bool,
     journal: ITransactionJournal,
+    attachments: Sequence[StagedAttachment] = (),
 ) -> list[str]:
 
     """
 
-    Materialize latest brain Markdown artifacts and session-scoped imported memories atomically.
+    Materialize latest brain Markdown artifacts, memories, and binary attachments atomically.
 
 
     Parameters
@@ -190,6 +394,8 @@ def write_brain_artifacts(
         Retained for caller parity; session-scoped `imported_memories.md` is materialized whenever memories exist.
     journal : ITransactionJournal
         Transactional filesystem journal handling creation and rollback.
+    attachments : Sequence[StagedAttachment]
+        Decoded binary attachments written under `brain/<target_session_id>/attachments/`.
 
 
     Returns
@@ -224,4 +430,10 @@ def write_brain_artifacts(
         path = brain_dir / filename
         journal.write_bytes_exclusive(str(path), text.encode("utf-8"))
         sidecars.append(str(path))
+    if attachments:
+        attachments_dir = brain_dir / "attachments"
+        for item in attachments:
+            att_path = attachments_dir / item.filename
+            journal.write_bytes_exclusive(str(att_path), item.data_bytes)
+            sidecars.append(str(att_path))
     return sidecars
