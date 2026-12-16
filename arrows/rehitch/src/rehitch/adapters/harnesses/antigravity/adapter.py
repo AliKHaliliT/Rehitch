@@ -32,8 +32,8 @@ from rehitch.domain.schemas.provenance import HarnessId, OriginStamp
 from rehitch.domain.schemas.sessions import CanonicalSession, SessionDescriptor
 from rehitch.domain.schemas.transfers import TransferOptions, WrittenTarget
 
-SUPPORTED_AGY_VERSIONS: tuple[str, ...] = ("1.1.16", "1.4.12", "1.5.31")
-_SUPPORTED_VERSION_RE = re.compile(r"(?<!\d)(?:1\.1\.16|1\.4\.12|1\.5\.31)(?!\d)")
+SUPPORTED_AGY_VERSIONS: tuple[str, ...] = ("1.1.x", "1.4.x", "1.5.x")
+_SUPPORTED_VERSION_RE = re.compile(r"(?<!\d)1\.(?:1|4|5)\.\d+(?!\d)")
 
 
 def _probe_agy_binary() -> str | None:

@@ -288,6 +288,40 @@ def test_antigravity_cli_version_guard_and_summary_rollback(tmp_path: Path) -> N
             TransferOptions(target_harness="antigravity"),
         )
 
+    untested_minor_agy = AntigravityAdapter(
+        antigravity_cli_home=cli_home,
+        antigravity_home=app_home,
+        cli_version_probe=lambda: "agy 1.6.0",
+    )
+    minor_service = TransferService(
+        adapters={"claude": claude, "antigravity": untested_minor_agy},
+        config=RehitchConfig(),
+        journal_factory=lambda: FileTransactionJournal(archives),
+    )
+    with pytest.raises(UnsupportedVersionError):
+        minor_service.transfer(
+            "11111111-1111-4111-8111-111111111111",
+            "claude",
+            TransferOptions(target_harness="antigravity"),
+        )
+
+    patch_update_agy = AntigravityAdapter(
+        antigravity_cli_home=cli_home,
+        antigravity_home=app_home,
+        cli_version_probe=lambda: "1.5.32",
+    )
+    patch_service = TransferService(
+        adapters={"claude": claude, "antigravity": patch_update_agy},
+        config=RehitchConfig(),
+        journal_factory=lambda: FileTransactionJournal(archives),
+    )
+    patch_out = patch_service.transfer(
+        "11111111-1111-4111-8111-111111111111",
+        "claude",
+        TransferOptions(target_harness="antigravity"),
+    )
+    assert patch_out.verification.verified is True
+
     # Corrupt jetbox_summaries_proto.pb so install fails mid-way and rolls back DBs byte-for-byte.
     pb_path = cli_home / "jetbox_summaries_proto.pb"
     corrupt_pb = b"\x0a\x10truncated"
