@@ -281,6 +281,7 @@ class RehitchEngine:
         max_tokens: int | None = None,
         output_bundle_path: str | None = None,
         allow_untested_cli: bool = False,
+        include_reasoning: bool | None = None,
     ) -> TransferReport:
 
         """
@@ -310,6 +311,8 @@ class RehitchEngine:
             Write OpenCode standalone JSON bundles to a caller-selected path.
         allow_untested_cli : bool
             Bypass untested CLI version guards on targets such as `agy`.
+        include_reasoning : bool | None
+            Override whether reasoning summaries are inlined (`None` omits them for Claude and keeps them elsewhere).
 
 
         Returns
@@ -333,6 +336,7 @@ class RehitchEngine:
             max_tokens=max_tokens,
             output_bundle_path=output_bundle_path,
             allow_untested_cli=allow_untested_cli,
+            include_reasoning=include_reasoning,
         )
         outcome = self._transfer_service.transfer(
             source_spec=source_spec,

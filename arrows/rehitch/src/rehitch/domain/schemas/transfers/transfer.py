@@ -21,6 +21,7 @@ class TransferOptions(BaseModel):
     max_tokens: int | None = None
     output_bundle_path: str | None = None
     allow_untested_cli: bool = False
+    include_reasoning: bool | None = None
 
 
 class TransformationCounts(BaseModel):

@@ -711,3 +711,55 @@ def test_antigravity_default_budget_stays_safe_for_200k_models_unless_overridden
     assert tuned_out.archive_path is None
     assert tuned_out.estimated_tokens > 160_000
 
+
+def test_claude_target_omits_reasoning_summaries_by_default_and_honors_overrides(tmp_path: Path) -> None:
+    adapters, seeds, archives = _seed_four_harness_env(tmp_path)
+    service = TransferService(
+        adapters=adapters,
+        config=RehitchConfig(),
+        journal_factory=lambda: FileTransactionJournal(archives),
+    )
+
+    claude_default = service.transfer(
+        seeds["antigravity"],
+        "antigravity",
+        TransferOptions(target_harness="claude"),
+    )
+    assert claude_default.verification.verified is True
+    assert claude_default.counts.reasoning_summaries_inlined == 0
+    assert claude_default.counts.opaque_signatures_stripped == 1
+    default_raw = Path(claude_default.target_path).read_text(encoding="utf-8")
+    assert "reasoning_summary" not in default_raw
+    assert "Checking Antigravity thinking trace." not in default_raw
+
+    claude_opt_in = service.transfer(
+        seeds["antigravity"],
+        "antigravity",
+        TransferOptions(target_harness="claude", include_reasoning=True),
+    )
+    assert claude_opt_in.verification.verified is True
+    assert claude_opt_in.counts.reasoning_summaries_inlined == 1
+    assert claude_default.estimated_tokens < claude_opt_in.estimated_tokens
+    opt_in_raw = Path(claude_opt_in.target_path).read_text(encoding="utf-8")
+    assert 'kind=\\"reasoning_summary\\"' in opt_in_raw
+    assert "Checking Antigravity thinking trace." in opt_in_raw
+
+    codex_default = service.transfer(
+        seeds["antigravity"],
+        "antigravity",
+        TransferOptions(target_harness="codex"),
+    )
+    assert codex_default.verification.verified is True
+    assert codex_default.counts.reasoning_summaries_inlined == 1
+    assert "Checking Antigravity thinking trace." in Path(codex_default.target_path).read_text(encoding="utf-8")
+
+    codex_omitted = service.transfer(
+        seeds["antigravity"],
+        "antigravity",
+        TransferOptions(target_harness="codex", include_reasoning=False),
+    )
+    assert codex_omitted.verification.verified is True
+    assert codex_omitted.counts.reasoning_summaries_inlined == 0
+    assert "Checking Antigravity thinking trace." not in Path(codex_omitted.target_path).read_text(encoding="utf-8")
+
+

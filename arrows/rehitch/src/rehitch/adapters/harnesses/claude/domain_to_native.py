@@ -107,10 +107,13 @@ class _ClaudeWriterState:
         target_session_id: str,
         effective_cwd: str,
         origin: OriginStamp,
+        *,
+        include_reasoning: bool = False,
     ) -> None:
         self.session = session
         self.target_session_id = target_session_id
         self.effective_cwd = effective_cwd
+        self.include_reasoning = include_reasoning
         self.origin_block = format_origin_block(origin, "claude")
         self.records: list[dict[str, object]] = []
         self.parent_uuid: str | None = None
@@ -325,7 +328,7 @@ class _ClaudeWriterState:
             memories.append(ev)
             self.inline_buffer.append(format_rehitch_event(ev))
         elif isinstance(ev, ReasoningSummaryEvent):
-            if ev.summary_text:
+            if self.include_reasoning and ev.summary_text:
                 self.inline_buffer.append(format_rehitch_event(ev))
         elif isinstance(ev, StateSwitchEvent):
             if ev.switch_type == "model" and ev.new_value and not ev.new_value.startswith("<"):
@@ -403,7 +406,13 @@ def write_claude_session(
     slug = claude_project_slug(effective_cwd)
     target_path = claude_home / "projects" / slug / f"{target_session_id}.jsonl"
 
-    writer = _ClaudeWriterState(session, target_session_id, effective_cwd, origin)
+    writer = _ClaudeWriterState(
+        session,
+        target_session_id,
+        effective_cwd,
+        origin,
+        include_reasoning=(options.include_reasoning is True),
+    )
     memories: list[MemorySnapshotEvent] = []
     latest_todos_list: list[ArtifactSnapshotEvent] = []
 

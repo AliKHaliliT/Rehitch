@@ -33,6 +33,11 @@ def test_jsonl_round_trip_and_bound_guards(tmp_path: Path) -> None:
         read_bounded_jsonl(bad_json)
 
     link_path = tmp_path / "sym.db"
-    link_path.symlink_to(target)
-    with pytest.raises(CorruptSessionError):
-        read_bounded_bytes(link_path, reject_symlink=True)
+    symlink_created = True
+    try:
+        link_path.symlink_to(target)
+    except OSError:
+        symlink_created = False
+    if symlink_created:
+        with pytest.raises(CorruptSessionError):
+            read_bounded_bytes(link_path, reject_symlink=True)

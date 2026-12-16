@@ -42,6 +42,20 @@ def _register_transfer_subparser(sub: argparse._SubParsersAction[argparse.Argume
     _add_source_limit_args(p_xfer)
     p_xfer.add_argument("--output-bundle", help="Custom output bundle file path (for OpenCode standalone bundles).")
     p_xfer.add_argument("--allow-untested-cli", action="store_true", help="Allow writing when target CLI version is untested.")
+    reasoning_group = p_xfer.add_mutually_exclusive_group()
+    reasoning_group.add_argument(
+        "--include-reasoning",
+        dest="include_reasoning",
+        action="store_true",
+        default=None,
+        help="Inline reasoning summaries even when targeting Claude.",
+    )
+    reasoning_group.add_argument(
+        "--omit-reasoning",
+        dest="include_reasoning",
+        action="store_false",
+        help="Omit reasoning summaries for any target harness (already the default for Claude).",
+    )
     p_xfer.add_argument(
         "--launch",
         action="store_true",

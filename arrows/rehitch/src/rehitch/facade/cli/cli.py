@@ -173,6 +173,7 @@ def _handle_transfer(
         max_tokens=args.max_tokens,
         output_bundle_path=args.output_bundle,
         allow_untested_cli=bool(args.allow_untested_cli),
+        include_reasoning=args.include_reasoning,
     )
     print(to_json(report) if args.json else format_transfer(report))
     if bool(getattr(args, "launch", False)) and not report.dry_run:

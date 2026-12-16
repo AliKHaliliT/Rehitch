@@ -42,6 +42,20 @@ _PROVENANCE_KINDS = (
     "interrupted_turn",
 )
 _NATIVE_COMPACTION_REPLAY_TARGETS: frozenset[HarnessId] = frozenset({"claude", "opencode"})
+_OMIT_REASONING_BY_DEFAULT_TARGETS: frozenset[HarnessId] = frozenset({"claude"})
+
+
+def _should_include_reasoning(target_harness: HarnessId, options: TransferOptions) -> bool:
+    if options.include_reasoning is not None:
+        return options.include_reasoning
+    return target_harness not in _OMIT_REASONING_BY_DEFAULT_TARGETS
+
+
+def _omit_reasoning_summaries(session: CanonicalSession) -> CanonicalSession:
+    filtered = tuple(ev for ev in session.events if not isinstance(ev, ReasoningSummaryEvent))
+    if len(filtered) == len(session.events):
+        return session
+    return session.model_copy(update={"events": filtered})
 
 
 def _active_model(session: CanonicalSession) -> str | None:
@@ -489,13 +503,18 @@ class TransferService:
         bounded_session, trimmed_count = normalize_turn_boundary(
             raw_session, exclude_current_turn=options.exclude_current_turn
         )
-        budget = _resolve_target_budget(target_adapter, self._config, bounded_session, options)
+        prepared_session = (
+            bounded_session
+            if _should_include_reasoning(target_adapter.harness_id(), options)
+            else _omit_reasoning_summaries(bounded_session)
+        )
+        budget = _resolve_target_budget(target_adapter, self._config, prepared_session, options)
         native_replay = target_adapter.harness_id() in _NATIVE_COMPACTION_REPLAY_TARGETS
         effective_cwd = options.cwd_override or raw_session.cwd
         journal = self._journal_factory()
         try:
             fitted, archive_path, est_tokens = fit_to_target_window(
-                bounded_session,
+                prepared_session,
                 budget,
                 journal,
                 native_compaction_replay=native_replay,

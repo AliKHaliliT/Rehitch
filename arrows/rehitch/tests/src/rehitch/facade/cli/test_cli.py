@@ -2,6 +2,8 @@ import json
 import shutil
 from pathlib import Path
 
+import pytest
+
 from rehitch.adapters.filesystem import resolve_paths
 from rehitch.adapters.harnesses.opencode import IOpenCodeCliBridge, OpenCodeAdapter
 from rehitch.core.config import RehitchConfig
@@ -429,3 +431,71 @@ def test_cli_source_limit_override_flags(tmp_path: Path) -> None:
     )
     assert cli_main(["inspect", str(sample_jsonl), "--max-source-bytes", "100"]) == 1
     assert cli_main(["inspect", str(sample_jsonl), "--max-source-bytes", "5000", "--json"]) == 0
+
+
+def test_cli_reasoning_flags_default_and_override_behavior(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from rehitch.facade.cli.parser import parse_args
+
+    assert parse_args(["transfer", "--latest", "--to", "claude"]).include_reasoning is None
+    assert parse_args(["transfer", "--latest", "--to", "claude", "--include-reasoning"]).include_reasoning is True
+    assert parse_args(["transfer", "--latest", "--to", "codex", "--omit-reasoning"]).include_reasoning is False
+    with pytest.raises(SystemExit) as exc:
+        parse_args(["transfer", "--latest", "--to", "claude", "--include-reasoning", "--omit-reasoning"])
+    assert exc.value.code == 2
+
+    engine = _build_cli_engine(tmp_path)
+    capsys.readouterr()
+
+    assert (
+        cli_main(
+            ["transfer", "22222222-2222-4222-8222-222222222222", "--from", "codex", "--to", "claude", "--dry-run", "--json"],
+            engine=engine,
+        )
+        == 0
+    )
+    default_claude = json.loads(capsys.readouterr().out)
+    assert default_claude["counts"]["reasoning_summaries_inlined"] == 0
+
+    assert (
+        cli_main(
+            [
+                "transfer",
+                "22222222-2222-4222-8222-222222222222",
+                "--from",
+                "codex",
+                "--to",
+                "claude",
+                "--include-reasoning",
+                "--dry-run",
+                "--json",
+            ],
+            engine=engine,
+        )
+        == 0
+    )
+    opt_in_claude = json.loads(capsys.readouterr().out)
+    assert opt_in_claude["counts"]["reasoning_summaries_inlined"] >= 1
+
+    assert (
+        cli_main(
+            [
+                "transfer",
+                "22222222-2222-4222-8222-222222222222",
+                "--from",
+                "codex",
+                "--to",
+                "opencode",
+                "--omit-reasoning",
+                "--dry-run",
+                "--json",
+            ],
+            engine=engine,
+        )
+        == 0
+    )
+    omit_opencode = json.loads(capsys.readouterr().out)
+    assert omit_opencode["counts"]["reasoning_summaries_inlined"] == 0
+
