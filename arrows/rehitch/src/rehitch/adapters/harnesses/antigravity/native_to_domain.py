@@ -28,6 +28,7 @@ from rehitch.domain.exceptions import CorruptSessionError
 from rehitch.domain.schemas.artifacts import ArtifactSnapshotEvent
 from rehitch.domain.schemas.events import (
     AssistantMessageEvent,
+    CompactionEvent,
     ReasoningSummaryEvent,
     StateSwitchEvent,
     SubagentRunEvent,
@@ -43,6 +44,7 @@ from rehitch.services.formatting import decode_tool_name, extract_embedded_rehit
 
 STEP_USER_INPUT = 14
 STEP_PLANNER_RESPONSE = 15
+STEP_CHECKPOINT = 23
 STEP_GENERIC = 132
 STATUS_DONE = 3
 
@@ -411,6 +413,65 @@ def _decode_planner_thinking(nested: tuple[ProtoField, ...]) -> tuple[str, bool]
     return "\n".join(thinking_parts), has_opaque
 
 
+def _decode_timestamp_bytes(ts_blob: bytes | None) -> str | None:
+    if not ts_blob:
+        return None
+    try:
+        ts_fields = decode_fields(ts_blob)
+        seconds = first_varint(ts_fields, 1)
+        if seconds is None:
+            return None
+        nanos = first_varint(ts_fields, 2) or 0
+        dt = datetime.fromtimestamp(seconds, tz=UTC).replace(microsecond=min(999_999, nanos // 1_000))
+        return dt.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    except (CorruptSessionError, OverflowError, OSError, ValueError):
+        return None
+
+
+def _extract_step_timestamp(metadata: bytes | None, fields: tuple[ProtoField, ...]) -> str | None:
+    meta_bytes = metadata or first_bytes(fields, 5)
+    if not meta_bytes:
+        return None
+    try:
+        meta_fields = decode_fields(meta_bytes)
+    except CorruptSessionError:
+        return None
+    return _decode_timestamp_bytes(first_bytes(meta_fields, 8)) or _decode_timestamp_bytes(
+        first_bytes(meta_fields, 1)
+    )
+
+
+def _extract_archive_path_from_summary(summary: str) -> str | None:
+    for line in summary.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("Archive: "):
+            candidate = stripped.removeprefix("Archive: ").strip()
+            if candidate:
+                return candidate
+    return None
+
+
+def _has_compact_slash_item(nested: tuple[ProtoField, ...]) -> bool:
+    for raw_item in all_bytes(nested, 3):
+        try:
+            f2 = first_bytes(decode_fields(raw_item), 2)
+            f27 = first_bytes(decode_fields(f2), 27) if f2 else None
+            f1 = first_bytes(decode_fields(f27), 1) if f27 else None
+            cmd_name = first_text(decode_fields(f1), 1) if f1 else None
+            if cmd_name == "compact":
+                return True
+        except CorruptSessionError:
+            continue
+    return False
+
+
+def _is_compact_command_step(nested: tuple[ProtoField, ...], cleaned_text: str) -> bool:
+    stripped = cleaned_text.strip()
+    if stripped == "/compact":
+        return True
+    return stripped.startswith("/compact") and _has_compact_slash_item(nested)
+
+
 class _AgyParseState:
     def __init__(
         self,
@@ -444,9 +505,13 @@ class _AgyParseState:
             return
         nested = decode_fields(nested_bytes)
         raw_text = _decode_user_input_text(nested)
+        if "<rehitch-" not in raw_text and _is_compact_command_step(nested, raw_text):
+            return
         next_turn = max(0, self.turn_index + 1)
         cleaned = self.handle_text_with_embedded(raw_text, next_turn)
         cleaned, attachments = extract_antigravity_attachments(cleaned, self.attachments_dir)
+        if not attachments and _is_compact_command_step(nested, cleaned):
+            return
         self.turn_index = next_turn
         self.events.append(
             UserMessageEvent(
@@ -458,6 +523,39 @@ class _AgyParseState:
                     source_session_id=self.session_id,
                     record_index=step_idx,
                     native_record_type="user_input",
+                ),
+            )
+        )
+
+    def handle_checkpoint_step(
+        self,
+        step_idx: int,
+        metadata: bytes | None,
+        fields: tuple[ProtoField, ...],
+    ) -> None:
+        cp_bytes = first_bytes(fields, 30)
+        if not cp_bytes:
+            return
+        try:
+            cp_fields = decode_fields(cp_bytes)
+        except CorruptSessionError:
+            return
+        summary_text = first_text(cp_fields, 5) or ""
+        if not summary_text.strip():
+            return
+        manual_flag = first_varint(cp_fields, 24)
+        self.events.append(
+            CompactionEvent(
+                summary_text=summary_text,
+                archive_path=_extract_archive_path_from_summary(summary_text),
+                auto=(manual_flag != 1),
+                timestamp=_extract_step_timestamp(metadata, fields),
+                turn_index=max(0, self.turn_index),
+                provenance=ProvenanceRef(
+                    source_harness="antigravity",
+                    source_session_id=self.session_id,
+                    record_index=step_idx,
+                    native_record_type="checkpoint",
                 ),
             )
         )
@@ -1064,6 +1162,8 @@ def _read_antigravity_db(
             state.handle_user_step(step_idx, fields)
         elif step_type == STEP_PLANNER_RESPONSE:
             state.handle_planner_step(step_idx, fields)
+        elif step_type == STEP_CHECKPOINT:
+            state.handle_checkpoint_step(step_idx, metadata, fields)
         elif step_type == STEP_GENERIC:
             state.handle_generic_step(step_idx, status, metadata, fields)
         elif step_type in CONSERVATIVE_TOOL_STEPS:

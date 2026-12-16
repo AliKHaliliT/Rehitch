@@ -845,3 +845,98 @@ def test_antigravity_in_place_summary_upsert_rolls_back_inserted_row(tmp_path: P
         assert not (cli_home / "conversations" / f"{target_id}.db").exists()
     finally:
         live_conn.close()
+
+
+def _seed_native_checkpoint_db(cli_home: Path, conv_id: str) -> Path:
+    db_path = cli_home / "conversations" / f"{conv_id}.db"
+    ts_done = field_varint(1, 1_797_444_255) + field_varint(2, 178_321_800)
+    cp_meta = field_bytes(1, ts_done) + field_bytes(8, ts_done)
+    slash_item = field_bytes(2, field_bytes(27, field_bytes(1, field_text(1, "compact") + field_varint(3, 1))))
+    cp_payload = (
+        field_text(5, "<summary>\nCompacted task state for app.py.\n</summary>")
+        + field_varint(12, 4)
+        + field_varint(24, 1)
+        + field_varint(27, 0)
+        + field_text(28, "9c842789601d472da3ed24aeb858a160")
+        + field_text(29, "413b39b7007b41c180cb1c27789e25a7")
+        + field_bytes(30, field_text(1, "Summarize app.py"))
+    )
+    rows = [
+        (0, 14, None, field_varint(1, 14) + field_varint(4, 3) + field_bytes(19, field_text(2, "Summarize app.py"))),
+        (1, 15, None, field_varint(1, 15) + field_varint(4, 3) + field_bytes(20, field_text(1, "Summary of app.py."))),
+        (
+            2,
+            14,
+            None,
+            field_varint(1, 14) + field_varint(4, 3) + field_bytes(19, field_text(2, "/compact") + field_bytes(3, slash_item)),
+        ),
+        (3, 101, None, field_varint(1, 101) + field_varint(4, 3) + field_bytes(114, field_text(1, "[Notice] restart"))),
+        (4, 23, cp_meta, field_varint(1, 23) + field_varint(4, 3) + field_bytes(5, cp_meta) + field_bytes(30, cp_payload)),
+    ]
+    with closing(sqlite3.connect(str(db_path))) as conn:
+        conn.executescript(_DDL)
+        conn.execute("INSERT INTO trajectory_meta VALUES ('traj-cp', ?, 4, 17)", (conv_id,))
+        conn.executemany(
+            "INSERT INTO steps (idx, step_type, status, has_subtrajectory, metadata, step_payload, step_format) "
+            "VALUES (?, ?, 3, 0, ?, ?, 0)",
+            rows,
+        )
+        conn.commit()
+    return db_path
+
+
+def test_antigravity_checkpoint_step_reads_filters_compact_and_round_trips_natively(tmp_path: Path) -> None:
+    from rehitch.domain.schemas.events import CompactionEvent
+    from rehitch.services.normalization import normalize_turn_boundary
+
+    cli_home = tmp_path / "agy_cp_cli"
+    (cli_home / "conversations").mkdir(parents=True, exist_ok=True)
+    app_home = tmp_path / "agy_cp_app"
+    app_home.mkdir(parents=True, exist_ok=True)
+    claude_home = tmp_path / "claude_cp_home"
+    claude_home.mkdir(parents=True, exist_ok=True)
+
+    conv_id = "ca1b9fcb-f3ec-4d92-a2e4-723346239a7f"
+    db_path = _seed_native_checkpoint_db(cli_home, conv_id)
+    agy = AntigravityAdapter(
+        antigravity_cli_home=cli_home,
+        antigravity_home=app_home,
+        cli_version_probe=lambda: "agy 1.5.31",
+    )
+    claude = ClaudeAdapter(claude_home=claude_home)
+
+    parsed = agy.read_session(str(db_path))
+    users = [ev for ev in parsed.events if isinstance(ev, UserMessageEvent)]
+    comps = [ev for ev in parsed.events if isinstance(ev, CompactionEvent)]
+    assert [u.text for u in users] == ["Summarize app.py"]
+    assert len(comps) == 1
+    assert comps[0].auto is False
+    assert "Compacted task state for app.py." in comps[0].summary_text
+    assert comps[0].timestamp is not None
+    _, trimmed = normalize_turn_boundary(parsed)
+    assert trimmed == 0
+
+    service = TransferService(
+        adapters={"antigravity": agy, "claude": claude},
+        config=RehitchConfig(),
+        journal_factory=lambda: FileTransactionJournal(tmp_path / "archives"),
+    )
+    to_claude = service.transfer(str(db_path), "antigravity", TransferOptions(target_harness="claude"))
+    assert to_claude.verification.verified is True
+    assert to_claude.counts.compactions_emitted == 1
+    assert to_claude.counts.interrupted_events_trimmed == 0
+
+    back_to_agy = service.transfer(to_claude.target_path, "claude", TransferOptions(target_harness="antigravity"))
+    assert back_to_agy.verification.verified is True
+    assert back_to_agy.counts.compactions_emitted == 1
+    with closing(sqlite3.connect(back_to_agy.target_path)) as conn:
+        cp_rows = conn.execute("SELECT idx, status, metadata, step_payload FROM steps WHERE step_type = 23").fetchall()
+    assert len(cp_rows) == 1
+    cp_idx, cp_status, cp_meta_raw, cp_step_raw = cp_rows[0]
+    assert cp_status == 3 and cp_meta_raw is not None
+    cp_outer = decode_fields(cp_step_raw)
+    cp_inner = decode_fields(first_bytes(cp_outer, 30) or b"")
+    assert "Compacted task state for app.py." in (first_text(cp_inner, 5) or "")
+    assert first_varint(cp_inner, 12) == cp_idx
+    assert first_varint(cp_inner, 24) == 1
+

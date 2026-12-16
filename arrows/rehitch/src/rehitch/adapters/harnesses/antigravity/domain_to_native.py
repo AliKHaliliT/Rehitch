@@ -21,6 +21,7 @@ from rehitch.adapters.harnesses.antigravity.proto_wire import (
 from rehitch.domain.schemas.artifacts import ArtifactSnapshotEvent
 from rehitch.domain.schemas.events import (
     AssistantMessageEvent,
+    CompactionEvent,
     MediaAttachment,
     ReasoningSummaryEvent,
     TimelineEvent,
@@ -34,6 +35,7 @@ from rehitch.services.formatting import encode_tool_name, format_origin_block, f
 
 STEP_USER_INPUT = 14
 STEP_PLANNER_RESPONSE = 15
+STEP_CHECKPOINT = 23
 STEP_GENERIC = 132
 STATUS_DONE = 3
 STATUS_ERROR = 4
@@ -232,7 +234,12 @@ def _build_trajectory_metadata_blob(
 
 
 def _step_reference_meta(trajectory_id: str, idx: int, conversation_id: str) -> bytes:
-    return field_text(1, trajectory_id) + field_varint(2, idx) + field_text(4, conversation_id)
+    return (
+        field_text(1, trajectory_id)
+        + field_varint(2, idx)
+        + field_varint(3, 4)
+        + field_text(4, conversation_id)
+    )
 
 
 def _parse_args_dict(arguments_json: str) -> dict[str, object]:
@@ -266,6 +273,7 @@ class _AgyWriterState:
         self.step_rows: list[tuple[int, int, int, bytes | None, bytes]] = []
         self.text_steps: list[tuple[int, int]] = []
         self.staged_attachments: list[StagedAttachment] = []
+        self.user_prompts: list[str] = []
         self.first_user_preview = ""
         self.last_user_idx = 0
 
@@ -305,6 +313,8 @@ class _AgyWriterState:
         body_parts = [part for part in (ev.text, *att_markers) if part]
         body_text = "\n".join(body_parts)
         full_text = "\n\n".join([*prefix, body_text]) if prefix and body_text else ("\n\n".join(prefix) if prefix else body_text)
+        if ev.text.strip():
+            self.user_prompts.append(ev.text.strip())
         if not self.first_user_preview:
             self.first_user_preview = (ev.text or body_text)[:240]
         idx = len(self.step_rows)
@@ -336,6 +346,42 @@ class _AgyWriterState:
         )
         self._append_step(STEP_PLANNER_RESPONSE, STATUS_DONE, payload, meta)
         self.text_steps.append((idx, STEP_PLANNER_RESPONSE))
+
+    def emit_compaction(self, ev: CompactionEvent) -> None:
+        body_parts: list[str] = []
+        if ev.summary_text:
+            body_parts.append(ev.summary_text)
+        if ev.recent_context:
+            body_parts.append(ev.recent_context)
+        body = "\n\n".join(body_parts)
+        if ev.archive_path and ev.archive_path not in body:
+            body = f"{body}\n\nArchive: {ev.archive_path}" if body else f"Archive: {ev.archive_path}"
+        if not body:
+            body = "Conversation compacted"
+
+        idx = len(self.step_rows)
+        ref = _step_reference_meta(self.trajectory_id, idx, self.target_session_id)
+        ts_proto = build_timestamp_proto(ev.timestamp)
+        meta = field_bytes(1, ts_proto) + field_bytes(8, ts_proto) + field_bytes(20, ref)
+        prompt_fields = b"".join(
+            field_bytes(30, field_text(1, prompt[:2_048])) for prompt in self.user_prompts
+        )
+        cp_payload = (
+            field_text(5, body)
+            + field_varint(12, idx)
+            + field_varint(24, 0 if ev.auto else 1)
+            + field_varint(27, 0)
+            + field_text(28, uuid.uuid4().hex)
+            + field_text(29, uuid.uuid4().hex)
+            + prompt_fields
+        )
+        payload = (
+            field_varint(1, STEP_CHECKPOINT)
+            + field_varint(4, STATUS_DONE)
+            + field_bytes(5, meta)
+            + field_bytes(30, cp_payload)
+        )
+        self._append_step(STEP_CHECKPOINT, STATUS_DONE, payload, meta)
 
     def emit_tool(self, ev: ToolExchangeEvent) -> None:
         encoded_name, tool_meta_header = encode_tool_name(ev.source_harness, ev.tool_name, "antigravity")
@@ -391,6 +437,8 @@ class _AgyWriterState:
             self.emit_assistant(ev)
         elif isinstance(ev, ToolExchangeEvent):
             self.emit_tool(ev)
+        elif isinstance(ev, CompactionEvent):
+            self.emit_compaction(ev)
         elif isinstance(ev, ReasoningSummaryEvent):
             if ev.summary_text:
                 self.inline_buffer.append(format_rehitch_event(ev))
