@@ -30,6 +30,7 @@ rehitch/
 │   ├── GATE.md                 # Delivery gate checklist (frozen; do not edit)
 │   ├── INVARIANTS.md           # What must stay true about the arrow, each claim with its holder and rung
 │   ├── LANDING.md              # Branch landing discipline (frozen; do not edit)
+│   ├── LIVE-VALIDATION.md      # Harness-agnostic, OS-adaptive live validation prompt suite
 │   ├── LIVING.md               # The rulebook's rules for living documents (frozen; do not edit)
 │   ├── PROSE.md                # The prose law (frozen; do not edit)
 │   ├── RECORDS.md              # The rulebook's rules for records (frozen; do not edit)

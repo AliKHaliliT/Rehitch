@@ -19,6 +19,7 @@ This is the single index of the project's technical documentation. A document th
 | [docs/EDITIONS.md](docs/EDITIONS.md) | Editions, the tiers a project is published at and the two versions of a tier, with the style named or not. Frozen; do not edit. Read before any part of the project is made public. |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | The annotated map of the whole package. Read before any structural change. |
 | [docs/INVARIANTS.md](docs/INVARIANTS.md) | What must stay true about the arrow, one row per claim with the holder that refuses a violation and the rung that says what its green is worth. Read before changing what the product promises; a change to a claim changes its row. |
+| [docs/LIVE-VALIDATION.md](docs/LIVE-VALIDATION.md) | Harness-agnostic, OS-adaptive live validation, schema-drift, refusal-ablation, and scoped cleanup prompts. Read when validating `rehitch` against real local harnesses on Windows, macOS, or Linux. |
 | [docs/CONVENTIONS.md](docs/CONVENTIONS.md) | The documentation rulebook's core: document species, the spine, the index contract, naming and code-level documentation; its parts are the rows below. Frozen; do not edit. Read before writing or changing any documentation. |
 | [docs/LIVING.md](docs/LIVING.md) | The rulebook's rules for living documents and the invariants ledger. Frozen; do not edit. Read before writing or changing a living document. |
 | [docs/RECORDS.md](docs/RECORDS.md) | The rulebook's rules for decision records. Frozen; do not edit. Read before writing a record. |
