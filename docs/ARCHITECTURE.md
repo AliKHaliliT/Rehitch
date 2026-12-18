@@ -50,6 +50,7 @@ Rehitch/
 ├── .gitignore              # Ignored virtual environments, caches, and worktrees
 ├── .github/workflows/      # Pinned CI workflow running landing, inquiry, and rehitch gates
 ├── AGENTS.md               # Entry point, commands, and single documentation index
+├── LICENSE                 # MIT license for the repository
 ├── README.md               # Inquiry overview, philosophy, and setup guide
 ├── STATE.md                # Living state register (Now / Next / Deferred / Blocked)
 ├── docs/                   # Questions, bibliography, invariants, rulebook, records, arrow manifests

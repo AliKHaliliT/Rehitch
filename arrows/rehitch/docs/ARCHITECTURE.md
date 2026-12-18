@@ -14,7 +14,6 @@ rehitch/
 │   └── workflows/
 │       └── ci.yml              # Standalone package workflow carried inertly inside the host inquiry
 ├── AGENTS.md                   # Agent entry point and the single documentation index
-├── LICENSE                     # Package license file (owner-managed)
 ├── NOTICE                      # Clean-room format reference attributions
 ├── pyproject.toml              # PEP 621 metadata, build backend, ruff, mypy, import-linter, pytest
 ├── README.md                   # Package overview, philosophy, and setup guide
