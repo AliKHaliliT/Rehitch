@@ -359,6 +359,26 @@ def test_import_bundle_refuses_missing_workspace_with_git_hints_and_zero_writes(
     assert exc_info.value.git_branch == "main"
     assert len(journals) == before_journals
 
+    # Explicit --cwd pointing to a nonexistent folder without --create-cwd also fails loudly with zero writes.
+    with pytest.raises(WorkspaceResolutionError, match="--create-cwd") as override_exc:
+        import_svc.import_bundle(
+            ImportOptions(bundle_path="/bundles/proj.rehitch", cwd_override="/Users/ali/missing-dir")
+        )
+    assert override_exc.value.source_cwd == r"D:\Work\proj"
+    assert len(journals) == before_journals
+
+    # --create-cwd --dry-run validates without creating the missing folder.
+    dry_res = import_svc.import_bundle(
+        ImportOptions(
+            bundle_path="/bundles/proj.rehitch",
+            cwd_override="/Users/ali/missing-dir",
+            create_cwd=True,
+            dry_run=True,
+        )
+    )
+    assert dry_res.dry_run is True
+    assert machine2_resolver.directory_exists("/Users/ali/missing-dir") is False
+
 
 def test_export_canonical_only_and_exclude_current_turn_strip_native_and_signatures() -> None:
     session = _make_session(dangling=True)

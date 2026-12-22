@@ -154,6 +154,13 @@ def _missing_workspace_message(manifest: BundleManifest) -> str:
     return " ".join(parts)
 
 
+def _missing_override_workspace_message(override_path: str) -> str:
+    return (
+        f"Target workspace '{override_path}' passed via --cwd does not exist on this machine. "
+        "Create the directory first or re-run with --create-cwd."
+    )
+
+
 def verify_native_round_trip(
     expected: CanonicalSession,
     actual: CanonicalSession,
@@ -522,7 +529,16 @@ class BundleService:
     ) -> tuple[str, bool]:
         if options.cwd_override is not None and options.cwd_override.strip():
             raw_override = options.cwd_override.strip()
-            if options.create_cwd and not options.dry_run and not self._workspace_resolver.directory_exists(raw_override):
+            exists = self._workspace_resolver.directory_exists(raw_override)
+            if not exists and not options.create_cwd:
+                raise WorkspaceResolutionError(
+                    _missing_override_workspace_message(raw_override),
+                    source_cwd=manifest.source_cwd,
+                    source_os=manifest.source_os,
+                    git_remote=manifest.git.remote_url if manifest.git else None,
+                    git_branch=manifest.git.branch if manifest.git else None,
+                )
+            if not exists and options.create_cwd and not options.dry_run:
                 effective = self._workspace_resolver.ensure_directory(raw_override)
             else:
                 effective = self._workspace_resolver.normalize_path(raw_override)

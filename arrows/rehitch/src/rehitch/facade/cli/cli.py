@@ -280,7 +280,7 @@ def _handle_import(
     try:
         report = _run_import_call(args, active_engine, args.cwd_override, bool(args.create_cwd))
     except WorkspaceResolutionError as exc:
-        if args.json or (not tty_ok and workspace_prompt is None):
+        if args.cwd_override or args.json or (not tty_ok and workspace_prompt is None):
             raise
         ask_fn = workspace_prompt or prompt_import_workspace
         selection = ask_fn(exc.source_cwd, exc.source_os, exc.git_remote, exc.git_branch, str(Path.cwd()))

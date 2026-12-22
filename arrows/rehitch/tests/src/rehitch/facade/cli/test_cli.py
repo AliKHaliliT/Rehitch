@@ -544,6 +544,24 @@ def test_cli_export_inspect_and_import_with_workspace_recovery(
     err_out = capsys.readouterr().err
     assert "does not exist on this machine" in err_out
 
+    # Explicit --cwd pointing to a missing path without --create-cwd fails cleanly without writing or prompting.
+    missing_ws = tmp_path / "does-not-exist-ws"
+    assert cli_main(["import", str(bundle_out), "--cwd", str(missing_ws), "--json"], engine=engine, is_tty=False) == 1
+    err_missing = capsys.readouterr().err
+    assert "--create-cwd" in err_missing
+    assert not missing_ws.exists()
+    assert (
+        cli_main(
+            ["import", str(bundle_out), "--cwd", str(missing_ws)],
+            engine=engine,
+            workspace_prompt=lambda *_args: (str(missing_ws), True),
+            is_tty=True,
+        )
+        == 1
+    )
+    assert "--create-cwd" in capsys.readouterr().err
+    assert not missing_ws.exists()
+
     # Interactive TTY recovery prompts via seam and creates + binds a brand-new local workspace.
     created_ws = tmp_path / "machine2-new-ws"
     launched: list[str] = []
