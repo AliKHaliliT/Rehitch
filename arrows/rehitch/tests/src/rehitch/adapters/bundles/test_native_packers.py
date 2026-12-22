@@ -237,9 +237,10 @@ def test_claude_native_cross_machine_preserves_signatures_sidecars_and_remaps_sl
     target_jsonl = expected_proj / f"{imp.target_session_id}.jsonl"
     assert target_jsonl.is_file()
     raw_written = target_jsonl.read_text(encoding="utf-8")
+    parsed_claude = [json.loads(line) for line in raw_written.splitlines() if line.strip()]
     assert sig_sentinel in raw_written
-    assert new_cwd in raw_written
-    assert old_cwd not in raw_written
+    assert parsed_claude and all(rec.get("cwd") == new_cwd for rec in parsed_claude)
+    assert all(rec.get("cwd") != old_cwd for rec in parsed_claude)
     assert (expected_proj / imp.target_session_id / "subagents" / "agent-sub01.jsonl").is_file()
     assert (m2_claude / "todos" / f"{imp.target_session_id}-agent-{imp.target_session_id}.json").is_file()
     assert (expected_proj / "memory" / "MEMORY.md").read_text(encoding="utf-8") == "# Billing Notes\nAlways use Decimal.\n"
@@ -277,8 +278,12 @@ def test_codex_native_cross_machine_preserves_encrypted_content_and_subagents(tm
     assert imp.counts.subagent_runs_inlined >= 1
     assert any("rollout-" in p for p in imp.sidecar_paths)
     written_raw = Path(imp.target_path).read_text(encoding="utf-8")
+    parsed_codex = [json.loads(line) for line in written_raw.splitlines() if line.strip()]
     assert "encrypted_content" in written_raw
-    assert str(new_cwd) in written_raw
+    assert any(
+        rec.get("type") == "session_meta" and rec.get("payload", {}).get("cwd") == str(new_cwd)
+        for rec in parsed_codex
+    )
     assert imp.resume_command == f"codex resume {imp.target_session_id}"
     assert Path(imp.target_path).is_relative_to(m2_codex / "sessions")
 

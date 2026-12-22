@@ -224,7 +224,7 @@ def test_zip_bundle_store_refuses_zip_slip_traversal_symlinks_and_zip_bombs(tmp_
         store.read_manifest(str(bomb))
 
 
-@settings(derandomize=True, database=None, max_examples=50)
+@settings(derandomize=True, database=None, max_examples=60)
 @given(
     bad_name=st.one_of(
         st.text(min_size=1, max_size=16).map(lambda s: f"../{s}"),
@@ -232,12 +232,15 @@ def test_zip_bundle_store_refuses_zip_slip_traversal_symlinks_and_zip_bombs(tmp_
         st.text(min_size=1, max_size=16).map(lambda s: f"C:/{s}"),
         st.text(min_size=1, max_size=16).map(lambda s: f"native\\{s}"),
         st.text(min_size=1, max_size=16).map(lambda s: f"native/sub/../{s}"),
+        st.text(min_size=1, max_size=16).map(lambda s: f"native/ok\x00{s}"),
     )
 )
 def test_property_zip_bundle_store_rejects_any_unsafe_arcname(bad_name: str) -> None:
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:
-        zf.writestr(bad_name, b"payload")
+        info = zipfile.ZipInfo("placeholder")
+        info.filename = bad_name
+        zf.writestr(info, b"payload")
     from rehitch.adapters.bundles.zip_store import _validate_archive_structure
 
     with zipfile.ZipFile(io.BytesIO(buf.getvalue()), "r") as zf:

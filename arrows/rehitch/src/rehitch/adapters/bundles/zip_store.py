@@ -74,6 +74,12 @@ def _validate_archive_structure(
     by_name: dict[str, zipfile.ZipInfo] = {}
     declared_total = 0
     for info in infos:
+        raw_orig = (
+            info.orig_filename[:-1]
+            if info.is_dir() and info.orig_filename.endswith("/")
+            else info.orig_filename
+        )
+        _validate_arcname(raw_orig)
         raw_name = info.filename[:-1] if info.is_dir() else info.filename
         _validate_arcname(raw_name)
         if _is_zip_symlink(info):
