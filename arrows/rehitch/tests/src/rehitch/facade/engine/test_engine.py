@@ -110,6 +110,12 @@ def test_builder_rejects_invalid_port_injections_at_wiring_time() -> None:
     with pytest.raises(TypeError):
         builder.with_skill_installer("not-an-installer")  # type: ignore[arg-type]
     with pytest.raises(TypeError):
+        builder.with_bundle_store("not-a-bundle-store")  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        builder.with_workspace_resolver("not-a-resolver")  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        builder.with_native_packer("not-a-packer")  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
         builder.with_entry_points("yes")  # type: ignore[arg-type]
 
 
@@ -119,6 +125,10 @@ def test_top_level_exports_and_builder_antigravity_store_paths(tmp_path: Path) -
     assert rehitch.RehitchPaths is not None
     assert issubclass(rehitch.TurnBoundaryError, rehitch.RehitchError)
     assert issubclass(rehitch.VerificationFailedError, rehitch.RehitchError)
+    assert issubclass(rehitch.WorkspaceResolutionError, rehitch.RehitchError)
+    assert rehitch.ExportReport is not None
+    assert rehitch.ImportReport is not None
+    assert rehitch.BundleInspectReport is not None
 
     engine = _build_test_engine(tmp_path)
     agy_status = next(p for p in engine.providers() if p.harness == "antigravity")

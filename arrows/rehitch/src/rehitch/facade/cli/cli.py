@@ -8,11 +8,19 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 
 from rehitch.core.config import RehitchConfig
-from rehitch.domain.exceptions import AmbiguousSessionError, RehitchError, SessionNotFoundError
+from rehitch.domain.exceptions import (
+    AmbiguousSessionError,
+    RehitchError,
+    SessionNotFoundError,
+    WorkspaceResolutionError,
+)
 from rehitch.domain.schemas.provenance import HarnessId
 from rehitch.facade.cli.parser import parse_args
-from rehitch.facade.cli.picker import select_transfer_interactively
+from rehitch.facade.cli.picker import prompt_import_workspace, select_transfer_interactively
 from rehitch.facade.cli.presenter import (
+    format_bundle_inspect,
+    format_export,
+    format_import,
     format_inspect,
     format_providers,
     format_sessions,
@@ -21,9 +29,10 @@ from rehitch.facade.cli.presenter import (
     to_json,
 )
 from rehitch.facade.engine import RehitchEngine, RehitchEngineBuilder
-from rehitch.facade.schemas import SessionSummaryReport, TransferReport
+from rehitch.facade.schemas import ImportReport, SessionSummaryReport, TransferReport
 
 PickerFn = Callable[[Sequence[SessionSummaryReport], str | None], tuple[SessionSummaryReport, HarnessId] | None]
+WorkspacePromptFn = Callable[[str | None, str, str | None, str | None, str], tuple[str, bool] | None]
 LauncherFn = Callable[[str], int]
 
 
@@ -69,7 +78,7 @@ def _default_launcher(command: str, cwd: str | None = None) -> int:
     return 0
 
 
-def _run_launcher(launcher: LauncherFn | None, report: TransferReport) -> int:
+def _run_launcher(launcher: LauncherFn | None, report: TransferReport | ImportReport) -> int:
     if launcher is not None:
         return launcher(report.resume_command)
     return _default_launcher(report.resume_command, cwd=report.effective_cwd)
@@ -137,6 +146,10 @@ def _handle_inspect(args: argparse.Namespace, active_engine: RehitchEngine) -> i
     if not target:
         print("Provide a session <target> or pass --latest to `rehitch inspect`.", file=sys.stderr)
         return 2
+    if not args.latest and Path(target).suffix.lower() == ".rehitch" and Path(target).is_file():
+        bundle_report = active_engine.inspect_bundle(target)
+        print(to_json(bundle_report) if args.json else format_bundle_inspect(bundle_report))
+        return 0
     inspected = active_engine.inspect(
         target,
         harness=args.harness,
@@ -181,6 +194,107 @@ def _handle_transfer(
     return 0
 
 
+def _resolve_export_output_path(
+    raw_output: str | None,
+    source_spec: str,
+    source_harness: HarnessId | None,
+    cwd_filter: str | None,
+    active_engine: RehitchEngine,
+) -> str:
+    if raw_output and not Path(raw_output).is_dir():
+        return raw_output
+    inspected = active_engine.inspect(source_spec, harness=source_harness, cwd=cwd_filter)
+    short_id = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in inspected.session_id[:12]) or "session"
+    filename = f"rehitch-{inspected.harness}-{short_id}.rehitch"
+    base_dir = Path(raw_output) if raw_output else Path.cwd()
+    return str(base_dir / filename)
+
+
+def _handle_export(args: argparse.Namespace, active_engine: RehitchEngine) -> int:
+    if args.latest and args.target:
+        print("Pass either a session <target> or --latest to `rehitch export`, not both.", file=sys.stderr)
+        return 2
+    source_spec = "--latest" if args.latest else args.target
+    if not source_spec:
+        print("Provide a session <target> or pass --latest to `rehitch export`.", file=sys.stderr)
+        return 2
+    output_path = _resolve_export_output_path(
+        args.output_path,
+        source_spec,
+        args.source_harness,
+        args.cwd,
+        active_engine,
+    )
+    report = active_engine.export_session(
+        source_spec=source_spec,
+        output_path=output_path,
+        source_harness=args.source_harness,
+        cwd_filter=args.cwd,
+        include_native=not bool(args.canonical_only),
+        include_memories=not bool(args.no_memories),
+        exclude_current_turn=bool(args.exclude_current_turn),
+        dry_run=bool(args.dry_run),
+        overwrite=bool(args.overwrite),
+    )
+    print(to_json(report) if args.json else format_export(report))
+    return 0
+
+
+def _run_import_call(
+    args: argparse.Namespace,
+    active_engine: RehitchEngine,
+    cwd_override: str | None,
+    create_cwd: bool,
+) -> ImportReport:
+    return active_engine.import_bundle(
+        args.bundle,
+        target_harness=args.target_harness,
+        cwd_override=cwd_override,
+        create_cwd=create_cwd,
+        mode=args.mode,
+        preserve_session_id=bool(args.preserve_session_id),
+        sync_memories=bool(args.sync_memories),
+        dry_run=bool(args.dry_run),
+        max_tokens=args.max_tokens,
+        output_bundle_path=args.output_bundle,
+        allow_untested_cli=bool(args.allow_untested_cli),
+        include_reasoning=args.include_reasoning,
+    )
+
+
+def _handle_import(
+    args: argparse.Namespace,
+    active_engine: RehitchEngine,
+    launcher: LauncherFn | None,
+    workspace_prompt: WorkspacePromptFn | None,
+    is_tty: bool | None,
+) -> int:
+    if args.inspect:
+        inspected = active_engine.inspect_bundle(args.bundle)
+        print(to_json(inspected) if args.json else format_bundle_inspect(inspected))
+        return 0
+    if args.max_tokens is not None and args.max_tokens <= 0:
+        print("`--max-tokens` must be a positive integer.", file=sys.stderr)
+        return 2
+    tty_ok = (sys.stdin.isatty() and sys.stdout.isatty()) if is_tty is None else is_tty
+    try:
+        report = _run_import_call(args, active_engine, args.cwd_override, bool(args.create_cwd))
+    except WorkspaceResolutionError as exc:
+        if args.json or (not tty_ok and workspace_prompt is None):
+            raise
+        ask_fn = workspace_prompt or prompt_import_workspace
+        selection = ask_fn(exc.source_cwd, exc.source_os, exc.git_remote, exc.git_branch, str(Path.cwd()))
+        if selection is None:
+            return 2
+        chosen_cwd, should_create = selection
+        report = _run_import_call(args, active_engine, chosen_cwd, should_create or bool(args.create_cwd))
+
+    print(to_json(report) if args.json else format_import(report))
+    if bool(getattr(args, "launch", False)) and not report.dry_run:
+        return _run_launcher(launcher, report)
+    return 0
+
+
 def _handle_catalog(args: argparse.Namespace, active_engine: RehitchEngine) -> int:
     if args.catalog_command == "refresh":
         counts = active_engine.refresh_catalog(cwd_filter=args.cwd)
@@ -209,6 +323,7 @@ def _dispatch_command(
     active_engine: RehitchEngine,
     picker: PickerFn | None,
     launcher: LauncherFn | None,
+    workspace_prompt: WorkspacePromptFn | None,
     is_tty: bool | None,
 ) -> int:
     cmd = args.command
@@ -224,6 +339,10 @@ def _dispatch_command(
         return _handle_inspect(args, active_engine)
     if cmd == "transfer":
         return _handle_transfer(args, active_engine, launcher)
+    if cmd == "export":
+        return _handle_export(args, active_engine)
+    if cmd == "import":
+        return _handle_import(args, active_engine, launcher, workspace_prompt, is_tty)
     if cmd == "catalog":
         return _handle_catalog(args, active_engine)
     if cmd == "init":
@@ -259,6 +378,7 @@ def main(
     engine: RehitchEngine | None = None,
     picker: PickerFn | None = None,
     launcher: LauncherFn | None = None,
+    workspace_prompt: WorkspacePromptFn | None = None,
     is_tty: bool | None = None,
 ) -> int:
 
@@ -277,6 +397,8 @@ def main(
         Optional interactive session/harness selection callback for seam testing.
     launcher : LauncherFn | None
         Optional subprocess launch callback executed when `--launch` is requested.
+    workspace_prompt : WorkspacePromptFn | None
+        Optional interactive workspace recovery callback invoked during `rehitch import`.
     is_tty : bool | None
         Optional TTY flag overriding `sys.stdin.isatty() and sys.stdout.isatty()`.
 
@@ -312,7 +434,7 @@ def main(
             if cli_config is not None:
                 builder = builder.with_config(cli_config)
             active_engine = builder.build()
-        return _dispatch_command(args, active_engine, picker, launcher, is_tty)
+        return _dispatch_command(args, active_engine, picker, launcher, workspace_prompt, is_tty)
     except AmbiguousSessionError as exc:
         print(f"error: {exc}", file=sys.stderr)
         for cand in exc.candidates:

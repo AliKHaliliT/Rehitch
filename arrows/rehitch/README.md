@@ -117,7 +117,7 @@ Known limitations remain explicit so users and contributors know exact boundarie
 - **Antigravity synthesized-checkpoint prompt slicing:** Native `step_type = 23` `CHECKPOINT` steps read and write cleanly, while oversized multi-compacted sessions targeting Antigravity remain on Tier 2 archival until live `agy` prompt-token slicing at synthesized checkpoints is measured.
 - **Antigravity Desktop IDE `.pb` files:** Encrypted Desktop IDE trajectory files cannot be read offline from disk; Antigravity support covers Antigravity CLI SQLite databases and sibling Jetski `transcript.jsonl` stores.
 - **Offline token estimation variance:** Whole-session estimates for English prose, code, and JSON sit within `-3.3%` to `+6.2%` of OpenAI `o200k_base` and `cl100k_base` tokenizers (see [0010. Estimate context tokens with a content-only offline heuristic](docs/decisions/0010-estimate-tokens-with-content-only-offline-heuristic.md)), whereas non-Latin scripts vary more widely across vendor vocabularies and non-raster binary attachments use a fixed 512-token fallback.
-- **Local-only scope and open community extensions:** Cloud or cross-machine sync is permanently out of scope. Optional capabilities such as direction-aware compact handoff modes (`--mode compact`), turn-level branching, incremental delta handoffs, MCP server exposure, ATIF export, and automated secret redaction remain open future extensions.
+- **Offline local-only scope and open community extensions:** Hosted cloud sync stays outside scope; offline cross-machine moves run via self-contained `.rehitch` archives (`rehitch export` and `rehitch import`) with explicit workspace remapping. Optional capabilities such as direction-aware compact handoff modes (`--mode compact`), direct SSH transport on top of `.rehitch` archives, turn-level branching, incremental delta handoffs, MCP server exposure, ATIF export, and automated secret redaction remain open future extensions.
 
 ---
 
@@ -128,7 +128,7 @@ Known limitations remain explicit so users and contributors know exact boundarie
 1. **One canonical XML provenance grammar.** Non-native events travel inline under `<rehitch-origin>` and `<rehitch-event>` envelopes while foreign tools adopt deterministic `rehitch__<source_harness>__<tool>` identifiers, preventing wrapper nesting and prefix stacking across multi-hop chains (see [0002. Preserve non-portable events inline under one XML grammar](docs/decisions/0002-preserve-non-portable-events-inline-under-one-xml-grammar.md)).
 2. **Settled turn-boundary normalization.** Unfinished trailing tool calls, dangling user prompts, and active `/rehitch` turns trim back to the last settled conversational pair with an explicit `InterruptedTurnEvent` notice (see [0003. Cut transfers at the last settled turn boundary](docs/decisions/0003-cut-transfers-at-the-last-settled-turn-boundary.md)).
 3. **Three-tier active-window compaction fitting.** Multi-compacted sessions whose active slice fits a compaction-aware target pass through natively with zero archive dump, non-replay targets keep the source harness's latest LLM compaction summary, and true active-window overflows archive verbatim to local Markdown offline (see [0008. Fit active compaction windows and bound OpenCode reads per session](docs/decisions/0008-fit-active-compaction-windows-and-bound-opencode-per-session.md) and [0009. Default Antigravity context budget to 160k tokens](docs/decisions/0009-default-antigravity-budget-to-160k-safe-window.md)).
-4. **Transactional writes with read-back parity and safe CLI boundaries.** Every transfer writes through `FileTransactionJournal`, reads OpenCode databases strictly read-only while importing via the public CLI, updates Antigravity summaries via WAL-safe transactions, and rolls back every created file, backup, and row on verification mismatch (see [0005. Import OpenCode bundles via public CLI and never write private SQLite tables](docs/decisions/0005-import-opencode-via-public-cli-not-direct-sqlite.md)).
+4. **Transactional writes with read-back parity and safe CLI boundaries.** Every local transfer and cross-machine `.rehitch` import writes through `FileTransactionJournal`, reads OpenCode databases strictly read-only while importing via the public CLI, updates Antigravity summaries via WAL-safe transactions, verifies per-entry SHA-256 digests on portable archives, and rolls back every created file, backup, and row on verification mismatch (see [0005. Import OpenCode bundles via public CLI and never write private SQLite tables](docs/decisions/0005-import-opencode-via-public-cli-not-direct-sqlite.md) and [0016. Package cross-machine sessions in hybrid portable bundles](docs/decisions/0016-package-cross-machine-sessions-in-hybrid-portable-bundles.md)).
 
 ---
 
@@ -140,8 +140,8 @@ rehitch/
 │   └── rehitch/                # The installable package
 │       ├── core/               # Frozen RehitchConfig, namespaced logging, fault-isolated plugin discovery
 │       ├── domain/             # Exceptions, port Protocols, immutable Pydantic domain schemas
-│       ├── services/           # Provenance XML codec, turn-boundary trimmer, window fitter, catalog, transfer
-│       ├── adapters/           # 3-OS atomic filesystem, four harness adapters, registry, SQLite catalog, skills
+│       ├── services/           # Provenance XML codec, turn-boundary trimmer, window fitter, catalog, transfer, bundles
+│       ├── adapters/           # 3-OS atomic filesystem, four harness adapters, portable bundles, registry, SQLite catalog, skills
 │       └── facade/             # Guarded RehitchEngineBuilder, RehitchEngine SDK, outbound translators, CLI
 │
 ├── docs/                       # Technical documentation (the annotated map lives at docs/ARCHITECTURE.md)
@@ -159,6 +159,7 @@ rehitch/
 ## Key Features
 
 - **Sixteen local conversion routes:** Bidirectional local transfer across `claude`, `codex`, `antigravity`, and `opencode` with cryptographic reasoning signatures stripped on every route and foreign reasoning summaries omitted by default on Claude targets.
+- **Offline cross-machine `.rehitch` bundles (`export` and `import`):** Packages any session into a SHA-256 verified hybrid ZIP archive carrying both `canonical.json` (for cross-harness imports on Machine 2) and raw native files (for bare same-harness moves with workspace path, Claude project slug, and `file://` URI remapping), credential-scrubbed git hints, interactive missing-workspace recovery, and Zip-Slip/Zip-Bomb guards.
 - **Idempotent multi-hop chains:** Full unwrap and re-emit across every two-hop chain and four-harness ring with zero wrapper nesting, zero double-prefixed tools, and zero duplicate memories or artifacts.
 - **Native Antigravity `1.5.x` and OpenCode `2.0.x` fidelity:** Concurrent SQLite WAL summary upserts with `raw_summary` protobuf metadata, native `step_type = 23` `CHECKPOINT` compactions, confined brain PNG round-trips, and read-only OpenCode SQLite parsing paired with validated v2 `SessionTransfer.Data` bundles.
 - **Cross-platform path and URI codecs:** Deterministic Linux, macOS, and Windows store resolution, forward Claude project slugging, and RFC `file://` URI round-tripping with zero Unix-only standard-library imports.
@@ -205,6 +206,15 @@ rehitch inspect <session-id-or-path>
 
 # Transfer a session with boundary trimming, memory sync, and read-back verification
 rehitch transfer <session-id-or-path> --to codex --exclude-current-turn --sync-memories
+
+# Export a portable cross-machine .rehitch archive (hybrid by default, or --canonical-only)
+rehitch export <session-id-or-path> -o session.rehitch
+rehitch export --latest --canonical-only --no-memories -o shareable.rehitch
+
+# Inspect and import a .rehitch archive on another machine (same harness bare or --to another harness)
+rehitch inspect session.rehitch
+rehitch import session.rehitch --cwd /path/to/repo-on-machine-2 --sync-memories
+rehitch import session.rehitch --to antigravity --cwd /path/to/repo-on-machine-2
 
 # Common transfer overrides (dry-run, token budget, reasoning policy, CLI guard, OpenCode bundle, source caps)
 rehitch transfer <id> --to claude --dry-run --json

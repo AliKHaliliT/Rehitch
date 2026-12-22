@@ -14,9 +14,14 @@ from rehitch.domain.exceptions import (
     TurnBoundaryError,
     UnsupportedVersionError,
     VerificationFailedError,
+    WorkspaceResolutionError,
 )
 from rehitch.facade.engine import RehitchEngine, RehitchEngineBuilder
 from rehitch.facade.schemas import (
+    BundleInspectReport,
+    ExportReport,
+    GitContextReport,
+    ImportReport,
     ProviderStatusReport,
     SessionInspectReport,
     SessionSummaryReport,
@@ -36,8 +41,12 @@ except PackageNotFoundError:
 
 __all__ = [
     "AmbiguousSessionError",
+    "BundleInspectReport",
     "CorruptSessionError",
     "EmptyTimelineError",
+    "ExportReport",
+    "GitContextReport",
+    "ImportReport",
     "ProviderStatusReport",
     "RehitchConfig",
     "RehitchEngine",
@@ -56,5 +65,6 @@ __all__ = [
     "UnsupportedVersionError",
     "VerificationFailedError",
     "VerificationSummaryReport",
+    "WorkspaceResolutionError",
     "__version__",
 ]

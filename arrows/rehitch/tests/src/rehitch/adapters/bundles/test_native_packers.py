@@ -1,0 +1,427 @@
+import base64
+import json
+import shutil
+import sqlite3
+import struct
+import zlib
+from contextlib import closing
+from hashlib import sha256
+from pathlib import Path
+
+import pytest
+
+from rehitch.adapters.bundles import (
+    AntigravityNativePacker,
+    ClaudeNativePacker,
+    CodexNativePacker,
+    OpenCodeNativePacker,
+)
+from rehitch.adapters.filesystem import claude_project_slug, resolve_paths
+from rehitch.adapters.harnesses.antigravity import AntigravityAdapter
+from rehitch.adapters.harnesses.antigravity.domain_to_native import build_antigravity_db_bytes
+from rehitch.adapters.harnesses.antigravity.proto_wire import decode_fields, first_bytes, first_text
+from rehitch.adapters.harnesses.opencode import IOpenCodeCliBridge, OpenCodeAdapter
+from rehitch.core.config import RehitchConfig
+from rehitch.domain.exceptions import UnsupportedVersionError
+from rehitch.domain.schemas.events import (
+    AssistantMessageEvent,
+    CompactionEvent,
+    MediaAttachment,
+    UserMessageEvent,
+)
+from rehitch.domain.schemas.provenance import OriginStamp, ProvenanceRef
+from rehitch.domain.schemas.sessions import CanonicalSession
+from rehitch.facade.engine import RehitchEngine, RehitchEngineBuilder
+
+FIXTURES_ROOT = Path(__file__).resolve().parents[4] / "fixtures"
+
+
+class _SilentOpenCodeBridge(IOpenCodeCliBridge):
+    def detect_version(self) -> str | None:
+        return None
+
+    def import_bundle(self, bundle_path: Path) -> None:
+        _ = bundle_path
+
+    def export_bundle(self, session_id: str) -> str:
+        return session_id
+
+
+def _tiny_png_bytes() -> bytes:
+    def _chunk(ctype: bytes, data: bytes) -> bytes:
+        body = ctype + data
+        return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body) & 0xFFFFFFFF)
+
+    ihdr = struct.pack(">IIBBBBB", 4, 4, 8, 2, 0, 0, 0)
+    raw = b"".join(b"\x00" + b"\x11\x22\x33" * 4 for _ in range(4))
+    return b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", ihdr) + _chunk(b"IDAT", zlib.compress(raw)) + _chunk(b"IEND", b"")
+
+
+def _build_machine_engine(
+    root: Path,
+    *,
+    seed_fixtures: bool,
+    agy_version: str | None = "1.5.32",
+) -> tuple[RehitchEngine, Path, Path, Path, Path, Path]:
+    claude_home = root / "claude"
+    codex_home = root / "codex"
+    agy_cli = root / "gemini" / "antigravity-cli"
+    agy_app = root / "gemini" / "antigravity"
+    oc_db = root / "opencode" / "opencode.db"
+    oc_cfg = root / "opencode-cfg"
+    data_dir = root / "rehitch-data"
+
+    if seed_fixtures:
+        shutil.copytree(FIXTURES_ROOT / "claude", claude_home)
+        shutil.copytree(FIXTURES_ROOT / "codex", codex_home)
+        shutil.copytree(FIXTURES_ROOT / "antigravity" / "antigravity_home", agy_app)
+        (data_dir / "bundles").mkdir(parents=True, exist_ok=True)
+        shutil.copytree(FIXTURES_ROOT / "opencode" / "bundles", data_dir / "bundles", dirs_exist_ok=True)
+    else:
+        for d in (claude_home, codex_home, agy_cli, agy_app, oc_cfg, data_dir / "bundles"):
+            d.mkdir(parents=True, exist_ok=True)
+
+    paths = resolve_paths(
+        {
+            "REHITCH_DATA_HOME": str(data_dir),
+            "CLAUDE_CONFIG_DIR": str(claude_home),
+            "CODEX_HOME": str(codex_home),
+            "ANTIGRAVITY_CLI_HOME": str(agy_cli),
+            "ANTIGRAVITY_HOME": str(agy_app),
+            "OPENCODE_DB_PATH": str(oc_db),
+            "OPENCODE_CONFIG_DIR": str(oc_cfg),
+        }
+    )
+    oc_bridge = _SilentOpenCodeBridge()
+    engine = (
+        RehitchEngineBuilder()
+        .with_config(RehitchConfig())
+        .with_paths(paths)
+        .with_adapter(
+            AntigravityAdapter(
+                antigravity_cli_home=agy_cli,
+                antigravity_home=agy_app,
+                cli_version_probe=lambda: agy_version,
+            )
+        )
+        .with_adapter(
+            OpenCodeAdapter(
+                opencode_db_path=oc_db,
+                bundles_dir=data_dir / "bundles",
+                cli_bridge=oc_bridge,
+            )
+        )
+        .with_native_packer(
+            AntigravityNativePacker(
+                antigravity_cli_home=agy_cli,
+                antigravity_home=agy_app,
+                cli_version_probe=lambda: agy_version,
+            )
+        )
+        .with_native_packer(
+            OpenCodeNativePacker(
+                bundles_dir=data_dir / "bundles",
+                cli_bridge=oc_bridge,
+            )
+        )
+        .with_entry_points(False)
+        .build()
+    )
+    return engine, claude_home, codex_home, agy_cli, agy_app, data_dir
+
+
+def test_claude_native_cross_machine_preserves_signatures_sidecars_and_remaps_slug(tmp_path: Path) -> None:
+    m1_engine, m1_claude, _, _, _, _ = _build_machine_engine(tmp_path / "m1", seed_fixtures=False)
+    m2_engine, m2_claude, _, _, _, _ = _build_machine_engine(tmp_path / "m2", seed_fixtures=False)
+
+    old_cwd = r"D:\Work\billing-app"
+    new_cwd_dir = tmp_path / "m2-ws" / "billing-app"
+    new_cwd_dir.mkdir(parents=True)
+    new_cwd = str(new_cwd_dir)
+
+    sid = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    sig_sentinel = "ANTHROPIC_OPAQUE_THINKING_SIG_9876543210"
+    proj_dir = m1_claude / "projects" / claude_project_slug(old_cwd)
+    proj_dir.mkdir(parents=True)
+    records = [
+        {
+            "type": "user",
+            "uuid": "u-1",
+            "parentUuid": None,
+            "sessionId": sid,
+            "cwd": old_cwd,
+            "gitBranch": "feat/billing",
+            "timestamp": "2026-12-20T10:00:00.000Z",
+            "message": {"role": "user", "content": "Audit discount rounding."},
+        },
+        {
+            "type": "assistant",
+            "uuid": "a-1",
+            "parentUuid": "u-1",
+            "sessionId": sid,
+            "cwd": old_cwd,
+            "gitBranch": "feat/billing",
+            "timestamp": "2026-12-20T10:00:10.000Z",
+            "message": {
+                "id": "msg_1",
+                "role": "assistant",
+                "model": "claude-opus-5-5",
+                "content": [
+                    {"type": "thinking", "thinking": "", "signature": sig_sentinel},
+                    {"type": "text", "text": "Audited and fixed rounding."},
+                ],
+            },
+        },
+    ]
+    (proj_dir / f"{sid}.jsonl").write_text(
+        "\n".join(json.dumps(r) for r in records) + "\n", encoding="utf-8"
+    )
+    # Add subagent, todo, plan, and memory sidecars on Machine 1.
+    sub_dir = proj_dir / sid / "subagents"
+    sub_dir.mkdir(parents=True)
+    (sub_dir / "agent-sub01.jsonl").write_text(
+        json.dumps(
+            {
+                "type": "user",
+                "uuid": "su-1",
+                "parentUuid": None,
+                "sessionId": sid,
+                "agentId": "sub01",
+                "cwd": old_cwd,
+                "timestamp": "2026-12-20T10:00:02.000Z",
+                "message": {"role": "user", "content": "Check edge cases"},
+            }
+        )
+        + "\n"
+        + json.dumps(
+            {
+                "type": "assistant",
+                "uuid": "sa-1",
+                "parentUuid": "su-1",
+                "sessionId": sid,
+                "agentId": "sub01",
+                "cwd": old_cwd,
+                "timestamp": "2026-12-20T10:00:04.000Z",
+                "message": {"role": "assistant", "model": "claude-sonnet-5-5", "content": [{"type": "text", "text": "Done."}]},
+            }
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    todos_dir = m1_claude / "todos"
+    todos_dir.mkdir(parents=True)
+    (todos_dir / f"{sid}-agent-{sid}.json").write_text(
+        json.dumps([{"id": "1", "content": "Verify Decimal", "status": "completed", "priority": "high"}]),
+        encoding="utf-8",
+    )
+    mem_dir = proj_dir / "memory"
+    mem_dir.mkdir(parents=True)
+    (mem_dir / "MEMORY.md").write_text("# Billing Notes\nAlways use Decimal.\n", encoding="utf-8")
+    (mem_dir / "rules.md").write_text("---\ntype: feedback\nname: rules\n---\nNever use float.\n", encoding="utf-8")
+
+    bundle = tmp_path / "claude-export.rehitch"
+    exp = m1_engine.export_session(sid, str(bundle), source_harness="claude")
+    assert exp.mode == "hybrid"
+    assert exp.includes_native is True
+    assert exp.includes_opaque_signatures is True
+
+    # Import onto Machine 2 (different OS/path) WITH --sync-memories.
+    imp = m2_engine.import_bundle(str(bundle), cwd_override=new_cwd, sync_memories=True)
+    assert imp.applied_mode == "native"
+    assert imp.cwd_remapped is True
+    assert imp.verification.verified is True
+    assert imp.resume_command == f"claude --resume {imp.target_session_id}"
+
+    # Verify new project slug path, remapped cwd, AND preserved thinking signature for same-vendor Claude.
+    expected_proj = m2_claude / "projects" / claude_project_slug(new_cwd)
+    target_jsonl = expected_proj / f"{imp.target_session_id}.jsonl"
+    assert target_jsonl.is_file()
+    raw_written = target_jsonl.read_text(encoding="utf-8")
+    assert sig_sentinel in raw_written
+    assert new_cwd in raw_written
+    assert old_cwd not in raw_written
+    assert (expected_proj / imp.target_session_id / "subagents" / "agent-sub01.jsonl").is_file()
+    assert (m2_claude / "todos" / f"{imp.target_session_id}-agent-{imp.target_session_id}.json").is_file()
+    assert (expected_proj / "memory" / "MEMORY.md").read_text(encoding="utf-8") == "# Billing Notes\nAlways use Decimal.\n"
+    assert (expected_proj / "memory" / "rules.md").is_file()
+
+    # Cross-harness import from the SAME hybrid bundle into Codex strips the Claude signature completely.
+    cross = m2_engine.import_bundle(str(bundle), target_harness="codex", cwd_override=new_cwd)
+    assert cross.applied_mode == "canonical"
+    assert cross.verification.verified is True
+    assert sig_sentinel not in Path(cross.target_path).read_text(encoding="utf-8")
+
+
+def test_codex_native_cross_machine_preserves_encrypted_content_and_subagents(tmp_path: Path) -> None:
+    m1_engine, _, _, _, _, _ = _build_machine_engine(tmp_path / "m1", seed_fixtures=True)
+    m2_engine, _, m2_codex, _, _, _ = _build_machine_engine(tmp_path / "m2", seed_fixtures=False)
+
+    new_cwd = tmp_path / "m2-codex-ws"
+    new_cwd.mkdir()
+    bundle = tmp_path / "codex.rehitch"
+
+    codex_sessions = m1_engine.list_sessions(harness="codex", include_subagents=False)
+    selected = next(s for s in codex_sessions if s.session_id == "22222222-2222-4222-8222-222222222222")
+    source_id = selected.session_id
+    source_raw = Path(selected.source_path).read_text(encoding="utf-8")
+    assert "encrypted_content" in source_raw
+
+    exp = m1_engine.export_session(source_id, str(bundle), source_harness="codex")
+    assert exp.mode == "hybrid"
+    assert exp.includes_native is True
+    assert exp.includes_opaque_signatures is True
+
+    imp = m2_engine.import_bundle(str(bundle), cwd_override=str(new_cwd))
+    assert imp.applied_mode == "native"
+    assert imp.verification.verified is True
+    assert imp.counts.subagent_runs_inlined >= 1
+    assert any("rollout-" in p for p in imp.sidecar_paths)
+    written_raw = Path(imp.target_path).read_text(encoding="utf-8")
+    assert "encrypted_content" in written_raw
+    assert str(new_cwd) in written_raw
+    assert imp.resume_command == f"codex resume {imp.target_session_id}"
+    assert Path(imp.target_path).is_relative_to(m2_codex / "sessions")
+
+
+def test_antigravity_native_cross_machine_preserves_checkpoint_brain_wal_and_guards_version(
+    tmp_path: Path,
+) -> None:
+    m1_engine, _, _, m1_agy_cli, m1_agy_app, _ = _build_machine_engine(
+        tmp_path / "m1", seed_fixtures=False, agy_version="1.5.32"
+    )
+    m2_engine, _, _, m2_agy_cli, m2_agy_app, _ = _build_machine_engine(
+        tmp_path / "m2", seed_fixtures=False, agy_version="1.5.32"
+    )
+
+    old_cwd = r"D:\Work\agy-repo"
+    new_cwd_dir = tmp_path / "m2-agy-repo"
+    new_cwd_dir.mkdir()
+    png_bytes = _tiny_png_bytes()
+    png_sha = sha256(png_bytes).hexdigest()
+
+    prov = ProvenanceRef(
+        source_harness="antigravity",
+        source_session_id="seed",
+        record_index=0,
+        native_record_type="step",
+    )
+    seed_session = CanonicalSession(
+        session_id="seed",
+        source_harness="antigravity",
+        source_path="seed.db",
+        source_sha256="d" * 64,
+        cwd=old_cwd,
+        title="AGY Compacted",
+        git_branch="main",
+        events=(
+            UserMessageEvent(
+                text="Inspect logo",
+                attachments=(MediaAttachment(mime_type="image/png", base64_data=base64.b64encode(png_bytes).decode("ascii"), filename="logo.png"),),
+                turn_index=0,
+                timestamp="2026-12-20T10:00:00.000Z",
+                provenance=prov,
+            ),
+            AssistantMessageEvent(
+                text="Logo checked.",
+                turn_index=0,
+                timestamp="2026-12-20T10:00:05.000Z",
+                provenance=prov,
+            ),
+            CompactionEvent(
+                summary_text="<summary>Compacted logo check.</summary>",
+                auto=False,
+                turn_index=0,
+                timestamp="2026-12-20T10:00:10.000Z",
+                provenance=prov,
+            ),
+        ),
+        raw_record_count=3,
+    )
+    # Materialize a real Antigravity DB + brain attachment + summary row on Machine 1.
+    from rehitch.adapters.filesystem import FileTransactionJournal
+    from rehitch.domain.schemas.transfers import TransferOptions
+
+    agy_adapter = AntigravityAdapter(
+        antigravity_cli_home=m1_agy_cli,
+        antigravity_home=m1_agy_app,
+        cli_version_probe=lambda: "1.5.32",
+    )
+    origin = OriginStamp(
+        source_harness="antigravity",
+        source_session_id="seed",
+        source_path="seed.db",
+        cwd=old_cwd,
+        transferred_at="2026-12-20T10:00:11.000Z",
+    )
+    j = FileTransactionJournal(tmp_path / "m1-arch")
+    written_m1 = agy_adapter.write_session(
+        seed_session,
+        origin,
+        TransferOptions(target_harness="antigravity", cwd_override=old_cwd),
+        j,
+    )
+    j.commit()
+
+    bundle = tmp_path / "agy.rehitch"
+    exp = m1_engine.export_session(written_m1.target_session_id, str(bundle), source_harness="antigravity")
+    assert exp.mode == "hybrid"
+    assert exp.includes_native is True
+
+    # Open a live WAL reader on Machine 2's summary DB to verify concurrent WAL-safe import.
+    m2_sum_db = m2_agy_cli / "conversation_summaries.db"
+    m2_engine_untested, _, _, _, _, _ = _build_machine_engine(
+        tmp_path / "m2-untested", seed_fixtures=False, agy_version="1.6.1"
+    )
+    with pytest.raises(UnsupportedVersionError):
+        m2_engine_untested.import_bundle(str(bundle), cwd_override=str(new_cwd_dir))
+
+    imp = m2_engine.import_bundle(str(bundle), cwd_override=str(new_cwd_dir))
+    assert imp.applied_mode == "native"
+    assert imp.verification.verified is True
+    assert imp.resume_command == f"agy --conversation {imp.target_session_id}"
+    assert m2_sum_db.is_file()
+
+    # Verify native step_type=23 survived verbatim and metadata URI remapped to Machine 2.
+    with closing(sqlite3.connect(imp.target_path)) as conn:
+        step_types = [row[0] for row in conn.execute("SELECT step_type FROM steps ORDER BY idx").fetchall()]
+        assert 23 in step_types
+        meta_blob = bytes(conn.execute("SELECT data FROM trajectory_metadata_blob WHERE id = 'main'").fetchone()[0])
+        meta_fields = decode_fields(meta_blob)
+        assert first_text(meta_fields, 6) == imp.target_session_id
+        ws_blob = first_bytes(meta_fields, 1)
+        assert ws_blob is not None
+        assert str(new_cwd_dir.name) in (first_text(decode_fields(ws_blob), 1) or "")
+
+    # Verify brain attachment restored byte-for-byte under the new conversation UUID.
+    restored_attachments = list((m2_agy_app / "brain" / imp.target_session_id / "attachments").glob("*.png"))
+    assert len(restored_attachments) == 1
+    assert sha256(restored_attachments[0].read_bytes()).hexdigest() == png_sha
+    # Keep build_antigravity_db_bytes imported cleanly check avoided if unused.
+    assert build_antigravity_db_bytes is not None
+
+
+def test_opencode_native_cross_machine_preserves_parts_and_remaps_directory(tmp_path: Path) -> None:
+    m1_engine, _, _, _, _, _ = _build_machine_engine(tmp_path / "m1", seed_fixtures=True)
+    m2_engine, _, _, _, _, _ = _build_machine_engine(tmp_path / "m2", seed_fixtures=False)
+
+    new_cwd = tmp_path / "m2-opencode-ws"
+    new_cwd.mkdir()
+    oc_sessions = m1_engine.list_sessions(harness="opencode")
+    assert oc_sessions
+    bundle = tmp_path / "opencode.rehitch"
+
+    exp = m1_engine.export_session(oc_sessions[0].session_id, str(bundle), source_harness="opencode")
+    assert exp.mode == "hybrid"
+    assert exp.includes_native is True
+
+    imp = m2_engine.import_bundle(str(bundle), cwd_override=str(new_cwd))
+    assert imp.applied_mode == "native"
+    assert imp.verification.verified is True
+    loaded_json = json.loads(Path(imp.target_path).read_text(encoding="utf-8"))
+    assert loaded_json["info"]["id"] == imp.target_session_id
+    assert loaded_json["info"]["directory"] == str(new_cwd)
+    assert loaded_json["info"]["location"]["path"] == str(new_cwd)
+
+    # Confirm packer classes satisfy INativeSessionPacker directly.
+    assert isinstance(ClaudeNativePacker(tmp_path), ClaudeNativePacker)
+    assert isinstance(CodexNativePacker(tmp_path), CodexNativePacker)

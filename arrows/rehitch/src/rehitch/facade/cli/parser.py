@@ -65,6 +65,92 @@ def _register_transfer_subparser(sub: argparse._SubParsersAction[argparse.Argume
     p_xfer.add_argument("--json", action="store_true", help="Emit structured JSON output.")
 
 
+def _register_export_subparser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    p_exp = sub.add_parser("export", help="Package a local session into a portable cross-machine .rehitch archive.")
+    p_exp.add_argument("target", nargs="?", help="Source session ID, prefix, or path on disk.")
+    p_exp.add_argument("--latest", action="store_true", help="Export the most recently updated session.")
+    p_exp.add_argument("--from", dest="source_harness", choices=HARNESS_IDS, help="Explicit source harness.")
+    p_exp.add_argument("--cwd", help="Restrict --latest lookup to one workspace directory.")
+    p_exp.add_argument(
+        "-o",
+        "--output",
+        dest="output_path",
+        help="Destination .rehitch file path or directory (defaults to current directory).",
+    )
+    p_exp.add_argument(
+        "--canonical-only",
+        action="store_true",
+        help="Omit raw native vendor files and cryptographic signatures; export canonical timeline only.",
+    )
+    p_exp.add_argument(
+        "--no-memories",
+        action="store_true",
+        help="Exclude workspace memory files and memory snapshots from the exported archive.",
+    )
+    p_exp.add_argument("--exclude-current-turn", action="store_true", help="Trim an active trailing turn before export.")
+    p_exp.add_argument("--overwrite", action="store_true", help="Replace an existing output archive with rollback backup.")
+    p_exp.add_argument("--dry-run", action="store_true", help="Validate and compute bundle metadata without writing.")
+    _add_source_limit_args(p_exp)
+    p_exp.add_argument("--json", action="store_true", help="Emit structured JSON output.")
+
+
+def _register_import_subparser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
+    p_imp = sub.add_parser("import", help="Verify and install a portable .rehitch archive into a local harness store.")
+    p_imp.add_argument("bundle", help="Path to an existing .rehitch archive file.")
+    p_imp.add_argument(
+        "--to",
+        dest="target_harness",
+        choices=HARNESS_IDS,
+        help="Destination harness (defaults to the bundle's original source harness).",
+    )
+    p_imp.add_argument("--cwd", dest="cwd_override", help="Bind the imported session to this local workspace directory.")
+    p_imp.add_argument(
+        "--create-cwd",
+        action="store_true",
+        help="Create the directory named by --cwd if it does not already exist on this machine.",
+    )
+    p_imp.add_argument(
+        "--mode",
+        choices=("auto", "native", "canonical"),
+        default="auto",
+        help="Restore mode: auto (native when same harness, canonical otherwise), native, or canonical.",
+    )
+    p_imp.add_argument(
+        "--preserve-id",
+        dest="preserve_session_id",
+        action="store_true",
+        help="Keep the original session ID on bare native restore instead of minting a fresh UUID.",
+    )
+    p_imp.add_argument("--sync-memories", action="store_true", help="Write bundled memories into target native memory files.")
+    p_imp.add_argument("--max-tokens", type=int, help="Override target token budget (forces canonical pipeline).")
+    p_imp.add_argument("--output-bundle", help="Custom output bundle file path (for OpenCode standalone bundles).")
+    p_imp.add_argument("--allow-untested-cli", action="store_true", help="Allow writing when target CLI version is untested.")
+    reasoning_group = p_imp.add_mutually_exclusive_group()
+    reasoning_group.add_argument(
+        "--include-reasoning",
+        dest="include_reasoning",
+        action="store_true",
+        default=None,
+        help="Inline reasoning summaries even when targeting Claude (forces canonical pipeline).",
+    )
+    reasoning_group.add_argument(
+        "--omit-reasoning",
+        dest="include_reasoning",
+        action="store_false",
+        help="Omit reasoning summaries for any target harness (forces canonical pipeline).",
+    )
+    p_imp.add_argument("--inspect", action="store_true", help="Inspect bundle manifest metadata without importing.")
+    p_imp.add_argument("--dry-run", action="store_true", help="Validate workspace and counts without writing target stores.")
+    p_imp.add_argument(
+        "--launch",
+        action="store_true",
+        default=argparse.SUPPRESS,
+        help="Launch the returned resume command after import completes.",
+    )
+    _add_source_limit_args(p_imp)
+    p_imp.add_argument("--json", action="store_true", help="Emit structured JSON output.")
+
+
 def _register_catalog_subparser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     p_cat = sub.add_parser("catalog", help="Index and query lightweight local session metadata.")
     cat_sub = p_cat.add_subparsers(dest="catalog_command", required=True)
@@ -108,7 +194,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     parser = argparse.ArgumentParser(
         prog="rehitch",
-        description="Convert local coding-assistant sessions across harnesses with chronological provenance.",
+        description="Convert local coding-assistant sessions across harnesses and machines with chronological provenance.",
     )
     parser.add_argument(
         "--version",
@@ -119,7 +205,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--launch",
         action="store_true",
         default=False,
-        help="Launch the target harness CLI using the emitted resume command after selection or transfer.",
+        help="Launch the target harness CLI using the emitted resume command after selection, transfer, or import.",
     )
     _add_source_limit_args(parser, is_root=True)
     sub = parser.add_subparsers(dest="command")
@@ -135,8 +221,8 @@ def build_parser() -> argparse.ArgumentParser:
     _add_source_limit_args(p_list)
     p_list.add_argument("--json", action="store_true", help="Emit structured JSON output.")
 
-    p_inspect = sub.add_parser("inspect", help="Inspect structural counts and boundary state of one session.")
-    p_inspect.add_argument("target", nargs="?", help="Session ID, unique prefix, or file path.")
+    p_inspect = sub.add_parser("inspect", help="Inspect structural counts of one session or .rehitch bundle.")
+    p_inspect.add_argument("target", nargs="?", help="Session ID, unique prefix, file path, or .rehitch archive.")
     p_inspect.add_argument("--latest", action="store_true", help="Inspect the most recently updated session.")
     p_inspect.add_argument("--harness", choices=HARNESS_IDS, help="Restrict lookup to one harness.")
     p_inspect.add_argument("--cwd", help="Restrict --latest lookup to one workspace directory.")
@@ -145,6 +231,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_inspect.add_argument("--json", action="store_true", help="Emit structured JSON output.")
 
     _register_transfer_subparser(sub)
+    _register_export_subparser(sub)
+    _register_import_subparser(sub)
     _register_catalog_subparser(sub)
 
     p_init = sub.add_parser("init", help="Install or remove managed /rehitch SKILL.md helpers.")

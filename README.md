@@ -116,7 +116,7 @@ Known limitations and open areas for future work remain explicit:
 - **Antigravity synthesized-checkpoint prompt slicing:** Native `step_type = 23` checkpoints read and write cleanly, while oversized multi-compacted transfers into Antigravity conservatively use Tier 2 archival until live `agy` prompt-token slicing on synthesized checkpoints is measured.
 - **Encrypted Antigravity Desktop IDE `.pb` files:** Encrypted Desktop IDE trajectory files cannot be decoded offline from disk; Antigravity support covers Antigravity CLI SQLite databases and sibling Jetski `transcript.jsonl` transcripts.
 - **Offline token estimation variance:** Whole-session estimates for English prose, source code, and JSON sit within `-3.3%` to `+6.2%` of `o200k_base` and `cl100k_base` offline, whereas non-Latin scripts vary more widely across vendor vocabularies and non-raster binary attachments use a 512-token fallback.
-- **Local-only scope and open extensions:** Cloud or cross-machine sync stays outside scope. Community-friendly extensions such as optional compact escalation modes informed by [ganz2026], turn-level branching, incremental delta handoffs, Model Context Protocol server exposure, ATIF export, and automated secret redaction remain open directions.
+- **Offline local-only scope and open extensions:** Hosted cloud sync stays outside scope; offline cross-machine moves use self-contained `.rehitch` archives (`rehitch export` and `rehitch import`) with explicit workspace remapping. Community-friendly extensions such as optional compact escalation modes informed by [ganz2026], direct SSH transport over `.rehitch` archives, turn-level branching, incremental delta handoffs, Model Context Protocol server exposure, ATIF export, and automated secret redaction remain open directions.
 
 ## Core Architectural Pillars
 
@@ -153,6 +153,7 @@ rehitch/
 
 - **Traceable empirical claims:** Every Supported claim quotes measured outputs and pins the exact host commit of `arrows/rehitch/`, verified mechanically against git history in [0009. Turn-graph reconstruction verified across four harnesses](docs/claims/0009-turn-graph-reconstruction-verified-across-four-harnesses.md), [0010. XML provenance round-trips verified across multi-hop chains](docs/claims/0010-xml-provenance-round-trips-verified-across-multi-hop-chains.md), [0011. Project-slug and URI codecs verified across three operating systems](docs/claims/0011-project-slug-and-uri-codecs-verified-across-three-oses.md), and [0012. Boundary trimming and offline overflow archival verified](docs/claims/0012-boundary-trim-and-overflow-archival-verified-offline.md).
 - **Bidirectional four-harness local coverage:** Local session conversion across Claude Code, OpenAI Codex, Google Antigravity, and OpenCode, including concurrent Antigravity `1.5.x` WAL summary upserts, native `step_type = 23` `CHECKPOINT` steps, confined brain PNG round-trips, and OpenCode `2.0.x` `SessionTransfer.Data` bundles.
+- **Offline cross-machine `.rehitch` archives:** Deterministic SHA-256 verified hybrid ZIP bundles (`rehitch export` and `rehitch import`) supporting both bare same-harness moves with workspace path, slug, and URI remapping and cross-harness conversions without cloud accounts.
 - **Provider-safe provenance and rollback:** Cryptographic signature stripping on every route, default Claude foreign-reasoning omission, transactional multi-file and SQLite row-level rollback on read-back mismatch, and offline three-tier compaction fitting.
 - **Cross-platform Python package and CLI:** Interactive session picker (`rehitch`), scriptable `--json` subcommands, opt-in fenced `--sync-memories`, incremental SQLite metadata catalog, and sentinel-guarded `/rehitch` skill installer.
 - **Two-tier mechanical governance:** Independent inquiry and package gates enforce document structure, template alignment, UTF-8 encoding, docstrings, hexagonal import layers, and strict typing across Linux, macOS, and Windows Continuous Integration.
@@ -173,6 +174,10 @@ pip install --group dev
 rehitch providers --json
 rehitch list --limit 25
 rehitch transfer <session-id-or-path> --to antigravity --exclude-current-turn --sync-memories
+
+# Export and import a portable .rehitch archive across machines.
+rehitch export <session-id-or-path> -o session.rehitch
+rehitch import session.rehitch --cwd /path/to/repo-on-machine-2
 
 # Run the package test, lint, import-contract, and type-check suite.
 pytest && ruff check . && lint-imports && mypy src tests

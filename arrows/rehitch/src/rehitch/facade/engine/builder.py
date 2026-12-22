@@ -1,3 +1,13 @@
+from importlib.metadata import PackageNotFoundError, version
+
+from rehitch.adapters.bundles import (
+    AntigravityNativePacker,
+    ClaudeNativePacker,
+    CodexNativePacker,
+    LocalWorkspaceResolver,
+    OpenCodeNativePacker,
+    ZipBundleArchiveStore,
+)
 from rehitch.adapters.catalog import SqliteCatalogStore
 from rehitch.adapters.filesystem import FileTransactionJournal, RehitchPaths, resolve_paths
 from rehitch.adapters.harnesses.antigravity import AntigravityAdapter
@@ -7,11 +17,26 @@ from rehitch.adapters.harnesses.opencode import OpenCodeAdapter
 from rehitch.adapters.registry import HarnessRegistry
 from rehitch.adapters.skills import RehitchSkillInstaller
 from rehitch.core.config import RehitchConfig
-from rehitch.domain.interfaces import ICatalogStore, IHarnessAdapter, ISkillInstaller
+from rehitch.domain.interfaces import (
+    IBundleArchiveStore,
+    ICatalogStore,
+    IHarnessAdapter,
+    INativeSessionPacker,
+    ISkillInstaller,
+    IWorkspaceResolver,
+)
 from rehitch.domain.schemas.provenance import HarnessId
 from rehitch.facade.engine.engine import RehitchEngine
+from rehitch.services.bundles import BundleService
 from rehitch.services.catalog import CatalogService
 from rehitch.services.transfer import TransferService
+
+
+def _resolve_version() -> str:
+    try:
+        return version("rehitch")
+    except PackageNotFoundError:
+        return "0.0.1"
 
 
 class RehitchEngineBuilder:
@@ -65,8 +90,11 @@ class RehitchEngineBuilder:
         self._config: RehitchConfig | None = None
         self._paths: RehitchPaths | None = None
         self._custom_adapters: dict[HarnessId, IHarnessAdapter] = {}
+        self._custom_packers: dict[HarnessId, INativeSessionPacker] = {}
         self._catalog_store: ICatalogStore | None = None
         self._skill_installer: ISkillInstaller | None = None
+        self._bundle_store: IBundleArchiveStore | None = None
+        self._workspace_resolver: IWorkspaceResolver | None = None
         self._load_entry_points = True
 
     def with_config(self, config: RehitchConfig) -> RehitchEngineBuilder:
@@ -226,6 +254,105 @@ class RehitchEngineBuilder:
         self._skill_installer = installer
         return self
 
+    def with_bundle_store(self, store: IBundleArchiveStore) -> RehitchEngineBuilder:
+
+        """
+
+        Override the portable `.rehitch` archive store implementation.
+
+
+        Parameters
+        ----------
+        store : IBundleArchiveStore
+            Bundle archive reader and writer port implementation.
+
+
+        Returns
+        -------
+        RehitchEngineBuilder
+            Self reference for chained builder calls.
+
+
+        Raises
+        ------
+        TypeError
+            If `store` does not implement `IBundleArchiveStore`.
+
+        """
+
+        if not isinstance(store, IBundleArchiveStore):
+            raise TypeError(
+                f"store must implement IBundleArchiveStore. Received: {store} with type {type(store)}"
+            )
+        self._bundle_store = store
+        return self
+
+    def with_workspace_resolver(self, resolver: IWorkspaceResolver) -> RehitchEngineBuilder:
+
+        """
+
+        Override the workspace and git metadata resolver port.
+
+
+        Parameters
+        ----------
+        resolver : IWorkspaceResolver
+            Workspace inspection and path-normalization port implementation.
+
+
+        Returns
+        -------
+        RehitchEngineBuilder
+            Self reference for chained builder calls.
+
+
+        Raises
+        ------
+        TypeError
+            If `resolver` does not implement `IWorkspaceResolver`.
+
+        """
+
+        if not isinstance(resolver, IWorkspaceResolver):
+            raise TypeError(
+                f"resolver must implement IWorkspaceResolver. Received: {resolver} with type {type(resolver)}"
+            )
+        self._workspace_resolver = resolver
+        return self
+
+    def with_native_packer(self, packer: INativeSessionPacker) -> RehitchEngineBuilder:
+
+        """
+
+        Register or replace the native raw session packer bound for `packer.harness_id()`.
+
+
+        Parameters
+        ----------
+        packer : INativeSessionPacker
+            Native harness file packer port implementation.
+
+
+        Returns
+        -------
+        RehitchEngineBuilder
+            Self reference for chained builder calls.
+
+
+        Raises
+        ------
+        TypeError
+            If `packer` does not implement `INativeSessionPacker`.
+
+        """
+
+        if not isinstance(packer, INativeSessionPacker):
+            raise TypeError(
+                f"packer must implement INativeSessionPacker. Received: {packer} with type {type(packer)}"
+            )
+        self._custom_packers[packer.harness_id()] = packer
+        return self
+
     def with_entry_points(self, enabled: bool) -> RehitchEngineBuilder:
 
         """
@@ -309,13 +436,40 @@ class RehitchEngineBuilder:
         adapters = registry.as_mapping()
         catalog_store = self._catalog_store or SqliteCatalogStore(paths.rehitch_data_dir / "catalog.db")
         skill_installer = self._skill_installer or RehitchSkillInstaller(paths=paths)
+        bundle_store = self._bundle_store or ZipBundleArchiveStore(config=config)
+        workspace_resolver = self._workspace_resolver or LocalWorkspaceResolver()
         archive_dir = paths.rehitch_data_dir / "archives"
+
+        packers: dict[HarnessId, INativeSessionPacker] = {
+            "claude": ClaudeNativePacker(claude_home=paths.claude_home, config=config),
+            "codex": CodexNativePacker(codex_home=paths.codex_home, config=config),
+            "antigravity": AntigravityNativePacker(
+                antigravity_cli_home=paths.antigravity_cli_home,
+                antigravity_home=paths.antigravity_home,
+                config=config,
+            ),
+            "opencode": OpenCodeNativePacker(
+                bundles_dir=paths.rehitch_data_dir / "bundles",
+                config=config,
+            ),
+        }
+        packers.update(self._custom_packers)
 
         catalog_service = CatalogService(catalog_store, tuple(adapters.values()))
         transfer_service = TransferService(
             adapters=adapters,
             config=config,
             journal_factory=lambda: FileTransactionJournal(archive_dir),
+        )
+        bundle_service = BundleService(
+            adapters=adapters,
+            transfer_service=transfer_service,
+            bundle_store=bundle_store,
+            native_packers=packers,
+            workspace_resolver=workspace_resolver,
+            config=config,
+            journal_factory=lambda: FileTransactionJournal(archive_dir),
+            rehitch_version=_resolve_version(),
         )
         store_paths: dict[HarnessId, str] = {
             "claude": str(paths.claude_home),
@@ -330,5 +484,6 @@ class RehitchEngineBuilder:
             catalog_store=catalog_store,
             catalog_service=catalog_service,
             transfer_service=transfer_service,
+            bundle_service=bundle_service,
             skill_installer=skill_installer,
         )

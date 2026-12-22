@@ -8,4 +8,5 @@ from rehitch.domain.exceptions.rehitch_exceptions import (
     TurnBoundaryError,
     UnsupportedVersionError,
     VerificationFailedError,
+    WorkspaceResolutionError,
 )

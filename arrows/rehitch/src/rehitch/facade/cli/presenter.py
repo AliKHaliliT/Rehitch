@@ -4,6 +4,9 @@ from collections.abc import Mapping, Sequence
 from pydantic import BaseModel
 
 from rehitch.facade.schemas import (
+    BundleInspectReport,
+    ExportReport,
+    ImportReport,
     ProviderStatusReport,
     SessionInspectReport,
     SessionSummaryReport,
@@ -230,3 +233,151 @@ def format_skill_init(report: SkillInitReport) -> str:
     """
 
     return "\n".join(f"{a.harness:12s} {a.status:18s} {a.path}" for a in report.actions)
+
+
+def format_bundle_inspect(report: BundleInspectReport) -> str:
+
+    """
+
+    Render verified `.rehitch` archive manifest metadata for terminal inspection.
+
+
+    Parameters
+    ----------
+    report : BundleInspectReport
+        Public bundle inspection summary.
+
+
+    Returns
+    -------
+    rendered : str
+        Multi-line manifest summary including source OS, git hints, and payload flags.
+
+
+    Raises
+    ------
+    None.
+
+    """
+
+    lines = [
+        f"Bundle:    {report.bundle_path} (v{report.schema_version}, mode={report.mode})",
+        f"Source:    {report.source_harness} ({report.source_session_id}) on {report.source_os}",
+        f"Title:     {_one_line(report.title, '(untitled)')}",
+        f"Workspace: {report.source_cwd or 'unset'}",
+        f"Model:     {report.primary_model or 'unknown'}",
+        f"Exported:  {report.exported_at} (rehitch {report.rehitch_version})",
+        (
+            "Contents:  "
+            f"entries={report.entry_count}, bytes={report.total_payload_bytes}, "
+            f"native={report.includes_native}, memories={report.includes_memories}, "
+            f"opaque_sigs={report.includes_opaque_signatures}"
+        ),
+    ]
+    if report.git and (report.git.remote_url or report.git.branch or report.git.repo_name):
+        git_parts = [
+            p
+            for p in (
+                report.git.remote_url,
+                f"branch={report.git.branch}" if report.git.branch else None,
+                f"commit={report.git.head_commit[:12]}" if report.git.head_commit else None,
+            )
+            if p
+        ]
+        lines.append(f"Git:       {', '.join(git_parts)}")
+    return "\n".join(lines)
+
+
+def format_export(report: ExportReport) -> str:
+
+    """
+
+    Render completed or dry-run portable `.rehitch` export details.
+
+
+    Parameters
+    ----------
+    report : ExportReport
+        Public export report returned by `RehitchEngine.export_session`.
+
+
+    Returns
+    -------
+    rendered : str
+        Terminal summary listing archive path, mode, counts, size, and SHA-256 digest.
+
+
+    Raises
+    ------
+    None.
+
+    """
+
+    mode_label = "Dry run export" if report.dry_run else "Exported bundle"
+    c = report.counts
+    lines = [
+        f"{mode_label}: {report.source_harness} ({report.source_session_id[:12]}) -> {report.bundle_path}",
+        (
+            f"Mode:    {report.mode} (native={report.includes_native}, "
+            f"memories={report.includes_memories}, opaque_sigs={report.includes_opaque_signatures})"
+        ),
+        (
+            f"Counts:  user={c.user_messages}, assistant={c.assistant_messages}, "
+            f"tools={c.tool_exchanges}, subagents={c.subagent_runs_inlined}, "
+            f"artifacts={c.artifacts_materialized}, memories={c.memories_carried}, "
+            f"compactions={c.compactions_emitted}, trimmed={c.interrupted_events_trimmed}"
+        ),
+        f"Archive: entries={report.entry_count}, bytes={report.byte_size}, sha256={report.bundle_sha256[:16]}",
+    ]
+    if report.git and report.git.remote_url:
+        branch_note = f" ({report.git.branch})" if report.git.branch else ""
+        lines.append(f"Git:     {report.git.remote_url}{branch_note}")
+    return "\n".join(lines)
+
+
+def format_import(report: ImportReport) -> str:
+
+    """
+
+    Render completed or dry-run portable `.rehitch` import results and resume command.
+
+
+    Parameters
+    ----------
+    report : ImportReport
+        Public import report returned by `RehitchEngine.import_bundle`.
+
+
+    Returns
+    -------
+    rendered : str
+        Terminal summary ending with the target harness resume command.
+
+
+    Raises
+    ------
+    None.
+
+    """
+
+    mode_label = "Dry run import" if report.dry_run else "Verified import"
+    c = report.counts
+    remap_note = " (remapped)" if report.cwd_remapped else ""
+    lines = [
+        (
+            f"{mode_label} ({report.applied_mode}): "
+            f"{report.source_harness} ({report.source_session_id[:12]}) -> "
+            f"{report.target_harness} ({report.target_session_id[:12]})"
+        ),
+        f"Workspace: {report.effective_cwd or 'unset'}{remap_note}",
+        (
+            f"Counts:    user={c.user_messages}, assistant={c.assistant_messages}, "
+            f"tools={c.tool_exchanges}, subagents={c.subagent_runs_inlined}, "
+            f"artifacts={c.artifacts_materialized}, memories={c.memories_carried}, "
+            f"compactions={c.compactions_emitted}"
+        ),
+    ]
+    if report.archive_path:
+        lines.append(f"Archive:   {report.archive_path}")
+    lines.append(f"Resume:    {report.resume_command}")
+    return "\n".join(lines)

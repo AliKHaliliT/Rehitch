@@ -1,4 +1,8 @@
 from rehitch.facade.schemas.reports import (
+    BundleInspectReport,
+    ExportReport,
+    GitContextReport,
+    ImportReport,
     ProviderStatusReport,
     SessionInspectReport,
     SessionSummaryReport,

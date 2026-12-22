@@ -453,24 +453,21 @@ class TransferService:
             verification=dry_report,
         )
 
-    def transfer(
+    def transfer_loaded_session(
         self,
-        source_spec: str,
-        source_harness: HarnessId | None,
+        raw_session: CanonicalSession,
         options: TransferOptions,
     ) -> TransferOutcome:
 
         """
 
-        Execute an end-to-end provenance-preserving session conversion with atomic verification.
+        Execute the canonical transfer pipeline on an already loaded `CanonicalSession`.
 
 
         Parameters
         ----------
-        source_spec : str
-            Path on disk, DB locator, exact session ID, prefix, or `--latest` selector.
-        source_harness : HarnessId | None
-            Optional source harness restriction.
+        raw_session : CanonicalSession
+            Loaded canonical session from a local harness store or portable bundle.
         options : TransferOptions
             Target harness identifier and formatting, window, and rollback options.
 
@@ -484,7 +481,7 @@ class TransferService:
         Raises
         ------
         SessionNotFoundError
-            When the target harness adapter is unregistered or source lookup fails.
+            When the target harness adapter is unregistered.
         VerificationFailedError
             When read-back parity verification fails after transactional rollback completes.
 
@@ -494,12 +491,6 @@ class TransferService:
         if target_adapter is None:
             raise SessionNotFoundError(f"Target harness not registered: {options.target_harness}")
 
-        source_adapter, resolved_path = self.resolve_source(
-            source_spec=source_spec,
-            source_harness=source_harness,
-            cwd_filter=options.cwd_override if source_spec == "--latest" else None,
-        )
-        raw_session = source_adapter.read_session(resolved_path)
         bounded_session, trimmed_count = normalize_turn_boundary(
             raw_session, exclude_current_turn=options.exclude_current_turn
         )
@@ -570,3 +561,49 @@ class TransferService:
         except BaseException:
             journal.rollback()
             raise
+
+    def transfer(
+        self,
+        source_spec: str,
+        source_harness: HarnessId | None,
+        options: TransferOptions,
+    ) -> TransferOutcome:
+
+        """
+
+        Execute an end-to-end provenance-preserving session conversion with atomic verification.
+
+
+        Parameters
+        ----------
+        source_spec : str
+            Path on disk, DB locator, exact session ID, prefix, or `--latest` selector.
+        source_harness : HarnessId | None
+            Optional source harness restriction.
+        options : TransferOptions
+            Target harness identifier and formatting, window, and rollback options.
+
+
+        Returns
+        -------
+        TransferOutcome
+            Complete transfer report, counts, verification result, and native resume command.
+
+
+        Raises
+        ------
+        SessionNotFoundError
+            When the target harness adapter is unregistered or source lookup fails.
+
+        """
+
+        if options.target_harness not in self._adapters:
+            raise SessionNotFoundError(f"Target harness not registered: {options.target_harness}")
+
+        source_adapter, resolved_path = self.resolve_source(
+            source_spec=source_spec,
+            source_harness=source_harness,
+            cwd_filter=options.cwd_override if source_spec == "--latest" else None,
+        )
+        raw_session = source_adapter.read_session(resolved_path)
+        return self.transfer_loaded_session(raw_session, options)

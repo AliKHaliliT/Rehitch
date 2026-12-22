@@ -10,10 +10,24 @@ from rehitch.domain.schemas.events import (
     ToolExchangeEvent,
     UserMessageEvent,
 )
+from rehitch.domain.schemas.bundles import (
+    BundleManifest,
+    ExportOutcome,
+    GitContextHint,
+    ImportOutcome,
+)
 from rehitch.domain.schemas.memories import MemorySnapshotEvent
 from rehitch.domain.schemas.sessions import CanonicalSession, SessionDescriptor
-from rehitch.domain.schemas.transfers import TransferOutcome
+from rehitch.domain.schemas.transfers import (
+    TransferOutcome,
+    TransformationCounts,
+    VerificationReport,
+)
 from rehitch.facade.schemas import (
+    BundleInspectReport,
+    ExportReport,
+    GitContextReport,
+    ImportReport,
     SessionInspectReport,
     SessionSummaryReport,
     TransferCountsReport,
@@ -153,6 +167,72 @@ def session_to_inspect_report(
     )
 
 
+def _counts_to_report(counts: TransformationCounts) -> TransferCountsReport:
+    return TransferCountsReport(
+        user_messages=counts.user_messages,
+        assistant_messages=counts.assistant_messages,
+        tool_exchanges=counts.tool_exchanges,
+        reasoning_summaries_inlined=counts.reasoning_summaries_inlined,
+        opaque_signatures_stripped=counts.opaque_signatures_stripped,
+        state_switches_preserved=counts.state_switches_preserved,
+        subagent_runs_inlined=counts.subagent_runs_inlined,
+        artifacts_materialized=counts.artifacts_materialized,
+        memories_carried=counts.memories_carried,
+        compactions_emitted=counts.compactions_emitted,
+        interrupted_events_trimmed=counts.interrupted_events_trimmed,
+    )
+
+
+def _verification_to_report(report: VerificationReport) -> VerificationSummaryReport:
+    return VerificationSummaryReport(
+        verified=report.verified,
+        expected_user_turns=report.expected_user_turns,
+        actual_user_turns=report.actual_user_turns,
+        expected_assistant_turns=report.expected_assistant_turns,
+        actual_assistant_turns=report.actual_assistant_turns,
+        expected_tool_exchanges=report.expected_tool_exchanges,
+        actual_tool_exchanges=report.actual_tool_exchanges,
+        expected_rehitch_events=report.expected_rehitch_events,
+        actual_rehitch_events=report.actual_rehitch_events,
+        warnings=report.warnings,
+    )
+
+
+def git_hint_to_report(hint: GitContextHint | None) -> GitContextReport | None:
+
+    """
+
+    Translate an optional domain `GitContextHint` into its public `GitContextReport`.
+
+
+    Parameters
+    ----------
+    hint : GitContextHint | None
+        Sanitized repository hint from a bundle manifest or outcome.
+
+
+    Returns
+    -------
+    report : GitContextReport | None
+        Public git context report, or `None` when `hint` is `None`.
+
+
+    Raises
+    ------
+    None.
+
+    """
+
+    if hint is None:
+        return None
+    return GitContextReport(
+        remote_url=hint.remote_url,
+        branch=hint.branch,
+        head_commit=hint.head_commit,
+        repo_name=hint.repo_name,
+    )
+
+
 def outcome_to_transfer_report(outcome: TransferOutcome) -> TransferReport:
 
     """
@@ -178,8 +258,6 @@ def outcome_to_transfer_report(outcome: TransferOutcome) -> TransferReport:
 
     """
 
-    c = outcome.counts
-    v = outcome.verification
     return TransferReport(
         source_session_id=outcome.source_session_id,
         source_harness=outcome.source_harness,
@@ -192,29 +270,146 @@ def outcome_to_transfer_report(outcome: TransferOutcome) -> TransferReport:
         resume_command=outcome.resume_command,
         dry_run=outcome.dry_run,
         estimated_tokens=outcome.estimated_tokens,
-        counts=TransferCountsReport(
-            user_messages=c.user_messages,
-            assistant_messages=c.assistant_messages,
-            tool_exchanges=c.tool_exchanges,
-            reasoning_summaries_inlined=c.reasoning_summaries_inlined,
-            opaque_signatures_stripped=c.opaque_signatures_stripped,
-            state_switches_preserved=c.state_switches_preserved,
-            subagent_runs_inlined=c.subagent_runs_inlined,
-            artifacts_materialized=c.artifacts_materialized,
-            memories_carried=c.memories_carried,
-            compactions_emitted=c.compactions_emitted,
-            interrupted_events_trimmed=c.interrupted_events_trimmed,
-        ),
-        verification=VerificationSummaryReport(
-            verified=v.verified,
-            expected_user_turns=v.expected_user_turns,
-            actual_user_turns=v.actual_user_turns,
-            expected_assistant_turns=v.expected_assistant_turns,
-            actual_assistant_turns=v.actual_assistant_turns,
-            expected_tool_exchanges=v.expected_tool_exchanges,
-            actual_tool_exchanges=v.actual_tool_exchanges,
-            expected_rehitch_events=v.expected_rehitch_events,
-            actual_rehitch_events=v.actual_rehitch_events,
-            warnings=v.warnings,
-        ),
+        counts=_counts_to_report(outcome.counts),
+        verification=_verification_to_report(outcome.verification),
+    )
+
+
+def manifest_to_inspect_report(bundle_path: str, manifest: BundleManifest) -> BundleInspectReport:
+
+    """
+
+    Translate a verified `BundleManifest` into its public `BundleInspectReport`.
+
+
+    Parameters
+    ----------
+    bundle_path : str
+        Path of the inspected `.rehitch` archive file.
+    manifest : BundleManifest
+        Validated manifest read from the archive.
+
+
+    Returns
+    -------
+    BundleInspectReport
+        Public inspection summary naming source metadata, git hints, and payload accounting.
+
+
+    Raises
+    ------
+    None.
+
+    """
+
+    return BundleInspectReport(
+        bundle_path=bundle_path,
+        schema_version=manifest.schema_version,
+        mode=manifest.mode,
+        source_harness=manifest.source_harness,
+        source_session_id=manifest.source_session_id,
+        source_os=manifest.source_os,
+        source_cwd=manifest.source_cwd,
+        title=manifest.title,
+        primary_model=manifest.primary_model,
+        exported_at=manifest.exported_at,
+        rehitch_version=manifest.rehitch_version,
+        git=git_hint_to_report(manifest.git),
+        includes_native=manifest.includes_native,
+        includes_memories=manifest.includes_memories,
+        includes_opaque_signatures=manifest.includes_opaque_signatures,
+        entry_count=len(manifest.entries),
+        total_payload_bytes=sum(entry.byte_size for entry in manifest.entries),
+    )
+
+
+def export_outcome_to_report(outcome: ExportOutcome) -> ExportReport:
+
+    """
+
+    Translate a domain `ExportOutcome` losslessly into its public `ExportReport`.
+
+
+    Parameters
+    ----------
+    outcome : ExportOutcome
+        Completed or dry-run bundle export result.
+
+
+    Returns
+    -------
+    ExportReport
+        Lossless public export summary carrying archive digest, counts, and git hints.
+
+
+    Raises
+    ------
+    None.
+
+    """
+
+    return ExportReport(
+        bundle_path=outcome.bundle_path,
+        mode=outcome.mode,
+        source_harness=outcome.source_harness,
+        source_session_id=outcome.source_session_id,
+        source_cwd=outcome.source_cwd,
+        git=git_hint_to_report(outcome.git),
+        includes_native=outcome.includes_native,
+        includes_memories=outcome.includes_memories,
+        includes_opaque_signatures=outcome.includes_opaque_signatures,
+        entry_count=outcome.entry_count,
+        byte_size=outcome.byte_size,
+        bundle_sha256=outcome.bundle_sha256,
+        dry_run=outcome.dry_run,
+        estimated_tokens=outcome.estimated_tokens,
+        counts=_counts_to_report(outcome.counts),
+    )
+
+
+def import_outcome_to_report(outcome: ImportOutcome) -> ImportReport:
+
+    """
+
+    Translate a domain `ImportOutcome` losslessly into its public `ImportReport`.
+
+
+    Parameters
+    ----------
+    outcome : ImportOutcome
+        Completed or dry-run bundle import result.
+
+
+    Returns
+    -------
+    ImportReport
+        Lossless public import summary carrying applied mode, workspace mapping, counts, and verification.
+
+
+    Raises
+    ------
+    None.
+
+    """
+
+    return ImportReport(
+        bundle_path=outcome.bundle_path,
+        applied_mode=outcome.applied_mode,
+        source_harness=outcome.source_harness,
+        source_session_id=outcome.source_session_id,
+        source_os=outcome.source_os,
+        source_cwd=outcome.source_cwd,
+        target_harness=outcome.target_harness,
+        target_session_id=outcome.target_session_id,
+        target_path=outcome.target_path,
+        sidecar_paths=outcome.sidecar_paths,
+        archive_path=outcome.archive_path,
+        effective_cwd=outcome.effective_cwd,
+        cwd_remapped=outcome.cwd_remapped,
+        git=git_hint_to_report(outcome.git),
+        resume_command=outcome.resume_command,
+        dry_run=outcome.dry_run,
+        estimated_tokens=outcome.estimated_tokens,
+        counts=_counts_to_report(outcome.counts),
+        verification=_verification_to_report(outcome.verification),
     )

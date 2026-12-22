@@ -142,3 +142,79 @@ class VerificationFailedError(RehitchError):
     """
 
     exit_code: int = 4
+
+
+class WorkspaceResolutionError(RehitchError):
+
+    """
+
+    Raised when an imported bundle's source workspace does not exist locally and no `--cwd` override was supplied.
+
+
+    Attributes
+    ----------
+    exit_code : int
+        Exit code returned by the CLI facade.
+    source_cwd : str | None
+        Original workspace path recorded inside the exported bundle.
+    source_os : str
+        Operating system family (`linux`, `darwin`, `nt`, or `unknown`) where the bundle was exported.
+    git_remote : str | None
+        Sanitized origin remote URL recorded for cloning hints, if available.
+    git_branch : str | None
+        Active git branch recorded at export time, if available.
+
+    """
+
+    exit_code: int = 1
+    source_cwd: str | None
+    source_os: str
+    git_remote: str | None
+    git_branch: str | None
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        source_cwd: str | None = None,
+        source_os: str = "unknown",
+        git_remote: str | None = None,
+        git_branch: str | None = None,
+    ) -> None:
+
+        """
+
+        Store diagnostic workspace and git hints on the exception for interactive or scripted recovery.
+
+
+        Parameters
+        ----------
+        message : str
+            Human-readable explanation including recovery instructions.
+        source_cwd : str | None
+            Workspace directory recorded in the source bundle.
+        source_os : str
+            Source operating system identifier recorded in the bundle manifest.
+        git_remote : str | None
+            Sanitized git origin remote URL, when available.
+        git_branch : str | None
+            Git branch name at export time, when available.
+
+
+        Returns
+        -------
+        None.
+
+
+        Raises
+        ------
+        None.
+
+        """
+
+        super().__init__(message)
+        self.source_cwd = source_cwd
+        self.source_os = source_os
+        self.git_remote = git_remote
+        self.git_branch = git_branch
+

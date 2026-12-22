@@ -172,3 +172,107 @@ class SkillInitReport(BaseModel):
     dry_run: bool
     uninstall: bool
     actions: tuple[SkillActionReport, ...]
+
+
+class GitContextReport(BaseModel):
+
+    """
+
+    Sanitized repository identity embedded in a portable `.rehitch` archive manifest.
+
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    remote_url: str | None = None
+    branch: str | None = None
+    head_commit: str | None = None
+    repo_name: str | None = None
+
+
+class BundleInspectReport(BaseModel):
+
+    """
+
+    Public inspection summary read from a portable `.rehitch` archive manifest.
+
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    bundle_path: str
+    schema_version: str
+    mode: str
+    source_harness: HarnessId
+    source_session_id: str
+    source_os: str
+    source_cwd: str | None = None
+    title: str | None = None
+    primary_model: str | None = None
+    exported_at: str
+    rehitch_version: str
+    git: GitContextReport | None = None
+    includes_native: bool
+    includes_memories: bool
+    includes_opaque_signatures: bool
+    entry_count: int
+    total_payload_bytes: int
+
+
+class ExportReport(BaseModel):
+
+    """
+
+    Public facade report detailing a completed or dry-run portable `.rehitch` export.
+
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    bundle_path: str
+    mode: str
+    source_harness: HarnessId
+    source_session_id: str
+    source_cwd: str | None = None
+    git: GitContextReport | None = None
+    includes_native: bool
+    includes_memories: bool
+    includes_opaque_signatures: bool
+    entry_count: int
+    byte_size: int
+    bundle_sha256: str
+    dry_run: bool
+    estimated_tokens: int
+    counts: TransferCountsReport
+
+
+class ImportReport(BaseModel):
+
+    """
+
+    Public facade report detailing a completed or dry-run portable `.rehitch` import.
+
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    bundle_path: str
+    applied_mode: str
+    source_harness: HarnessId
+    source_session_id: str
+    source_os: str
+    source_cwd: str | None = None
+    target_harness: HarnessId
+    target_session_id: str
+    target_path: str
+    sidecar_paths: tuple[str, ...] = ()
+    archive_path: str | None = None
+    effective_cwd: str | None = None
+    cwd_remapped: bool = False
+    git: GitContextReport | None = None
+    resume_command: str
+    dry_run: bool
+    estimated_tokens: int
+    counts: TransferCountsReport
+    verification: VerificationSummaryReport
+

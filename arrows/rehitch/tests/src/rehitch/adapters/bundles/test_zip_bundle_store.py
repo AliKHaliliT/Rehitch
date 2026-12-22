@@ -1,0 +1,245 @@
+import io
+import zipfile
+from hashlib import sha256
+from pathlib import Path
+
+import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
+
+from rehitch.adapters.bundles import ZipBundleArchiveStore
+from rehitch.adapters.filesystem import FileTransactionJournal
+from rehitch.core.config import RehitchConfig
+from rehitch.domain.exceptions import CorruptSessionError, TargetConflictError
+from rehitch.domain.schemas.bundles import (
+    CANONICAL_ENTRY_NAME,
+    MANIFEST_ENTRY_NAME,
+    BundleEntryDigest,
+    BundleManifest,
+    GitContextHint,
+    NativePayloadFile,
+    NativeSessionPackage,
+    serialize_canonical_session,
+)
+from rehitch.domain.schemas.events import AssistantMessageEvent, UserMessageEvent
+from rehitch.domain.schemas.provenance import ProvenanceRef
+from rehitch.domain.schemas.sessions import CanonicalSession
+
+
+def _sample_session() -> CanonicalSession:
+    prov_u = ProvenanceRef(
+        source_harness="claude",
+        source_session_id="11111111-1111-4111-8111-111111111111",
+        record_index=0,
+        native_record_type="user",
+    )
+    prov_a = ProvenanceRef(
+        source_harness="claude",
+        source_session_id="11111111-1111-4111-8111-111111111111",
+        record_index=1,
+        native_record_type="assistant",
+    )
+    return CanonicalSession(
+        session_id="11111111-1111-4111-8111-111111111111",
+        source_harness="claude",
+        source_path="/workspace/demo/11111111-1111-4111-8111-111111111111.jsonl",
+        source_sha256="a" * 64,
+        cwd="/workspace/demo",
+        title="Demo Session",
+        started_at="2026-12-20T10:00:00.000Z",
+        updated_at="2026-12-20T10:01:00.000Z",
+        primary_model="claude-sonnet-5-5",
+        git_branch="main",
+        events=(
+            UserMessageEvent(text="Fix bug", turn_index=0, timestamp="2026-12-20T10:00:00.000Z", provenance=prov_u),
+            AssistantMessageEvent(
+                text="Fixed.",
+                model="claude-sonnet-5-5",
+                turn_index=0,
+                timestamp="2026-12-20T10:01:00.000Z",
+                provenance=prov_a,
+            ),
+        ),
+        raw_record_count=2,
+    )
+
+
+def _build_manifest(
+    session: CanonicalSession,
+    native_pkg: NativeSessionPackage | None,
+) -> BundleManifest:
+    canon_bytes = serialize_canonical_session(session)
+    entries = [
+        BundleEntryDigest(
+            arcname=CANONICAL_ENTRY_NAME,
+            sha256=sha256(canon_bytes).hexdigest(),
+            byte_size=len(canon_bytes),
+            role="canonical",
+        )
+    ]
+    if native_pkg is not None:
+        entries.extend(
+            BundleEntryDigest(
+                arcname=item.arcname,
+                sha256=sha256(item.data).hexdigest(),
+                byte_size=len(item.data),
+                role=item.role,
+                sidecar_kind=item.sidecar_kind,
+                relpath=item.relpath,
+            )
+            for item in sorted(native_pkg.files, key=lambda f: f.arcname)
+        )
+    return BundleManifest(
+        mode="hybrid" if native_pkg is not None else "canonical",
+        source_harness=session.source_harness,
+        source_session_id=session.session_id,
+        source_os="linux",
+        source_cwd=session.cwd,
+        title=session.title,
+        primary_model=session.primary_model,
+        exported_at="2026-12-22T10:00:00.000Z",
+        rehitch_version="0.0.1",
+        git=GitContextHint(remote_url="https://github.com/example/demo.git", branch="main"),
+        includes_native=native_pkg is not None,
+        includes_memories=True,
+        includes_opaque_signatures=native_pkg is not None,
+        entries=tuple(entries),
+    )
+
+
+def test_zip_bundle_store_round_trips_hybrid_and_canonical_archives(tmp_path: Path) -> None:
+    store = ZipBundleArchiveStore(RehitchConfig())
+    session = _sample_session()
+    native_pkg = NativeSessionPackage(
+        harness="claude",
+        session_id=session.session_id,
+        source_cwd=session.cwd,
+        files=(
+            NativePayloadFile(
+                arcname="native/claude/primary.jsonl",
+                role="native_primary",
+                sidecar_kind="primary",
+                relpath="11111111-1111-4111-8111-111111111111.jsonl",
+                data=b'{"type":"user"}\n',
+            ),
+        ),
+    )
+    manifest = _build_manifest(session, native_pkg)
+    out_a = tmp_path / "hybrid_a.rehitch"
+    out_b = tmp_path / "hybrid_b.rehitch"
+
+    j1 = FileTransactionJournal(tmp_path / "archives")
+    size_a, digest_a = store.write_bundle(str(out_a), manifest, session, native_pkg, j1)
+    j1.commit()
+
+    j2 = FileTransactionJournal(tmp_path / "archives")
+    size_b, digest_b = store.write_bundle(str(out_b), manifest, session, native_pkg, j2)
+    j2.commit()
+
+    assert size_a == size_b > 0
+    assert digest_a == digest_b
+
+    # Exclusive creation refuses overwrite unless overwrite=True.
+    j3 = FileTransactionJournal(tmp_path / "archives")
+    with pytest.raises(TargetConflictError):
+        store.write_bundle(str(out_a), manifest, session, native_pkg, j3, overwrite=False)
+    j3.rollback()
+
+    # Read manifest & full bundle back verbatim.
+    read_m = store.read_manifest(str(out_a))
+    assert read_m == manifest
+    loaded_m, loaded_s, loaded_n = store.read_bundle(str(out_a))
+    assert loaded_m == manifest
+    assert loaded_s == session
+    assert loaded_n is not None
+    assert loaded_n.files[0].data == b'{"type":"user"}\n'
+
+    # Canonical-only overwrite succeeds atomically.
+    canon_manifest = _build_manifest(session, None)
+    j4 = FileTransactionJournal(tmp_path / "archives")
+    store.write_bundle(str(out_a), canon_manifest, session, None, j4, overwrite=True)
+    j4.commit()
+    loaded_cm, loaded_cs, loaded_cn = store.read_bundle(str(out_a))
+    assert loaded_cm.mode == "canonical"
+    assert loaded_cs == session
+    assert loaded_cn is None
+
+
+def test_zip_bundle_store_rejects_tampered_sha256_missing_or_extra_entries(tmp_path: Path) -> None:
+    store = ZipBundleArchiveStore(RehitchConfig())
+    session = _sample_session()
+    manifest = _build_manifest(session, None)
+    bundle_path = tmp_path / "valid.rehitch"
+    j = FileTransactionJournal(tmp_path / "archives")
+    store.write_bundle(str(bundle_path), manifest, session, None, j)
+    j.commit()
+
+    # Tamper canonical.json content without updating manifest SHA-256.
+    tampered = tmp_path / "tampered.rehitch"
+    with zipfile.ZipFile(bundle_path, "r") as zin, zipfile.ZipFile(tampered, "w") as zout:
+        for info in zin.infolist():
+            data = zin.read(info.filename)
+            if info.filename == CANONICAL_ENTRY_NAME:
+                data = data.replace(b"Fix bug", b"Fix BUG")
+            zout.writestr(info.filename, data)
+    with pytest.raises(CorruptSessionError, match="SHA-256 mismatch"):
+        store.read_bundle(str(tampered))
+
+    # Smuggle an extra unlisted entry into the archive.
+    smuggled = tmp_path / "smuggled.rehitch"
+    with zipfile.ZipFile(bundle_path, "r") as zin, zipfile.ZipFile(smuggled, "w") as zout:
+        for info in zin.infolist():
+            zout.writestr(info.filename, zin.read(info.filename))
+        zout.writestr("native/extra.txt", b"surprise")
+    with pytest.raises(CorruptSessionError, match="disagree with manifest"):
+        store.read_bundle(str(smuggled))
+
+
+def test_zip_bundle_store_refuses_zip_slip_traversal_symlinks_and_zip_bombs(tmp_path: Path) -> None:
+    store = ZipBundleArchiveStore(RehitchConfig(max_source_bytes=2_048))
+
+    # Zip-slip traversal entry.
+    slip = tmp_path / "slip.rehitch"
+    with zipfile.ZipFile(slip, "w") as zf:
+        zf.writestr("../escape.txt", b"evil")
+    with pytest.raises(CorruptSessionError, match="traversal"):
+        store.read_manifest(str(slip))
+
+    # Unix symlink entry inside zip.
+    sym = tmp_path / "symlink_entry.rehitch"
+    with zipfile.ZipFile(sym, "w") as zf:
+        info = zipfile.ZipInfo("native/link.txt")
+        info.create_system = 3
+        info.external_attr = 0o120777 << 16
+        zf.writestr(info, b"/etc/passwd")
+    with pytest.raises(CorruptSessionError, match="symlink"):
+        store.read_manifest(str(sym))
+
+    # Zip-bomb exceeding max_total_bytes (2 * 2048 = 4096 bytes).
+    bomb = tmp_path / "bomb.rehitch"
+    with zipfile.ZipFile(bomb, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr(MANIFEST_ENTRY_NAME, b"{}")
+        zf.writestr(CANONICAL_ENTRY_NAME, b"A" * 10_000)
+    with pytest.raises(CorruptSessionError, match="exceeds bound"):
+        store.read_manifest(str(bomb))
+
+
+@settings(derandomize=True, database=None, max_examples=50)
+@given(
+    bad_name=st.one_of(
+        st.text(min_size=1, max_size=16).map(lambda s: f"../{s}"),
+        st.text(min_size=1, max_size=16).map(lambda s: f"/{s}"),
+        st.text(min_size=1, max_size=16).map(lambda s: f"C:/{s}"),
+        st.text(min_size=1, max_size=16).map(lambda s: f"native\\{s}"),
+        st.text(min_size=1, max_size=16).map(lambda s: f"native/sub/../{s}"),
+    )
+)
+def test_property_zip_bundle_store_rejects_any_unsafe_arcname(bad_name: str) -> None:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr(bad_name, b"payload")
+    from rehitch.adapters.bundles.zip_store import _validate_archive_structure
+
+    with zipfile.ZipFile(io.BytesIO(buf.getvalue()), "r") as zf:
+        with pytest.raises(CorruptSessionError):
+            _validate_archive_structure(zf, max_total_bytes=1_000_000)

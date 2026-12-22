@@ -59,16 +59,18 @@ rehitch/
 │       │
 │       ├── domain/             # Absolute source of truth (no IO frameworks)
 │       │   ├── exceptions/     # Typed domain exception hierarchy with deterministic CLI exit codes
-│       │   ├── interfaces/     # Runtime-checkable port Protocols
-│       │   └── schemas/        # Immutable Pydantic domain models
+│       │   ├── interfaces/     # Runtime-checkable port Protocols (harnesses, catalog, bundles, skills)
+│       │   └── schemas/        # Immutable Pydantic domain models (events, sessions, transfers, bundles)
 │       │
 │       ├── services/           # Business logic orchestration
+│       │   ├── bundles/        # Cross-machine portable `.rehitch` export, inspection, and import orchestration
 │       │   ├── catalog/        # Metadata refresh and query orchestration
 │       │   ├── formatting/     # Base64url XML provenance codec and cross-harness tool prefixing
 │       │   ├── normalization/  # Settled turn-boundary trimmer, offline token estimator, and window fitter
 │       │   └── transfer/       # Atomic transfer pipeline and read-back parity verifier
 │       │
 │       ├── adapters/           # Concrete IO and harness implementations
+│       │   ├── bundles/        # Verified ZIP archive store, git/workspace resolver, and 4 native packers
 │       │   ├── catalog/        # Incremental SQLite metadata store without message bodies
 │       │   ├── filesystem/     # 3-OS path resolution, atomic transaction journal, bounded JSONL IO
 │       │   ├── harnesses/

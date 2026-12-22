@@ -1,0 +1,534 @@
+import json
+import shutil
+import sqlite3
+import tempfile
+import uuid
+from collections.abc import Callable, Mapping
+from contextlib import closing
+from pathlib import Path
+
+from rehitch.adapters.filesystem import path_to_file_uri, read_bounded_bytes
+from rehitch.adapters.harnesses.antigravity.adapter import (
+    SUPPORTED_AGY_VERSIONS,
+    _probe_agy_binary,
+    _SUPPORTED_VERSION_RE,
+)
+from rehitch.adapters.harnesses.antigravity.brain_io import write_brain_artifacts
+from rehitch.adapters.harnesses.antigravity.db_installer import (
+    _reencode_raw_field,
+    install_antigravity_database,
+)
+from rehitch.adapters.harnesses.antigravity.domain_to_native import (
+    CONVERSATION_DB_USER_VERSION,
+    PROJECT_ID,
+    build_timestamp_proto,
+    build_workspace_proto,
+)
+from rehitch.adapters.harnesses.antigravity.native_to_domain import _copy_sqlite_snapshot
+from rehitch.adapters.harnesses.antigravity.proto_wire import (
+    decode_fields,
+    field_bytes,
+    field_text,
+    field_varint,
+)
+from rehitch.core.config import RehitchConfig
+from rehitch.domain.exceptions import CorruptSessionError, UnsupportedVersionError
+from rehitch.domain.interfaces import INativeSessionPacker, ITransactionJournal
+from rehitch.domain.schemas.bundles import (
+    ImportOptions,
+    NativePayloadFile,
+    NativeSessionPackage,
+)
+from rehitch.domain.schemas.memories import MemorySnapshotEvent
+from rehitch.domain.schemas.provenance import HarnessId
+from rehitch.domain.schemas.sessions import CanonicalSession
+from rehitch.domain.schemas.transfers import WrittenTarget
+
+_MAX_BRAIN_FILE_BYTES = 16_777_216
+
+
+def _safe_relpath(raw: str) -> Path | None:
+    if not raw or "\x00" in raw or "\\" in raw or raw.startswith("/"):
+        return None
+    parts = raw.split("/")
+    if any(not p or p in {".", ".."} or ":" in p for p in parts):
+        return None
+    return Path(*parts)
+
+
+def _read_summary_meta(
+    cli_home: Path,
+    session_id: str,
+    session: CanonicalSession,
+) -> dict[str, object]:
+    meta: dict[str, object] = {
+        "title": session.title or "",
+        "preview": "",
+        "last_modified_time": session.updated_at or session.started_at or "",
+        "created_time": session.started_at or session.updated_at or "",
+        "git_branch": session.git_branch or "",
+    }
+    summary_db = cli_home / "conversation_summaries.db"
+    if not summary_db.is_file() or summary_db.is_symlink():
+        return meta
+    try:
+        tmp_dir, snapshot, _ = _copy_sqlite_snapshot(summary_db, 67_108_864)
+    except CorruptSessionError:
+        return meta
+    try:
+        with closing(sqlite3.connect(str(snapshot), timeout=5)) as conn:
+            row = conn.execute(
+                "SELECT title, preview, last_modified_time FROM conversation_summaries WHERE conversation_id = ?",
+                (session_id,),
+            ).fetchone()
+            if row is not None:
+                if isinstance(row[0], str) and row[0].strip():
+                    meta["title"] = row[0]
+                if isinstance(row[1], str) and row[1].strip():
+                    meta["preview"] = row[1]
+                if isinstance(row[2], str) and row[2].strip():
+                    meta["last_modified_time"] = row[2]
+    except sqlite3.Error:
+        return meta
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+    return meta
+
+
+def _collect_brain_files(
+    app_home: Path,
+    session_id: str,
+    max_total_bytes: int,
+) -> list[NativePayloadFile]:
+    brain_dir = app_home / "brain" / session_id
+    if not brain_dir.is_dir() or brain_dir.is_symlink():
+        return []
+    out: list[NativePayloadFile] = []
+    used = 0
+    for candidate in sorted(brain_dir.rglob("*")):
+        if not candidate.is_file() or candidate.is_symlink():
+            continue
+        rel_parts = candidate.relative_to(brain_dir).parts
+        if ".system_generated" in rel_parts:
+            continue
+        rel_posix = "/".join(rel_parts)
+        if _safe_relpath(rel_posix) is None:
+            continue
+        try:
+            data, _ = read_bounded_bytes(
+                candidate,
+                max_source_bytes=min(_MAX_BRAIN_FILE_BYTES, max(1, max_total_bytes - used)),
+                reject_symlink=True,
+            )
+        except CorruptSessionError:
+            continue
+        used += len(data)
+        out.append(
+            NativePayloadFile(
+                arcname=f"native/antigravity/brain/{rel_posix}",
+                role="artifact",
+                sidecar_kind="brain_file",
+                relpath=rel_posix,
+                data=data,
+            )
+        )
+    return out
+
+
+def _rewrite_meta_blob(
+    raw_blob: bytes | None,
+    target_session_id: str,
+    ws_uri: str,
+    git_branch: str | None,
+    created_ts: str | None,
+) -> bytes:
+    ws_proto = build_workspace_proto(ws_uri, git_branch)
+    if not raw_blob:
+        return (
+            field_bytes(1, ws_proto)
+            + field_bytes(2, build_timestamp_proto(created_ts))
+            + field_text(3, str(uuid.uuid4()))
+            + field_text(6, target_session_id)
+            + field_text(7, ws_uri)
+            + field_text(18, PROJECT_ID)
+            + field_varint(25, 2)
+        )
+    kept: list[bytes] = []
+    for field in decode_fields(raw_blob):
+        if field.field_number in {1, 6, 7}:
+            continue
+        kept.append(_reencode_raw_field(field.field_number, field.wire_type, field.value))
+    kept.append(field_bytes(1, ws_proto))
+    kept.append(field_text(6, target_session_id))
+    kept.append(field_text(7, ws_uri))
+    return b"".join(kept)
+
+
+def _rewrite_antigravity_db(
+    raw_db: bytes,
+    target_session_id: str,
+    target_trajectory_id: str,
+    effective_cwd: str,
+    git_branch: str | None,
+    created_ts: str | None,
+) -> tuple[bytes, bytes, int, int]:
+    ws_uri = path_to_file_uri(effective_cwd)
+    with tempfile.TemporaryDirectory(prefix="rehitch-agy-unpack-") as tmp_dir:
+        work_db = Path(tmp_dir) / "session.db"
+        work_db.write_bytes(raw_db)
+        try:
+            with closing(sqlite3.connect(str(work_db), timeout=5)) as conn:
+                conn.execute(f"PRAGMA user_version = {CONVERSATION_DB_USER_VERSION}")
+                conn.execute("PRAGMA journal_mode = WAL")
+                traj_rows = conn.execute(
+                    "SELECT trajectory_id, cascade_id, trajectory_type, source FROM trajectory_meta"
+                ).fetchall()
+                if not traj_rows:
+                    raise CorruptSessionError("Bundled Antigravity DB has empty trajectory_meta.")
+                first_row = traj_rows[0]
+                conn.execute("DELETE FROM trajectory_meta")
+                conn.execute(
+                    "INSERT INTO trajectory_meta (trajectory_id, cascade_id, trajectory_type, source) "
+                    "VALUES (?, ?, ?, ?)",
+                    (target_trajectory_id, target_session_id, int(first_row[2]), int(first_row[3])),
+                )
+                meta_row = conn.execute(
+                    "SELECT data FROM trajectory_metadata_blob WHERE id = 'main'"
+                ).fetchone()
+                old_blob = bytes(meta_row[0]) if (meta_row is not None and meta_row[0] is not None) else None
+                new_blob = _rewrite_meta_blob(
+                    old_blob, target_session_id, ws_uri, git_branch, created_ts
+                )
+                conn.execute(
+                    "INSERT OR REPLACE INTO trajectory_metadata_blob (id, data) VALUES ('main', ?)",
+                    (new_blob,),
+                )
+                stats_row = conn.execute(
+                    "SELECT COUNT(*), COALESCE(MAX(CASE WHEN step_type = 14 THEN idx END), -1) FROM steps"
+                ).fetchone()
+                step_count = int(stats_row[0]) if stats_row is not None else 0
+                last_user_idx = int(stats_row[1]) if stats_row is not None else -1
+                conn.commit()
+                conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        except sqlite3.Error as exc:
+            raise CorruptSessionError(f"Failed rewriting bundled Antigravity DB: {exc}") from exc
+        return work_db.read_bytes(), new_blob, step_count, last_user_idx
+
+
+def _parse_summary_meta_file(package: NativeSessionPackage) -> Mapping[str, object]:
+    meta_item = next((f for f in package.files if f.sidecar_kind == "summary_meta"), None)
+    if meta_item is None:
+        return {}
+    try:
+        loaded = json.loads(meta_item.data.decode("utf-8"))
+        return loaded if isinstance(loaded, Mapping) else {}
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return {}
+
+
+class AntigravityNativePacker(INativeSessionPacker):
+
+    """
+
+    Native Antigravity SQLite `.db` and brain directory packer for bare cross-machine moves.
+
+
+    Usage
+    -----
+    Configure with Antigravity CLI and app directories plus `RehitchConfig` bounds, then
+    pass into `BundleService` for bare `antigravity -> bundle -> antigravity` restoration.
+    ```python
+    from pathlib import Path
+    from rehitch.adapters.bundles import AntigravityNativePacker
+
+    packer = AntigravityNativePacker(
+        antigravity_cli_home=Path("~/.gemini/antigravity-cli").expanduser(),
+        antigravity_home=Path("~/.gemini/antigravity").expanduser(),
+    )
+    ```
+
+    """
+
+    def __init__(
+        self,
+        antigravity_cli_home: Path,
+        antigravity_home: Path,
+        config: RehitchConfig | None = None,
+        cli_version_probe: Callable[[], str | None] | None = None,
+    ) -> None:
+
+        """
+
+        Bind Antigravity CLI store, brain store, size bounds, and optional CLI version probe.
+
+
+        Parameters
+        ----------
+        antigravity_cli_home : Path
+            Antigravity CLI root (`~/.gemini/antigravity-cli`).
+        antigravity_home : Path
+            Antigravity app/brain root (`~/.gemini/antigravity`).
+        config : RehitchConfig | None
+            Runtime byte bounds.
+        cli_version_probe : Callable[[], str | None] | None
+            Optional callable returning `agy --version` output for deterministic testing.
+
+
+        Returns
+        -------
+        None.
+
+
+        Raises
+        ------
+        None.
+
+        """
+
+        self._cli_home = antigravity_cli_home
+        self._app_home = antigravity_home
+        self._config = config or RehitchConfig()
+        self._version_probe = cli_version_probe
+
+    def harness_id(self) -> HarnessId:
+
+        """
+
+        Return `"antigravity"` as this packer's harness identifier.
+
+
+        Parameters
+        ----------
+        None.
+
+
+        Returns
+        -------
+        HarnessId
+            Literal `"antigravity"`.
+
+
+        Raises
+        ------
+        None.
+
+        """
+
+        return "antigravity"
+
+    def _probe_version(self) -> str | None:
+        if self._version_probe is not None:
+            return self._version_probe()
+        return _probe_agy_binary()
+
+    def pack_native(
+        self,
+        source_path: str,
+        session: CanonicalSession,
+        *,
+        include_memories: bool,
+    ) -> NativeSessionPackage | None:
+
+        """
+
+        Capture a WAL-consistent SQLite `.db` snapshot, summary metadata, and session brain files.
+
+
+        Parameters
+        ----------
+        source_path : str
+            Path to the source Antigravity `.db` conversation (returns `None` for IDE-only transcripts).
+        session : CanonicalSession
+            Loaded canonical session supplying identifier and metadata fallbacks.
+        include_memories : bool
+            Memory flag (global knowledge items travel in canonical events to keep shared stores isolated).
+
+
+        Returns
+        -------
+        package : NativeSessionPackage | None
+            Captured native Antigravity package, or `None` when source is not a CLI `.db`.
+
+
+        Raises
+        ------
+        None.
+
+        """
+
+        del include_memories
+        db_path = Path(source_path)
+        if db_path.suffix != ".db":
+            return None
+        tmp_dir, snapshot_path, _ = _copy_sqlite_snapshot(db_path, self._config.max_source_bytes)
+        try:
+            db_bytes = snapshot_path.read_bytes()
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
+        summary_meta = _read_summary_meta(self._cli_home, session.session_id, session)
+        files: list[NativePayloadFile] = [
+            NativePayloadFile(
+                arcname="native/antigravity/session.db",
+                role="native_primary",
+                sidecar_kind="primary",
+                relpath=db_path.name,
+                data=db_bytes,
+            ),
+            NativePayloadFile(
+                arcname="native/antigravity/summary.json",
+                role="native_sidecar",
+                sidecar_kind="summary_meta",
+                relpath="summary.json",
+                data=json.dumps(summary_meta, ensure_ascii=False, indent=2).encode("utf-8"),
+            ),
+        ]
+        files.extend(_collect_brain_files(self._app_home, session.session_id, self._config.max_source_bytes))
+        return NativeSessionPackage(
+            harness="antigravity",
+            session_id=session.session_id,
+            source_cwd=session.cwd,
+            files=tuple(files),
+        )
+
+    def unpack_native(
+        self,
+        package: NativeSessionPackage,
+        canonical_session: CanonicalSession,
+        effective_cwd: str,
+        options: ImportOptions,
+        journal: ITransactionJournal,
+    ) -> WrittenTarget:
+
+        """
+
+        Install a native Antigravity `.db` with remapped workspace URI, WAL summary row, and brain files.
+
+
+        Parameters
+        ----------
+        package : NativeSessionPackage
+            Native Antigravity payload extracted from a verified `.rehitch` archive.
+        canonical_session : CanonicalSession
+            Canonical session supplying fallback metadata and optional knowledge memories.
+        effective_cwd : str
+            Local Machine 2 workspace directory encoded into `file://` URIs.
+        options : ImportOptions
+            Import flags governing CLI version guard, ID preservation, and memory sync.
+        journal : ITransactionJournal
+            Transactional filesystem journal managing rollback and backups.
+
+
+        Returns
+        -------
+        WrittenTarget
+            Installed conversation DB path, updated caches, restored brain sidecars, and `agy` resume command.
+
+
+        Raises
+        ------
+        UnsupportedVersionError
+            When a detected `agy` CLI version sits outside tested minor release families.
+        CorruptSessionError
+            When the bundled SQLite DB is missing or invalid.
+
+        """
+
+        detected = self._probe_version()
+        if detected and _SUPPORTED_VERSION_RE.search(detected) is None and not options.allow_untested_cli:
+            raise UnsupportedVersionError(
+                f"Detected Antigravity CLI version '{detected}' is outside tested {SUPPORTED_AGY_VERSIONS}; "
+                "re-run with --allow-untested-cli to write anyway."
+            )
+
+        primary_item = next((f for f in package.files if f.role == "native_primary"), None)
+        if primary_item is None:
+            raise CorruptSessionError("Native Antigravity bundle is missing its primary session.db.")
+
+        target_session_id = package.session_id if options.preserve_session_id else str(uuid.uuid4())
+        target_trajectory_id = str(uuid.uuid4())
+        meta_json = _parse_summary_meta_file(package)
+        git_branch = (
+            str(meta_json["git_branch"]).strip()
+            if isinstance(meta_json.get("git_branch"), str) and str(meta_json["git_branch"]).strip()
+            else canonical_session.git_branch
+        )
+        created_ts = (
+            str(meta_json["created_time"]).strip()
+            if isinstance(meta_json.get("created_time"), str) and str(meta_json["created_time"]).strip()
+            else canonical_session.started_at
+        )
+        modified_ts = (
+            str(meta_json["last_modified_time"]).strip()
+            if isinstance(meta_json.get("last_modified_time"), str) and str(meta_json["last_modified_time"]).strip()
+            else (canonical_session.updated_at or created_ts)
+        )
+        title = (
+            str(meta_json["title"]).strip()
+            if isinstance(meta_json.get("title"), str) and str(meta_json["title"]).strip()
+            else (canonical_session.title or f"Imported {target_session_id[:8]}")
+        )
+        preview = (
+            str(meta_json["preview"]).strip()
+            if isinstance(meta_json.get("preview"), str) and str(meta_json["preview"]).strip()
+            else title
+        )
+
+        db_bytes, meta_blob, step_count, last_user_idx = _rewrite_antigravity_db(
+            primary_item.data,
+            target_session_id=target_session_id,
+            target_trajectory_id=target_trajectory_id,
+            effective_cwd=effective_cwd,
+            git_branch=git_branch,
+            created_ts=created_ts,
+        )
+
+        sidecars: list[str] = []
+        brain_root = self._app_home / "brain" / target_session_id
+        for item in package.files:
+            if item.sidecar_kind != "brain_file" or not item.relpath:
+                continue
+            rel = _safe_relpath(item.relpath)
+            if rel is None:
+                raise CorruptSessionError(f"Unsafe Antigravity brain path in bundle: {item.relpath!r}")
+            dest = brain_root / rel
+            journal.write_bytes_exclusive(str(dest), item.data)
+            sidecars.append(str(dest))
+
+        if options.sync_memories:
+            memories = [ev for ev in canonical_session.events if isinstance(ev, MemorySnapshotEvent)]
+            if memories:
+                sidecars.extend(
+                    write_brain_artifacts(
+                        antigravity_home=self._app_home,
+                        target_session_id=target_session_id,
+                        artifacts=[],
+                        memories=memories,
+                        sync_memories=True,
+                        journal=journal,
+                    )
+                )
+
+        primary_path, db_sidecars = install_antigravity_database(
+            antigravity_cli_home=self._cli_home,
+            target_session_id=target_session_id,
+            db_bytes=db_bytes,
+            title=title,
+            preview=preview,
+            step_count=step_count,
+            last_user_input_idx=last_user_idx,
+            effective_cwd=effective_cwd,
+            timestamp=modified_ts,
+            journal=journal,
+            trajectory_id=target_trajectory_id,
+            meta_blob=meta_blob,
+            created_timestamp=created_ts,
+            git_branch=git_branch,
+        )
+        return WrittenTarget(
+            target_harness="antigravity",
+            target_session_id=target_session_id,
+            primary_path=primary_path,
+            sidecar_paths=(*db_sidecars, *sidecars),
+            resume_command=f"agy --conversation {target_session_id}",
+        )

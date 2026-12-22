@@ -68,3 +68,68 @@ def select_transfer_interactively(
     if target not in HARNESS_IDS:
         return None
     return chosen, target
+
+
+def prompt_import_workspace(
+    source_cwd: str | None,
+    source_os: str,
+    git_remote: str | None,
+    git_branch: str | None,
+    current_cwd: str,
+) -> tuple[str, bool] | None:
+
+    """
+
+    Prompt interactively for a local workspace directory when an imported bundle's original path is absent.
+
+
+    Parameters
+    ----------
+    source_cwd : str | None
+        Original workspace path recorded on the exporting machine.
+    source_os : str
+        Source OS family recorded in the bundle manifest.
+    git_remote : str | None
+        Sanitized git origin URL hint, if available.
+    git_branch : str | None
+        Git branch hint, if available.
+    current_cwd : str
+        Caller's current working directory on this machine.
+
+
+    Returns
+    -------
+    choice : tuple[str, bool] | None
+        Selected local directory and `create_cwd` flag, or `None` when canceled.
+
+
+    Raises
+    ------
+    None.
+
+    """
+
+    hint_parts = [f"Source workspace '{source_cwd or '(unset)'}' ({source_os}) not found locally."]
+    if git_remote:
+        branch_note = f" [{git_branch}]" if git_branch else ""
+        hint_parts.append(f"Repo: {git_remote}{branch_note}")
+    action = questionary.select(
+        " ".join(hint_parts) + " Where should this session be bound?",
+        choices=[
+            questionary.Choice(title=f"Use current directory ({current_cwd})", value="current"),
+            questionary.Choice(title="Enter an existing local directory path", value="existing"),
+            questionary.Choice(title="Create and bind a new local directory", value="create"),
+            questionary.Choice(title="Cancel import", value="cancel"),
+        ],
+    ).ask()
+    if action == "current":
+        return current_cwd, False
+    if action in {"existing", "create"}:
+        entered = questionary.path(
+            "Local workspace directory path:",
+            default=current_cwd,
+            only_directories=True,
+        ).ask()
+        if isinstance(entered, str) and entered.strip():
+            return entered.strip(), action == "create"
+    return None

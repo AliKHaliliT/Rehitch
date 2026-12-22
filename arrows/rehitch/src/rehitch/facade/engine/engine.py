@@ -4,10 +4,14 @@ from rehitch.adapters.filesystem import paths_match
 from rehitch.core.config import RehitchConfig
 from rehitch.domain.exceptions import SessionNotFoundError
 from rehitch.domain.interfaces import ICatalogStore, IHarnessAdapter, ISkillInstaller
+from rehitch.domain.schemas.bundles import ExportOptions, ImportMode, ImportOptions
 from rehitch.domain.schemas.provenance import HARNESS_IDS, HarnessId
 from rehitch.domain.schemas.sessions import SessionDescriptor
 from rehitch.domain.schemas.transfers import TransferOptions
 from rehitch.facade.schemas import (
+    BundleInspectReport,
+    ExportReport,
+    ImportReport,
     ProviderStatusReport,
     SessionInspectReport,
     SessionSummaryReport,
@@ -17,9 +21,13 @@ from rehitch.facade.schemas import (
 )
 from rehitch.facade.translators import (
     descriptor_to_report,
+    export_outcome_to_report,
+    import_outcome_to_report,
+    manifest_to_inspect_report,
     outcome_to_transfer_report,
     session_to_inspect_report,
 )
+from rehitch.services.bundles import BundleService
 from rehitch.services.catalog import CatalogService
 from rehitch.services.transfer import TransferService
 
@@ -45,7 +53,7 @@ class RehitchEngine:
 
     """
 
-    High-level synchronous Python facade orchestrating discovery, inspection, transfers, catalog search, and skill installation.
+    High-level synchronous Python facade orchestrating discovery, inspection, transfers, portable bundles, catalog search, and skill installation.
 
 
     Usage
@@ -71,6 +79,7 @@ class RehitchEngine:
         catalog_store: ICatalogStore,
         catalog_service: CatalogService,
         transfer_service: TransferService,
+        bundle_service: BundleService,
         skill_installer: ISkillInstaller,
     ) -> None:
 
@@ -93,6 +102,8 @@ class RehitchEngine:
             Catalog indexing and search orchestrator.
         transfer_service : TransferService
             Transactional session transfer pipeline.
+        bundle_service : BundleService
+            Portable cross-machine `.rehitch` export and import orchestrator.
         skill_installer : ISkillInstaller
             Multi-harness `/rehitch` skill installer.
 
@@ -114,6 +125,7 @@ class RehitchEngine:
         self._catalog_store = catalog_store
         self._catalog_service = catalog_service
         self._transfer_service = transfer_service
+        self._bundle_service = bundle_service
         self._skill_installer = skill_installer
 
     def providers(self) -> tuple[ProviderStatusReport, ...]:
@@ -344,6 +356,182 @@ class RehitchEngine:
             options=options,
         )
         return outcome_to_transfer_report(outcome)
+
+    def export_session(
+        self,
+        source_spec: str,
+        output_path: str,
+        *,
+        source_harness: HarnessId | None = None,
+        cwd_filter: str | None = None,
+        include_native: bool = True,
+        include_memories: bool = True,
+        exclude_current_turn: bool = False,
+        dry_run: bool = False,
+        overwrite: bool = False,
+    ) -> ExportReport:
+
+        """
+
+        Export one local session into a self-contained portable `.rehitch` archive for cross-machine transfer.
+
+
+        Parameters
+        ----------
+        source_spec : str
+            Path on disk, exact session ID, minimum six-character prefix, or `--latest`.
+        output_path : str
+            Destination `.rehitch` archive file path.
+        source_harness : HarnessId | None
+            Optional source harness restriction.
+        cwd_filter : str | None
+            Optional workspace filter applied when `source_spec` is `--latest`.
+        include_native : bool
+            Include raw harness-native files for bare same-harness moves when `True`; canonical-only when `False`.
+        include_memories : bool
+            Include workspace memories inside the archive.
+        exclude_current_turn : bool
+            Trim an unsettled trailing prompt turn before packaging.
+        dry_run : bool
+            Validate and compute bundle metadata without writing to disk.
+        overwrite : bool
+            Replace an existing archive file at `output_path` safely via rollback backup.
+
+
+        Returns
+        -------
+        ExportReport
+            Verified archive path, mode, SHA-256 digest, git hints, and event counts.
+
+
+        Raises
+        ------
+        None.
+
+        """
+
+        options = ExportOptions(
+            output_path=output_path,
+            include_native=include_native,
+            include_memories=include_memories,
+            exclude_current_turn=exclude_current_turn,
+            dry_run=dry_run,
+            overwrite=overwrite,
+        )
+        outcome = self._bundle_service.export_session(
+            source_spec=source_spec,
+            source_harness=source_harness,
+            options=options,
+            cwd_filter=cwd_filter,
+        )
+        return export_outcome_to_report(outcome)
+
+    def inspect_bundle(self, bundle_path: str) -> BundleInspectReport:
+
+        """
+
+        Inspect manifest metadata, source OS, git hints, and payload accounting of a `.rehitch` archive.
+
+
+        Parameters
+        ----------
+        bundle_path : str
+            Path to an existing `.rehitch` archive file.
+
+
+        Returns
+        -------
+        BundleInspectReport
+            Validated manifest inspection summary.
+
+
+        Raises
+        ------
+        None.
+
+        """
+
+        manifest = self._bundle_service.inspect_bundle(bundle_path)
+        return manifest_to_inspect_report(bundle_path, manifest)
+
+    def import_bundle(
+        self,
+        bundle_path: str,
+        *,
+        target_harness: HarnessId | None = None,
+        cwd_override: str | None = None,
+        create_cwd: bool = False,
+        mode: ImportMode = "auto",
+        preserve_session_id: bool = False,
+        sync_memories: bool = False,
+        dry_run: bool = False,
+        max_tokens: int | None = None,
+        output_bundle_path: str | None = None,
+        allow_untested_cli: bool = False,
+        include_reasoning: bool | None = None,
+    ) -> ImportReport:
+
+        """
+
+        Verify and install a portable `.rehitch` archive into a local harness store with workspace remapping.
+
+
+        Parameters
+        ----------
+        bundle_path : str
+            Path to an existing `.rehitch` archive file.
+        target_harness : HarnessId | None
+            Destination harness; defaults to the bundle's original source harness when omitted.
+        cwd_override : str | None
+            Local workspace directory binding the imported session on this machine.
+        create_cwd : bool
+            Create `cwd_override` on disk when it does not yet exist.
+        mode : ImportMode
+            Restore strategy (`"auto"`, `"native"`, or `"canonical"`).
+        preserve_session_id : bool
+            Keep original session ID on bare native restore instead of minting a fresh UUID.
+        sync_memories : bool
+            Write carried memories into the target harness's native memory files.
+        dry_run : bool
+            Validate archive, workspace, and counts without modifying target stores.
+        max_tokens : int | None
+            Override the target token budget (triggers canonical pipeline).
+        output_bundle_path : str | None
+            Write OpenCode standalone bundles to a caller-selected path.
+        allow_untested_cli : bool
+            Bypass untested CLI version guards on targets such as `agy`.
+        include_reasoning : bool | None
+            Explicit reasoning summary override (triggers canonical pipeline).
+
+
+        Returns
+        -------
+        ImportReport
+            Verified import summary including applied mode, workspace remapping, counts, and resume command.
+
+
+        Raises
+        ------
+        None.
+
+        """
+
+        options = ImportOptions(
+            bundle_path=bundle_path,
+            target_harness=target_harness,
+            cwd_override=cwd_override,
+            create_cwd=create_cwd,
+            mode=mode,
+            preserve_session_id=preserve_session_id,
+            sync_memories=sync_memories,
+            dry_run=dry_run,
+            max_tokens=max_tokens,
+            output_bundle_path=output_bundle_path,
+            allow_untested_cli=allow_untested_cli,
+            include_reasoning=include_reasoning,
+        )
+        outcome = self._bundle_service.import_bundle(options)
+        return import_outcome_to_report(outcome)
 
     def refresh_catalog(self, *, cwd_filter: str | None = None) -> dict[HarnessId, int]:
 

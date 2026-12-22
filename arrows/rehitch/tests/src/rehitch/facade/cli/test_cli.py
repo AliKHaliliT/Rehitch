@@ -304,6 +304,7 @@ def test_cli_prioritization_ambiguous_candidates_unregistered_harness_and_openco
         catalog_store=engine._catalog_store,
         catalog_service=engine._catalog_service,
         transfer_service=engine._transfer_service,
+        bundle_service=engine._bundle_service,
         skill_installer=engine._skill_installer,
     )
     with pytest.raises(SessionNotFoundError):
@@ -498,4 +499,99 @@ def test_cli_reasoning_flags_default_and_override_behavior(
     )
     omit_opencode = json.loads(capsys.readouterr().out)
     assert omit_opencode["counts"]["reasoning_summaries_inlined"] == 0
+
+
+def test_cli_export_inspect_and_import_with_workspace_recovery(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    engine = _build_cli_engine(tmp_path)
+    bundle_out = tmp_path / "portable" / "demo.rehitch"
+    bundle_out.parent.mkdir(parents=True)
+
+    # Export Claude fixture into a hybrid .rehitch archive.
+    assert (
+        cli_main(
+            [
+                "export",
+                "11111111-1111-4111-8111-111111111111",
+                "--from",
+                "claude",
+                "-o",
+                str(bundle_out),
+                "--json",
+            ],
+            engine=engine,
+        )
+        == 0
+    )
+    exported = json.loads(capsys.readouterr().out)
+    assert exported["mode"] == "hybrid"
+    assert exported["includes_native"] is True
+    assert bundle_out.is_file()
+
+    # Inspect archive both via `rehitch inspect <file.rehitch>` and `rehitch import --inspect`.
+    assert cli_main(["inspect", str(bundle_out), "--json"], engine=engine) == 0
+    inspected_direct = json.loads(capsys.readouterr().out)
+    assert inspected_direct["source_harness"] == "claude"
+    assert inspected_direct["mode"] == "hybrid"
+
+    assert cli_main(["import", str(bundle_out), "--inspect"], engine=engine) == 0
+    assert "Bundle:" in capsys.readouterr().out
+
+    # Non-interactive import fails cleanly with exit 1 when source_cwd (/workspace/demo) does not exist locally.
+    assert cli_main(["import", str(bundle_out), "--json"], engine=engine, is_tty=False) == 1
+    err_out = capsys.readouterr().err
+    assert "does not exist on this machine" in err_out
+
+    # Interactive TTY recovery prompts via seam and creates + binds a brand-new local workspace.
+    created_ws = tmp_path / "machine2-new-ws"
+    launched: list[str] = []
+    prompt_seen: list[str | None] = []
+
+    def _fake_prompt(
+        src_cwd: str | None,
+        src_os: str,
+        remote: str | None,
+        branch: str | None,
+        curr: str,
+    ) -> tuple[str, bool] | None:
+        _ = (src_os, remote, branch, curr)
+        prompt_seen.append(src_cwd)
+        return str(created_ws), True
+
+    def _fake_launcher(cmd: str) -> int:
+        launched.append(cmd)
+        return 0
+
+    assert (
+        cli_main(
+            ["import", str(bundle_out), "--launch"],
+            engine=engine,
+            workspace_prompt=_fake_prompt,
+            launcher=_fake_launcher,
+            is_tty=True,
+        )
+        == 0
+    )
+    import_text = capsys.readouterr().out
+    assert "Verified import (native)" in import_text
+    assert created_ws.is_dir()
+    assert prompt_seen == ["/workspace/demo"]
+    assert len(launched) == 1 and launched[0].startswith("claude --resume ")
+
+    # Cross-harness import from the same bundle into Codex with explicit --cwd succeeds cleanly.
+    assert (
+        cli_main(
+            ["import", str(bundle_out), "--to", "codex", "--cwd", str(created_ws), "--json"],
+            engine=engine,
+            is_tty=False,
+        )
+        == 0
+    )
+    cross_imp = json.loads(capsys.readouterr().out)
+    assert cross_imp["applied_mode"] == "canonical"
+    assert cross_imp["target_harness"] == "codex"
+    assert cross_imp["verification"]["verified"] is True
+
 
