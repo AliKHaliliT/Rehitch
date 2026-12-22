@@ -295,7 +295,7 @@ def test_antigravity_native_cross_machine_preserves_checkpoint_brain_wal_and_gua
         tmp_path / "m1", seed_fixtures=False, agy_version="1.5.32"
     )
     m2_engine, _, _, m2_agy_cli, m2_agy_app, _ = _build_machine_engine(
-        tmp_path / "m2", seed_fixtures=False, agy_version="1.5.32"
+        tmp_path / "m2", seed_fixtures=False, agy_version="1.6.2"
     )
 
     old_cwd = r"D:\Work\agy-repo"
@@ -375,7 +375,7 @@ def test_antigravity_native_cross_machine_preserves_checkpoint_brain_wal_and_gua
     # Open a live WAL reader on Machine 2's summary DB to verify concurrent WAL-safe import.
     m2_sum_db = m2_agy_cli / "conversation_summaries.db"
     m2_engine_untested, _, _, _, _, _ = _build_machine_engine(
-        tmp_path / "m2-untested", seed_fixtures=False, agy_version="1.6.1"
+        tmp_path / "m2-untested", seed_fixtures=False, agy_version="1.7.0"
     )
     with pytest.raises(UnsupportedVersionError):
         m2_engine_untested.import_bundle(str(bundle), cwd_override=str(new_cwd_dir))

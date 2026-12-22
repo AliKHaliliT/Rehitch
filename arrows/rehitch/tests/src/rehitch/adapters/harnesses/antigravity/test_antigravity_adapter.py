@@ -291,7 +291,7 @@ def test_antigravity_cli_version_guard_and_summary_rollback(tmp_path: Path) -> N
     untested_minor_agy = AntigravityAdapter(
         antigravity_cli_home=cli_home,
         antigravity_home=app_home,
-        cli_version_probe=lambda: "agy 1.6.0",
+        cli_version_probe=lambda: "agy 1.7.0",
     )
     minor_service = TransferService(
         adapters={"claude": claude, "antigravity": untested_minor_agy},
@@ -305,22 +305,27 @@ def test_antigravity_cli_version_guard_and_summary_rollback(tmp_path: Path) -> N
             TransferOptions(target_harness="antigravity"),
         )
 
-    patch_update_agy = AntigravityAdapter(
-        antigravity_cli_home=cli_home,
-        antigravity_home=app_home,
-        cli_version_probe=lambda: "1.5.32",
-    )
-    patch_service = TransferService(
-        adapters={"claude": claude, "antigravity": patch_update_agy},
-        config=RehitchConfig(),
-        journal_factory=lambda: FileTransactionJournal(archives),
-    )
-    patch_out = patch_service.transfer(
-        "11111111-1111-4111-8111-111111111111",
-        "claude",
-        TransferOptions(target_harness="antigravity"),
-    )
-    assert patch_out.verification.verified is True
+    for tested_ver in ("1.5.32", "1.6.2"):
+
+        def _probe(v: str = tested_ver) -> str:
+            return v
+
+        patch_update_agy = AntigravityAdapter(
+            antigravity_cli_home=cli_home,
+            antigravity_home=app_home,
+            cli_version_probe=_probe,
+        )
+        patch_service = TransferService(
+            adapters={"claude": claude, "antigravity": patch_update_agy},
+            config=RehitchConfig(),
+            journal_factory=lambda: FileTransactionJournal(archives),
+        )
+        patch_out = patch_service.transfer(
+            "11111111-1111-4111-8111-111111111111",
+            "claude",
+            TransferOptions(target_harness="antigravity"),
+        )
+        assert patch_out.verification.verified is True
 
     # Corrupt jetbox_summaries_proto.pb so install fails mid-way and rolls back DBs byte-for-byte.
     pb_path = cli_home / "jetbox_summaries_proto.pb"

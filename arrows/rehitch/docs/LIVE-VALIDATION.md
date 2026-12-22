@@ -23,7 +23,7 @@ Each harness exposes distinct headless execution flags, native compaction trigge
 | --- | --- | --- | --- | --- | --- |
 | `claude` | `claude` on `PATH` or VS Code extension native binary | `claude -p "<prompt>" --output-format json` | `claude --resume <id>` | `/compact` in resumed session | None (JSONL schema) |
 | `codex` | `codex` on `PATH` or npm / Homebrew global bin | `codex exec "<prompt>"` | `codex resume <id>` | Native compact command when exposed | None (JSONL rollout) |
-| `antigravity` | `agy` on `PATH` | `agy -p="<prompt>"` | `agy --conversation <id>` | `agy --conversation <id> -p="/compact"` | Minor families `1.1.x`, `1.4.x`, `1.5.x` |
+| `antigravity` | `agy` on `PATH` | `agy -p="<prompt>"` | `agy --conversation <id>` | `agy --conversation <id> -p="/compact"` | Minor families `1.1.x`, `1.4.x`, `1.5.x`, `1.6.x` |
 | `opencode` | `opencode` on `PATH` | `opencode run "<prompt>"` | `opencode -s <id>` | Native compact command when exposed | Minor family `2.0.x` |
 
 ## Prompt 1: Full End-to-End Live Validation Suite
@@ -47,7 +47,7 @@ HARD SAFETY AND ISOLATION RULES:
    - Record OS (Windows / macOS / Linux), OS version, CPU architecture, active shell (PowerShell / cmd / bash / zsh), and git version.
    - On Windows, set PYTHONUTF8=1 for inline Python helpers so accented filenames never hit cp1252 encoding errors.
    - Locate a Python 3.14+ interpreter (check python, python3, py -3.14, conda/miniforge/mamba, uv, pyenv, Homebrew). Record exact path and version. Do not modify system Python.
-   - Optionally set AGY_CLI_DISABLE_AUTO_UPDATE=1 and OPENCODE_DISABLE_AUTO_UPDATE=true during harness invocations so CLIs do not auto-update mid-run (rehitch already sets these when probing).
+   - Optionally set AGY_CLI_DISABLE_AUTO_UPDATE=true and OPENCODE_DISABLE_AUTO_UPDATE=true during harness invocations so CLIs do not auto-update mid-run (rehitch already sets these when probing).
 2. Clone or update Rehitch:
    - If ./Rehitch does not exist, run: git clone https://github.com/AliKHaliliT/Rehitch.git
    - Otherwise fast-forward it cleanly: git -C Rehitch pull --ff-only
@@ -102,7 +102,7 @@ For EVERY harness marked LIVE in Phase 0, create a fresh multi-turn session work
      * Antigravity: run: agy --conversation <id> -p="/compact". Verify the DB gained a native step_type = 23 CHECKPOINT step and rehitch inspect reports compactions >= 1 and needs_boundary_trim == false (confirming the /compact user step wrapper is filtered).
      * Codex / OpenCode: trigger native compaction if exposed by the installed CLI version, otherwise note as not exposed in headless CLI and cover compaction via transferred/fixture sessions.
 4. Source baseline and cryptographic signature inventory:
-   - Run "rehitch inspect <seed-id> --from <harness> --json" and record all baseline counts (user_turns, assistant_turns, tool_calls, compactions, memories, artifacts, subagents, attachments, estimated_tokens, needs_boundary_trim).
+   - Run "rehitch inspect <seed-id> --harness <harness> --json" and record all baseline counts (user_turns, assistant_turns, tool_calls, compactions, memories, artifacts, subagents, attachments, estimated_tokens, needs_boundary_trim).
    - Using a short read-only Python inspection script via the isolated .venv, extract from the raw source session on disk:
      * Every cryptographic reasoning signature substring or binary blob prefix (Claude thinking.signature, Codex encrypted_content, Antigravity step field-14 binary blobs, OpenCode reasoning signature metadata) for later leak scanning.
      * Count of visible prose reasoning summaries.
@@ -117,7 +117,7 @@ For EVERY ordered pair (A -> B):
 
 1. CLI version guard check:
    - Execute "rehitch transfer <seed-A> --from A --to B --json" WITHOUT "--allow-untested-cli" first.
-   - Verify tested minor release families (agy 1.1.x, 1.4.x, 1.5.x; opencode 2.0.x) succeed natively.
+   - Verify tested minor release families (agy 1.1.x, 1.4.x, 1.5.x, 1.6.x; opencode 2.0.x) succeed natively.
    - If the host CLI is an untested minor or major version, confirm exit code 1 with zero target files written, record the version string for Prompt 2 schema-drift inspection, and re-run with "--allow-untested-cli".
 2. Dry-run zero-write check:
    - Snapshot target store file count and latest mtime.

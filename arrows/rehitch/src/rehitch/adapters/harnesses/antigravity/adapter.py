@@ -32,15 +32,15 @@ from rehitch.domain.schemas.provenance import HarnessId, OriginStamp
 from rehitch.domain.schemas.sessions import CanonicalSession, SessionDescriptor
 from rehitch.domain.schemas.transfers import TransferOptions, WrittenTarget
 
-SUPPORTED_AGY_VERSIONS: tuple[str, ...] = ("1.1.x", "1.4.x", "1.5.x")
-_SUPPORTED_VERSION_RE = re.compile(r"(?<!\d)1\.(?:1|4|5)\.\d+(?!\d)")
+SUPPORTED_AGY_VERSIONS: tuple[str, ...] = ("1.1.x", "1.4.x", "1.5.x", "1.6.x")
+_SUPPORTED_VERSION_RE = re.compile(r"(?<!\d)1\.(?:1|4|5|6)\.\d+(?!\d)")
 
 
 def _probe_agy_binary() -> str | None:
     binary = shutil.which("agy")
     if binary is None:
         return None
-    env = {**os.environ, "AGY_CLI_DISABLE_AUTO_UPDATE": "1"}
+    env = {**os.environ, "AGY_CLI_DISABLE_AUTO_UPDATE": "true"}
     try:
         proc = subprocess.run(  # noqa: S603  # user-configured harness binary executed without a shell
             [binary, "--version"],
