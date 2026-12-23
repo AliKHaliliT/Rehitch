@@ -1,15 +1,19 @@
+import codecs
 import hashlib
 import json
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import cast
 
+from rehitch.core.logging import get_package_logger
 from rehitch.domain.exceptions import CorruptSessionError
 from rehitch.domain.interfaces import ITransactionJournal
 
 MAX_SOURCE_BYTES = 268_435_456
 MAX_RECORD_BYTES = 67_108_864
 MAX_RECORDS = 100_000
+
+logger = get_package_logger("adapters.filesystem")
 
 
 def read_bounded_bytes(
@@ -67,6 +71,84 @@ def read_bounded_bytes(
     return raw, hashlib.sha256(raw).hexdigest()
 
 
+def parse_jsonl_records(
+    raw: bytes,
+    source: str,
+    max_record_bytes: int | None = None,
+    max_records: int | None = None,
+) -> list[dict[str, object]]:
+
+    """
+
+    Turn JSON-Lines bytes into records, dropping only a final line that a crash cut off.
+
+
+    Parameters
+    ----------
+    raw : bytes
+        Whole transcript, with or without a leading UTF-8 byte-order mark.
+    source : str
+        Path or description naming the transcript in errors and log messages.
+    max_record_bytes : int | None
+        Maximum UTF-8 byte length permitted for any single line; unbounded when omitted.
+    max_records : int | None
+        Maximum number of JSON records parsed from one transcript; unbounded when omitted.
+
+
+    Returns
+    -------
+    records : list[dict[str, object]]
+        JSON objects in file order.
+
+
+    Raises
+    ------
+    CorruptSessionError
+        When a line is not UTF-8 JSON, a record is not a JSON object, or a limit is exceeded.
+
+
+    Notes
+    -----
+    A harness appends one line per record, so an interrupted write leaves its damage after the last
+    newline. A final line with no trailing newline that does not parse is therefore dropped, a tail
+    of NUL bytes included, with a logged warning that names the line and never quotes it. A final
+    line that parses is kept, and a malformed line that ends in a newline is refused wherever it is.
+
+    """
+
+    # Splitting before decoding keeps a character cut in half from spoiling any line but its own.
+    lines = raw.removeprefix(codecs.BOM_UTF8).split(b"\n")
+    records: list[dict[str, object]] = []
+    for line_no, raw_line in enumerate(lines, 1):
+        line = raw_line.removesuffix(b"\r")
+        if max_record_bytes is not None and len(line) > max_record_bytes:
+            raise CorruptSessionError(
+                f"Record at line {line_no} in {source} exceeds {max_record_bytes} bytes."
+            )
+        try:
+            text = line.decode("utf-8").strip()
+            if not text:
+                continue
+            loaded = json.loads(text)
+        except ValueError as exc:
+            if line_no < len(lines):
+                raise CorruptSessionError(
+                    f"Malformed JSON at line {line_no} in {source}: {exc}"
+                ) from exc
+            logger.warning("Dropped cut-off final line %d in %s", line_no, source)
+            break
+        if not isinstance(loaded, dict):
+            raise CorruptSessionError(
+                f"Expected JSON object at line {line_no} in {source}, got {type(loaded).__name__}."
+            )
+        if max_records is not None and len(records) >= max_records:
+            raise CorruptSessionError(
+                f"Record count in {source} exceeds {max_records} maximum records."
+            )
+        records.append(cast(dict[str, object], loaded))
+    return records
+
+
 def read_bounded_jsonl(
     path: Path,
     max_source_bytes: int = MAX_SOURCE_BYTES,
@@ -99,42 +181,19 @@ def read_bounded_jsonl(
 
     Raises
     ------
-    CorruptSessionError
-        When UTF-8 decoding, JSON object validation, or size/record limits fail.
+    None.
+
+
+    See Also
+    --------
+    parse_jsonl_records : Refuses malformed lines and drops a cut-off final one.
 
     """
 
     raw, digest = read_bounded_bytes(path, max_source_bytes=max_source_bytes)
-    try:
-        text = raw.decode("utf-8-sig", errors="strict")
-    except UnicodeDecodeError as exc:
-        raise CorruptSessionError(f"Invalid UTF-8 bytes in JSONL transcript: {path}") from exc
-
-    records: list[dict[str, object]] = []
-    for line_no, raw_line in enumerate(text.split("\n"), 1):
-        line = raw_line[:-1] if raw_line.endswith("\r") else raw_line
-        stripped = line.strip()
-        if not stripped:
-            continue
-        if len(line.encode("utf-8")) > max_record_bytes:
-            raise CorruptSessionError(
-                f"Record at line {line_no} in {path} exceeds {max_record_bytes} bytes."
-            )
-        if len(records) >= max_records:
-            raise CorruptSessionError(
-                f"Record count in {path} exceeds {max_records} maximum records."
-            )
-        try:
-            loaded = json.loads(stripped)
-        except json.JSONDecodeError as exc:
-            raise CorruptSessionError(
-                f"Malformed JSON at line {line_no} in {path}: {exc}"
-            ) from exc
-        if not isinstance(loaded, dict):
-            raise CorruptSessionError(
-                f"Expected JSON object at line {line_no} in {path}, got {type(loaded).__name__}."
-            )
-        records.append(cast(dict[str, object], loaded))
+    records = parse_jsonl_records(
+        raw, str(path), max_record_bytes=max_record_bytes, max_records=max_records
+    )
     return records, digest
 
 

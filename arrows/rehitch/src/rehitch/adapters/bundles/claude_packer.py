@@ -1,10 +1,9 @@
 import glob
 import json
 import uuid
-from collections.abc import Mapping
 from pathlib import Path
 
-from rehitch.adapters.filesystem import claude_project_slug, read_bounded_bytes
+from rehitch.adapters.filesystem import claude_project_slug, parse_jsonl_records, read_bounded_bytes
 from rehitch.adapters.harnesses.claude.memory_io import sync_claude_memory_file
 from rehitch.core.config import RehitchConfig
 from rehitch.domain.exceptions import CorruptSessionError
@@ -39,22 +38,8 @@ def _rewrite_claude_jsonl(
     target_session_id: str,
     effective_cwd: str,
 ) -> bytes:
-    try:
-        text = raw_bytes.decode("utf-8-sig", errors="strict")
-    except UnicodeDecodeError as exc:
-        raise CorruptSessionError(f"Invalid UTF-8 in bundled Claude transcript: {exc}") from exc
     out_lines: list[str] = []
-    for raw_line in text.split("\n"):
-        stripped = raw_line.rstrip("\r").strip()
-        if not stripped:
-            continue
-        try:
-            rec = json.loads(stripped)
-        except json.JSONDecodeError as exc:
-            raise CorruptSessionError(f"Malformed JSON in bundled Claude transcript: {exc}") from exc
-        if not isinstance(rec, Mapping):
-            raise CorruptSessionError("Expected JSON object line in bundled Claude transcript.")
-        updated = dict(rec)
+    for updated in parse_jsonl_records(raw_bytes, "bundled Claude transcript"):
         if "cwd" in updated or updated.get("type") in {"user", "assistant", "system"}:
             updated["cwd"] = effective_cwd
         if updated.get("sessionId") == old_session_id:

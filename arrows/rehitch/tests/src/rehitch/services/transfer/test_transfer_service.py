@@ -538,6 +538,55 @@ def test_transfer_service_cwd_override_with_explicit_id_and_utc_latest_sort(tmp_
     assert latest_path.endswith("newer222.json")
 
 
+def test_session_cut_off_mid_reply_reaches_every_other_harness_on_its_last_settled_turn(tmp_path: Path) -> None:
+    from rehitch.domain.schemas.events import InterruptedTurnEvent
+
+    adapters, _, archives = _seed_four_harness_env(tmp_path)
+    session_id = "aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa"
+    turns = [
+        ("user", "Fix the parser."),
+        ("assistant", [{"type": "text", "text": "Parser fixed."}]),
+        ("user", "Now add tests."),
+        ("assistant", [{"type": "text", "text": "HALF-WRITTEN-REPLY goes on"}]),
+    ]
+    raw = "\n".join(
+        json.dumps(
+            {
+                "type": role,
+                "uuid": f"r{idx}",
+                "parentUuid": f"r{idx - 1}" if idx else None,
+                "sessionId": session_id,
+                "cwd": "/workspace/demo",
+                "timestamp": f"2026-12-07T09:00:0{idx}.000Z",
+                "message": {"role": role, "content": content},
+            }
+        )
+        for idx, (role, content) in enumerate(turns)
+    )
+    source = tmp_path / "claude_home" / "projects" / "-workspace-demo" / f"{session_id}.jsonl"
+    source.write_text(raw[: raw.index(" goes on")], encoding="utf-8")
+    service = TransferService(
+        adapters=adapters,
+        config=RehitchConfig(),
+        journal_factory=lambda: FileTransactionJournal(archives),
+    )
+
+    for target in HARNESS_IDS:
+        if target == "claude":
+            continue
+        outcome = service.transfer(session_id, "claude", TransferOptions(target_harness=target))
+        assert outcome.verification.verified is True
+        assert outcome.counts.interrupted_events_trimmed == 1
+        assert b"HALF-WRITTEN-REPLY" not in Path(outcome.target_path).read_bytes()
+        written = adapters[target].read_session(outcome.target_path)
+        assert [ev.text for ev in written.events if isinstance(ev, (UserMessageEvent, AssistantMessageEvent))] == [
+            "Fix the parser.",
+            "Parser fixed.",
+        ]
+        (marker,) = [ev for ev in written.events if isinstance(ev, InterruptedTurnEvent)]
+        assert marker.partial_user_preview == "Now add tests."
+
+
 def _write_multi_compacted_claude_jsonl(claude_home: Path, session_id: str) -> Path:
     proj = claude_home / "projects" / "-workspace-compact-demo"
     proj.mkdir(parents=True, exist_ok=True)

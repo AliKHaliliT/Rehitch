@@ -298,3 +298,35 @@ def test_codex_boilerplate_nested_thread_spawn_subagents_and_scoped_memories(tmp
     assert 'cwd="/workspace/alpha"' in synced_text
     assert "Prefer strict typing in alpha." in synced_text
     assert synced_text.count("Notes for /workspace/alpha.") == 1
+
+
+def test_codex_rollouts_and_subagent_cut_off_mid_record_keep_their_complete_records(tmp_path: Path) -> None:
+    from rehitch.domain.schemas.events import AssistantMessageEvent
+
+    _, codex_home = _copy_fixtures(tmp_path)
+    day = codex_home / "sessions" / "2026" / "12" / "07"
+    rollout = day / "rollout-2026-12-07T10-00-00-22222222-2222-4222-8222-222222222222.jsonl"
+    lines = rollout.read_bytes().splitlines(keepends=True)
+    rollout.write_bytes(b"".join(lines[:12]) + lines[12][:100])
+    subagent = day / "rollout-2026-12-07T10-00-20-33333333-3333-4333-8333-333333333333.jsonl"
+    paginated = day / "rollout-2026-12-07T10-05-00-44444444-4444-4444-8444-444444444444.jsonl"
+    for path in (subagent, paginated):
+        path.write_bytes(path.read_bytes().rstrip()[:-12])
+    codex = CodexAdapter(codex_home=codex_home)
+
+    legacy = codex.read_session("22222222-2222-4222-8222-222222222222")
+    assert legacy.raw_record_count == 12
+    assert [ev.text for ev in legacy.events if isinstance(ev, (UserMessageEvent, AssistantMessageEvent))] == [
+        "Inspect build configuration and plan edits.",
+        "Plan created on 5.2 medium.",
+        "Finalize the rollout.",
+    ]
+    (run,) = [ev for ev in legacy.events if isinstance(ev, SubagentRunEvent)]
+    assert run.prompt == "Inspect CI pins"
+    assert [(step.tool_name, step.output_preview) for step in run.tool_steps] == [("read_file", "SHA pinned")]
+    assert run.status == "interrupted"
+
+    numbered = codex.read_session("44444444-4444-4444-8444-444444444444")
+    assert [ev.text for ev in numbered.events if isinstance(ev, (UserMessageEvent, AssistantMessageEvent))] == [
+        "Check paginated stream parsing."
+    ]

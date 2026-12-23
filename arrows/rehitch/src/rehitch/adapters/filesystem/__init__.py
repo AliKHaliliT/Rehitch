@@ -3,6 +3,7 @@ from rehitch.adapters.filesystem.jsonl_io import (
     MAX_RECORD_BYTES,
     MAX_RECORDS,
     MAX_SOURCE_BYTES,
+    parse_jsonl_records,
     read_bounded_bytes,
     read_bounded_jsonl,
     write_jsonl_atomic,

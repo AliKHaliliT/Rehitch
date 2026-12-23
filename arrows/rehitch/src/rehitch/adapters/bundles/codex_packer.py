@@ -5,7 +5,7 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 
-from rehitch.adapters.filesystem import read_bounded_bytes
+from rehitch.adapters.filesystem import parse_jsonl_records, read_bounded_bytes
 from rehitch.adapters.harnesses.codex.memory_io import sync_codex_memory_file
 from rehitch.adapters.harnesses.codex.subagent_reader import _peek_matches_parent
 from rehitch.core.config import RehitchConfig
@@ -83,22 +83,8 @@ def _rewrite_codex_jsonl(
     effective_cwd: str,
     parent_session_id: str | None = None,
 ) -> bytes:
-    try:
-        text = raw_bytes.decode("utf-8-sig", errors="strict")
-    except UnicodeDecodeError as exc:
-        raise CorruptSessionError(f"Invalid UTF-8 in bundled Codex rollout: {exc}") from exc
     out_lines: list[str] = []
-    for raw_line in text.split("\n"):
-        stripped = raw_line.rstrip("\r").strip()
-        if not stripped:
-            continue
-        try:
-            rec = json.loads(stripped)
-        except json.JSONDecodeError as exc:
-            raise CorruptSessionError(f"Malformed JSON in bundled Codex rollout: {exc}") from exc
-        if not isinstance(rec, Mapping):
-            raise CorruptSessionError("Expected JSON object line in bundled Codex rollout.")
-        updated = dict(rec)
+    for updated in parse_jsonl_records(raw_bytes, "bundled Codex rollout"):
         rtype = updated.get("type")
         payload = updated.get("payload")
         if rtype == "session_meta" and isinstance(payload, Mapping):

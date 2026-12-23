@@ -499,3 +499,33 @@ def test_claude_filters_local_command_wrappers_and_inherits_origin_model(tmp_pat
     ret_recs = [json.loads(line) for line in Path(ret_written.primary_path).read_text(encoding="utf-8").splitlines() if line.strip()]
     asst_models = [r["message"]["model"] for r in ret_recs if r.get("type") == "assistant"]
     assert asst_models == ["claude-sonnet-5-5", "claude-opus-5-5"]
+
+
+def test_claude_session_and_subagent_cut_off_mid_record_keep_their_complete_records(tmp_path: Path) -> None:
+    from rehitch.domain.schemas.events import UserMessageEvent
+
+    claude_home, _ = _copy_fixtures(tmp_path)
+    project = claude_home / "projects" / "-workspace-demo"
+    session_id = "11111111-1111-4111-8111-111111111111"
+    transcript = project / f"{session_id}.jsonl"
+    lines = transcript.read_bytes().splitlines(keepends=True)
+    transcript.write_bytes(b"".join(lines[:7]) + lines[7][:200])
+    subagent = project / session_id / "subagents" / "agent-sub01.jsonl"
+    subagent.write_bytes(subagent.read_bytes().rstrip()[:-12])
+    claude = ClaudeAdapter(claude_home=claude_home)
+
+    assert [listed.session_id for listed in claude.list_sessions()] == [session_id]
+    parsed = claude.read_session(session_id)
+
+    assert parsed.raw_record_count == 7
+    assert [ev.text for ev in parsed.events if isinstance(ev, UserMessageEvent)] == [
+        "Review the lock ordering and plan tests.",
+        "Now run tests with Opus.",
+    ]
+    assert [ev.text for ev in parsed.events if isinstance(ev, AssistantMessageEvent)] == [
+        "Inspected lock order via subagent."
+    ]
+    (run,) = [ev for ev in parsed.events if isinstance(ev, SubagentRunEvent)]
+    assert run.prompt == "Inspect auth subagent"
+    assert [(step.tool_name, step.output_preview) for step in run.tool_steps] == [("Grep", "2 matches in auth.py")]
+    assert "Auth locks verified" not in run.final_output

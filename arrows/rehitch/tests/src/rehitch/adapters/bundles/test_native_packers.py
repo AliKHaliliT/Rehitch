@@ -289,6 +289,100 @@ def test_codex_native_cross_machine_preserves_encrypted_content_and_subagents(tm
     assert Path(imp.target_path).is_relative_to(m2_codex / "sessions")
 
 
+@pytest.mark.parametrize(
+    ("session_id", "transcripts"),
+    [
+        pytest.param(
+            "11111111-1111-4111-8111-111111111111",
+            (
+                "claude/projects/-workspace-demo/11111111-1111-4111-8111-111111111111.jsonl",
+                "claude/projects/-workspace-demo/11111111-1111-4111-8111-111111111111/subagents/agent-sub01.jsonl",
+            ),
+            id="claude",
+        ),
+        pytest.param(
+            "22222222-2222-4222-8222-222222222222",
+            (
+                "codex/sessions/2026/12/07/rollout-2026-12-07T10-00-00-22222222-2222-4222-8222-222222222222.jsonl",
+                "codex/sessions/2026/12/07/rollout-2026-12-07T10-00-20-33333333-3333-4333-8333-333333333333.jsonl",
+            ),
+            id="codex",
+        ),
+    ],
+)
+def test_hybrid_bundle_of_a_session_and_subagent_cut_off_mid_record_imports_natively(
+    tmp_path: Path,
+    session_id: str,
+    transcripts: tuple[str, str],
+) -> None:
+    m1_engine, _, _, _, _, _ = _build_machine_engine(tmp_path / "m1", seed_fixtures=True)
+    m2_engine, _, _, _, _, _ = _build_machine_engine(tmp_path / "m2", seed_fixtures=False)
+    workspace = tmp_path / "m2-ws"
+    workspace.mkdir()
+    complete: list[int] = []
+    for relpath in transcripts:
+        transcript = tmp_path / "m1" / relpath
+        whole = transcript.read_bytes().rstrip()
+        transcript.write_bytes(whole[:-12])
+        complete.append(len(whole.splitlines()) - 1)
+
+    bundle = tmp_path / "cut-off.rehitch"
+    exported = m1_engine.export_session(session_id, str(bundle))
+    assert exported.mode == "hybrid"
+    assert exported.counts.subagent_runs_inlined == 1
+    imported = m2_engine.import_bundle(str(bundle), cwd_override=str(workspace))
+
+    assert imported.applied_mode == "native"
+    assert imported.verification.verified is True
+    restored = [imported.target_path, *(p for p in imported.sidecar_paths if p.endswith(".jsonl"))]
+    parsed = [[json.loads(line) for line in Path(p).read_bytes().splitlines()] for p in restored]
+    assert [len(records) for records in parsed] == complete
+
+
+@pytest.mark.parametrize(
+    ("packer_type", "source"),
+    [
+        pytest.param(ClaudeNativePacker, "bundled Claude transcript", id="claude"),
+        pytest.param(CodexNativePacker, "bundled Codex rollout", id="codex"),
+    ],
+)
+def test_native_import_refuses_a_malformed_line_and_names_the_bundled_transcript(
+    tmp_path: Path,
+    packer_type: type[ClaudeNativePacker | CodexNativePacker],
+    source: str,
+) -> None:
+    from rehitch.adapters.filesystem import FileTransactionJournal
+    from rehitch.domain.exceptions import CorruptSessionError
+    from rehitch.domain.schemas.bundles import ImportOptions, NativePayloadFile, NativeSessionPackage
+
+    packer = packer_type(tmp_path / "home")
+    package = NativeSessionPackage(
+        harness=packer.harness_id(),
+        session_id="s1",
+        files=(
+            NativePayloadFile(
+                arcname="native/primary.jsonl",
+                role="native_primary",
+                sidecar_kind="primary",
+                data=b'{"type":"user"}\n{"type":\n{"type":"user"}\n',
+            ),
+        ),
+    )
+    session = CanonicalSession(
+        session_id="s1",
+        source_harness=packer.harness_id(),
+        source_path="s1.jsonl",
+        source_sha256="a" * 64,
+        events=(),
+        raw_record_count=3,
+    )
+    journal = FileTransactionJournal(tmp_path / "archives")
+
+    with pytest.raises(CorruptSessionError, match=f"line 2 in {source}"):
+        packer.unpack_native(package, session, "/workspace/demo", ImportOptions(bundle_path="s1.rehitch"), journal)
+    assert not (tmp_path / "home").exists()
+
+
 def test_antigravity_native_cross_machine_preserves_checkpoint_brain_wal_and_guards_version(
     tmp_path: Path,
 ) -> None:

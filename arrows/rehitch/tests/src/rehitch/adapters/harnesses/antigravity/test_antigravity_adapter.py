@@ -979,3 +979,16 @@ def test_antigravity_checkpoint_step_reads_filters_compact_and_round_trips_nativ
     assert first_varint(cp_inner, 12) == cp_idx
     assert first_varint(cp_inner, 24) == 1
 
+
+def test_jetski_transcript_cut_off_mid_record_keeps_its_complete_records(tmp_path: Path) -> None:
+    cli_home, app_home, _ = _build_native_antigravity_store(tmp_path)
+    transcript = app_home / "brain" / CONV_ID / ".system_generated" / "logs" / "transcript.jsonl"
+    transcript.write_bytes(transcript.read_bytes().rstrip()[:-12])
+
+    parsed = AntigravityAdapter(antigravity_cli_home=cli_home, antigravity_home=app_home).read_session(str(transcript))
+
+    assert parsed.raw_record_count == 4
+    assert [ev.text for ev in parsed.events if isinstance(ev, AssistantMessageEvent)] == [
+        "Checking Jetski logs and delegating read-only research."
+    ]
+    assert [ev.tool_name for ev in parsed.events if isinstance(ev, ToolExchangeEvent)] == ["view_file"]
