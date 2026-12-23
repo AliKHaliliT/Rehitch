@@ -3,7 +3,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from rehitch.adapters.filesystem import (
-    normalize_cwd_path,
+    path_verdict,
     paths_match,
     read_bounded_bytes,
     read_text_to_extend,
@@ -20,7 +20,8 @@ _FENCED_BLOCK_RE = re.compile(
 )
 _QUOTED_CWD_RE = re.compile(r'\bcwd="([^"]+)"')
 _UNQUOTED_CWD_RE = re.compile(r"\bcwd=([^\s>]+)")
-_HEADING_RE = re.compile(r"^(#{2,3})\s+(.+)$")
+_HEADING_RE = re.compile(r"^(#{1,3})\s+(.+)$")
+_NO_HEADING = 7
 
 
 def _extract_fence_cwd(attrs: str) -> str | None:
@@ -33,42 +34,35 @@ def _extract_fence_cwd(attrs: str) -> str | None:
     return None
 
 
-def _split_markdown_sections(text: str) -> list[tuple[str, str]]:
-    lines = text.splitlines()
-    sections: list[tuple[str, list[str]]] = []
-    preamble: list[str] = []
-    curr_title: str | None = None
-    curr_lines: list[str] = []
-    for line in lines:
-        m = _HEADING_RE.match(line)
-        if m is not None:
-            if curr_title is not None:
-                sections.append((curr_title, curr_lines))
-            curr_title = m.group(2).strip()
-            curr_lines = [line]
-        elif curr_title is not None:
-            curr_lines.append(line)
-        else:
-            preamble.append(line)
-    if curr_title is not None:
-        sections.append((curr_title, curr_lines))
-    if not sections:
-        return [("MEMORY.md", text)] if text.strip() else []
-    result: list[tuple[str, str]] = []
-    preamble_text = "\n".join(preamble).strip()
-    if preamble_text:
-        result.append(("MEMORY.md", preamble_text))
-    for title, body_lines in sections:
-        body = "\n".join(body_lines).strip()
-        if body:
-            result.append((title, body))
-    return result
+def _split_markdown_sections(text: str) -> list[tuple[int, str, str]]:
+    sections: list[tuple[int, str, list[str]]] = [(_NO_HEADING, "MEMORY.md", [])]
+    in_code = False
+    for line in text.splitlines():
+        in_code ^= line.lstrip().startswith("```")
+        heading = None if in_code else _HEADING_RE.match(line)
+        if heading is not None:
+            sections.append((len(heading.group(1)), heading.group(2).strip(), []))
+        sections[-1][2].append(line)
+    return [(level, title, body) for level, title, lines in sections if (body := "\n".join(lines).strip())]
 
 
-def _section_matches_cwd(section_text: str, cwd: str) -> bool:
-    norm_cwd = normalize_cwd_path(cwd)
-    if cwd in section_text or (norm_cwd and norm_cwd in section_text):
-        return True
+def _sections_of_workspace(text: str, cwd: str) -> list[tuple[str, str]]:
+    matched: list[tuple[str, str]] = []
+    enclosing: list[tuple[int, bool | None]] = []
+    for level, title, body in _split_markdown_sections(text):
+        while enclosing and enclosing[-1][0] >= level:
+            enclosing.pop()
+        verdict = path_verdict(body, cwd)
+        if verdict is None and enclosing and enclosing[-1][1] is False:
+            # A section without a path is about the project that the heading above it names.
+            verdict = False
+        if verdict or (verdict is None and _names_folder(body, cwd)):
+            matched.append((title, body))
+        enclosing.append((level, verdict))
+    return matched
+
+
+def _names_folder(section_text: str, cwd: str) -> bool:
     repo_name = Path(cwd.rstrip("/\\")).name
     if len(repo_name) < 2:
         return False
@@ -122,10 +116,6 @@ def read_codex_memories(
     text = _FENCED_BLOCK_RE.sub("", decoded).strip()
     if not text:
         return []
-    sections = _split_markdown_sections(text)
-    matched = [(title, body) for title, body in sections if _section_matches_cwd(body, cwd)]
-    if not matched:
-        return []
     return [
         MemorySnapshotEvent(
             scope="project",
@@ -141,7 +131,7 @@ def read_codex_memories(
                 native_record_type="memory_markdown",
             ),
         )
-        for title, body in matched
+        for title, body in _sections_of_workspace(text, cwd)
     ]
 
 

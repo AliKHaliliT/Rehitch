@@ -1,8 +1,15 @@
 import json
+import os
 from collections.abc import Mapping
 from pathlib import Path
 
-from rehitch.adapters.filesystem import file_uri_to_path, normalize_cwd_path, read_bounded_bytes
+from rehitch.adapters.filesystem import (
+    file_uri_to_path,
+    is_absolute_anywhere,
+    names_project_place,
+    normalize_cwd_path,
+    read_bounded_bytes,
+)
 from rehitch.domain.exceptions import CorruptSessionError
 from rehitch.domain.schemas.memories import MemorySnapshotEvent
 from rehitch.domain.schemas.provenance import ProvenanceRef
@@ -15,21 +22,15 @@ def _path_segments_lower(path_str: str) -> tuple[str, ...]:
     return tuple(seg.lower() for seg in normalized.split("/") if seg)
 
 
-def _candidate_matches_cwd(candidate: str, cwd_norm: str, cwd_name: str) -> bool:
-    cand_norm = normalize_cwd_path(candidate)
-    if not cand_norm:
-        return False
-    if cand_norm == cwd_norm:
-        return True
-    if cand_norm.startswith(cwd_norm + "/") or cand_norm.startswith(cwd_norm + "\\"):
-        return True
-    if cwd_norm.startswith(cand_norm + "/") or cwd_norm.startswith(cand_norm + "\\"):
-        return True
-    if cwd_name and len(cwd_name) >= 3:
-        cand_segs = _path_segments_lower(cand_norm)
-        if cand_segs and cand_segs[-1] == cwd_name:
-            return True
-    return False
+def _place_matches_cwd(place: str, cwd_norm: str) -> bool:
+    place_norm = normalize_cwd_path(place)
+    if os.name == "nt":
+        place_norm, cwd_norm = place_norm.lower(), cwd_norm.lower()
+    return (
+        place_norm == cwd_norm
+        or place_norm.startswith((cwd_norm + "/", cwd_norm + "\\"))
+        or cwd_norm.startswith((place_norm + "/", place_norm + "\\"))
+    )
 
 
 def _reference_matches_cwd(meta: Mapping[str, object], cwd: str | None) -> bool:
@@ -43,6 +44,7 @@ def _reference_matches_cwd(meta: Mapping[str, object], cwd: str | None) -> bool:
     refs = meta.get("references")
     if not isinstance(refs, list):
         return False
+    candidates: list[str] = []
     for ref in refs:
         raw = ""
         if isinstance(ref, str):
@@ -51,10 +53,14 @@ def _reference_matches_cwd(meta: Mapping[str, object], cwd: str | None) -> bool:
             raw = str(ref.get("uri") or ref.get("value") or ref.get("path") or "").strip()
         if not raw:
             continue
-        candidate = file_uri_to_path(raw) if raw[:7].lower() == "file://" else raw
-        if _candidate_matches_cwd(candidate, cwd_norm, cwd_name):
-            return True
-    return False
+        candidates.append(file_uri_to_path(raw))
+    places = [candidate for candidate in candidates if is_absolute_anywhere(candidate)]
+    if any(_place_matches_cwd(place, cwd_norm) for place in places):
+        return True
+    # A path says which project is meant, so a folder name counts only when no reference has one.
+    if len(cwd_name) < 3 or any(names_project_place(place) for place in places):
+        return False
+    return any(_path_segments_lower(name)[-1:] == (cwd_name,) for name in candidates if name not in places)
 
 
 def _read_knowledge_entry(

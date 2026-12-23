@@ -73,7 +73,7 @@ rehitch/
 │       ├── adapters/           # Concrete IO and harness implementations
 │       │   ├── bundles/        # Verified ZIP archive store, git/workspace resolver, and 4 native packers
 │       │   ├── catalog/        # Incremental SQLite metadata store without message bodies
-│       │   ├── filesystem/     # 3-OS path resolution, safe file names, program lookup, atomic transaction journal, bounded JSONL IO
+│       │   ├── filesystem/     # 3-OS path resolution, safe file names, paths mentioned in notes, program lookup, atomic transaction journal, bounded JSONL IO
 │       │   ├── harnesses/
 │       │   │   ├── antigravity/ # Protobuf wire codec, SQLite WAL reader/installer, brain and knowledge IO
 │       │   │   ├── claude/     # UUID graph walker, subagent, task-list/plan, memory, reader and writer

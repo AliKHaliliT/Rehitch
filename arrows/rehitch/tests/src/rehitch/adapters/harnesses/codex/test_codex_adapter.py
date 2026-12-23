@@ -350,3 +350,40 @@ def test_codex_memory_fence_encodes_for_a_folder_with_an_undecodable_name(tmp_pa
 
     assert written is not None
     assert 'cwd="/workspace-\ufffd"' in Path(written).read_text(encoding="utf-8")
+
+
+def test_codex_memories_of_a_project_with_the_same_folder_name_stay_out(tmp_path: Path) -> None:
+    from rehitch.adapters.harnesses.codex.memory_io import read_codex_memories
+
+    (tmp_path / "memories").mkdir()
+    (tmp_path / "memories" / "MEMORY.md").write_text(
+        """# Task Group: api of client A
+applies_to: cwd=/work/client-a/api
+
+## Task 1: api login of A
+
+### keywords
+- api, token of A
+
+# Task Group: api of client B
+applies_to: cwd=/work/client-b/api
+
+## Task 1: api login of B
+
+```sh
+# run the api of B
+make api
+```
+
+## Task 2: queue
+Nothing here says where it belongs.
+
+# General
+Every api returns JSON.
+""",
+        encoding="utf-8",
+    )
+    carried = read_codex_memories(tmp_path, "/work/client-b/api", "s1")
+    assert [mem.title for mem in carried] == ["Task Group: api of client B", "Task 1: api login of B", "General"]
+    assert "make api" in carried[1].content
+    assert not [mem for mem in carried if "of A" in mem.content]

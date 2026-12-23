@@ -1172,3 +1172,43 @@ def test_attachment_marker_encodes_when_the_store_folder_has_an_undecodable_name
     _, marker = stage_attachment(image, 0, Path("/store-\udce9/attachments"))
 
     assert "store-\ufffd" in marker
+
+
+@pytest.mark.parametrize(
+    ("references", "belongs"),
+    [
+        (["file:///work/client-b/api/src/main.py"], True),
+        (["/work/client-b"], True),
+        (["/work/client-a/api", "/work/client-b/api"], True),
+        (["api"], True),
+        (["https://github.com/client-b/api"], True),
+        (["api", "/home/me/.gemini/antigravity/brain/x/task.md"], True),
+        (["/work/client-a/api"], False),
+        (["api", "file:///work/client-a/web/index.ts"], False),
+        (["file:///D:/work/client-a/api"], False),
+        (["src/main.py"], False),
+        (["/usr/share/api"], False),
+    ],
+)
+def test_antigravity_knowledge_of_a_project_with_the_same_folder_name_stays_out(
+    tmp_path: Path, references: list[str], belongs: bool
+) -> None:
+    from rehitch.adapters.harnesses.antigravity.knowledge_reader import read_knowledge_memories
+
+    entry = tmp_path / "knowledge" / "note"
+    entry.mkdir(parents=True)
+    (entry / "metadata.json").write_text(
+        json.dumps({"title": "Note", "summary": "Text", "references": [{"uri": ref} for ref in references]}),
+        encoding="utf-8",
+    )
+    assert bool(read_knowledge_memories(tmp_path, "/work/client-b/api", CONV_ID)) is belongs
+
+
+def test_antigravity_knowledge_reaches_a_workspace_inside_a_system_folder(tmp_path: Path) -> None:
+    from rehitch.adapters.harnesses.antigravity.knowledge_reader import read_knowledge_memories
+
+    entry = tmp_path / "knowledge" / "note"
+    entry.mkdir(parents=True)
+    meta = {"title": "Note", "summary": "Text", "references": ["/usr/src/app/main.py"]}
+    (entry / "metadata.json").write_text(json.dumps(meta), encoding="utf-8")
+    assert read_knowledge_memories(tmp_path, "/usr/src/app", CONV_ID)
