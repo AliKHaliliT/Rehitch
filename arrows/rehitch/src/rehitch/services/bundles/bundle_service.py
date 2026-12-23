@@ -69,6 +69,14 @@ def _strip_memories(session: CanonicalSession) -> CanonicalSession:
     return session.model_copy(update={"events": filtered})
 
 
+def _holds_transferred_memories(session: CanonicalSession) -> bool:
+    # A memory read from the harness's own files names this session, and one that a transfer put into it names another.
+    return any(
+        isinstance(ev, MemorySnapshotEvent) and ev.provenance.source_session_id != session.session_id
+        for ev in session.events
+    )
+
+
 def _clean_texts(events: tuple[TimelineEvent, ...], *, is_user: bool) -> list[str]:
     texts: list[str] = []
     target_cls = UserMessageEvent if is_user else AssistantMessageEvent
@@ -470,6 +478,9 @@ class BundleService:
             working_session, trimmed_count = raw_session, 0
         if not options.include_memories:
             working_session = _strip_memories(working_session)
+            if _holds_transferred_memories(raw_session):
+                # The raw transcript would still show them.
+                options = options.model_copy(update={"include_native": False})
 
         native_pkg = self._select_native_package(resolved_path, working_session, options, trimmed_count)
         mode: BundleMode = "hybrid" if native_pkg is not None else "canonical"

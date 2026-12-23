@@ -541,12 +541,51 @@ def test_bundle_with_memories_its_manifest_denies_is_refused_with_nothing_writte
 
 
 @pytest.mark.parametrize("harness", HARNESS_IDS)
+def test_export_without_memories_holds_none_that_an_earlier_transfer_put_into_the_session(
+    tmp_path: Path, harness: HarnessId
+) -> None:
+    engine, claude_home, *_ = _build_machine_engine(tmp_path / "m1", seed_fixtures=True)
+    note = "The vault code is kept here."
+    memory_folder = claude_home / "projects" / "-workspace-demo" / "memory"
+    (memory_folder / "private.md").write_text(note, encoding="utf-8")
+    session_id = CLAUDE_ID
+    for stop in ("codex", "claude") if harness == "claude" else (harness,):
+        session_id = engine.transfer(session_id, stop, cwd_override=_workspace(tmp_path)).target_session_id
+    bundle = tmp_path / "without.rehitch"
+    for include_memories in (True, False):
+        exported = engine.export_session(
+            session_id, str(bundle), source_harness=harness, include_memories=include_memories, overwrite=True
+        )
+        with zipfile.ZipFile(bundle) as archive:
+            holding = [name for name in archive.namelist() if note.encode() in archive.read(name)]
+            marked = [name for name in archive.namelist() if b"memory_snapshot" in archive.read(name)]
+        assert exported.mode == ("hybrid" if include_memories else "canonical")
+        assert (bool(holding), bool(marked)) == (include_memories, include_memories)
+
+
+def test_antigravity_export_without_memories_leaves_the_memory_file_of_the_brain_folder_behind(tmp_path: Path) -> None:
+    engine, _, _, _, agy_app, _ = _build_machine_engine(tmp_path / "m1", seed_fixtures=True)
+    session_id = engine.transfer(OPENCODE_ID, "antigravity", cwd_override=_workspace(tmp_path)).target_session_id
+    brain = agy_app / "brain" / session_id
+    brain.mkdir(parents=True, exist_ok=True)
+    (brain / "imported_memories.md").write_text("A private note.", encoding="utf-8")
+    (brain / "walkthrough.md").write_text("What was done.", encoding="utf-8")
+    bundle = tmp_path / "without.rehitch"
+    exported = engine.export_session(session_id, str(bundle), source_harness="antigravity", include_memories=False)
+    assert exported.mode == "hybrid"
+    with zipfile.ZipFile(bundle) as archive:
+        brain_files = {Path(name).name for name in archive.namelist() if "/brain/" in name}
+    assert "walkthrough.md" in brain_files
+    assert "imported_memories.md" not in brain_files
+
+
+@pytest.mark.parametrize("harness", HARNESS_IDS)
 def test_bundle_exported_without_memories_still_imports_when_a_sync_is_asked_for(
     tmp_path: Path, harness: HarnessId
 ) -> None:
     source, *_ = _build_machine_engine(tmp_path / "m1", seed_fixtures=True)
     session_id = {"claude": CLAUDE_ID, "codex": CODEX_ID, "opencode": OPENCODE_ID}.get(harness) or source.transfer(
-        CLAUDE_ID, "antigravity", cwd_override=_workspace(tmp_path)
+        OPENCODE_ID, "antigravity", cwd_override=_workspace(tmp_path)
     ).target_session_id
     bundle = tmp_path / "without.rehitch"
     source.export_session(session_id, str(bundle), source_harness=harness, include_memories=False)

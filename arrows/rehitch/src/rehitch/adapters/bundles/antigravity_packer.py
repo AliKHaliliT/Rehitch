@@ -403,7 +403,8 @@ class AntigravityNativePacker(INativeSessionPacker):
         session : CanonicalSession
             Loaded canonical session supplying identifier and metadata fallbacks.
         include_memories : bool
-            Memory flag (global knowledge items travel in canonical events to keep shared stores isolated).
+            Whether the memory file of the session's brain folder is captured (global knowledge items travel
+            in canonical events to keep shared stores isolated).
 
 
         Returns
@@ -419,7 +420,6 @@ class AntigravityNativePacker(INativeSessionPacker):
 
         """
 
-        del include_memories
         db_path = Path(source_path)
         if db_path.suffix != ".db":
             return None
@@ -458,7 +458,8 @@ class AntigravityNativePacker(INativeSessionPacker):
                 data=json.dumps(summary_meta, ensure_ascii=False, indent=2).encode("utf-8"),
             ),
         ]
-        files.extend(_collect_brain_files(self._app_home, session.session_id, self._config.max_source_bytes))
+        brain_files = _collect_brain_files(self._app_home, session.session_id, self._config.max_source_bytes)
+        files.extend(item for item in brain_files if include_memories or item.relpath != IMPORTED_MEMORIES_FILE)
         return NativeSessionPackage(
             harness="antigravity",
             session_id=session.session_id,
