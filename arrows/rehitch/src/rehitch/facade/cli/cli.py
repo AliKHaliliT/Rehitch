@@ -1,4 +1,5 @@
 import argparse
+import io
 import os
 import shlex
 import shutil
@@ -34,6 +35,13 @@ from rehitch.facade.schemas import ImportReport, SessionSummaryReport, TransferR
 PickerFn = Callable[[Sequence[SessionSummaryReport], str | None], tuple[SessionSummaryReport, HarnessId] | None]
 WorkspacePromptFn = Callable[[str | None, str, str | None, str | None, str], tuple[str, bool] | None]
 LauncherFn = Callable[[str], int]
+
+
+def _speak_utf8() -> None:
+    # Session text rarely fits a Windows code page, and whoever reads the pipe expects UTF-8 JSON.
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, io.TextIOWrapper):
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")
 
 
 def _split_step_tokens(step: str) -> list[str]:
@@ -415,6 +423,7 @@ def main(
 
     """
 
+    _speak_utf8()
     try:
         args = parse_args(argv)
     except SystemExit as exc:

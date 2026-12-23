@@ -1,5 +1,7 @@
+import io
 import json
 import shutil
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 import pytest
@@ -613,3 +615,22 @@ def test_cli_export_inspect_and_import_with_workspace_recovery(
     assert cross_imp["verification"]["verified"] is True
 
 
+def test_cli_prints_utf8_when_the_machine_encoding_cannot_hold_the_text(tmp_path: Path) -> None:
+    # A pipe on Windows defaults to a code page such as cp1252, which has no rocket and no arrow.
+    engine = _build_cli_engine(tmp_path)
+    session_id = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+    title = "Ship it \U0001f680 \u2192 done"
+    record = {"type": "user", "uuid": "u1", "sessionId": session_id, "message": {"role": "user", "content": title}}
+    transcript = tmp_path / "claude" / "projects" / "-workspace-demo" / f"{session_id}.jsonl"
+    transcript.write_text(json.dumps(record) + "\n", encoding="utf-8")
+    printed, complained = io.BytesIO(), io.BytesIO()
+    out, err = io.TextIOWrapper(printed, encoding="cp1252"), io.TextIOWrapper(complained, encoding="cp1252")
+
+    with redirect_stdout(out), redirect_stderr(err):
+        assert cli_main(["list", "--json"], engine=engine) == 0
+        assert cli_main(["inspect", "missing-\U0001f680"], engine=engine) == 1
+    out.flush()
+    err.flush()
+
+    assert title in [row["title"] for row in json.loads(printed.getvalue().decode("utf-8"))]
+    assert "missing-\U0001f680" in complained.getvalue().decode("utf-8")
