@@ -1,4 +1,5 @@
 import io
+import json
 import zipfile
 from hashlib import sha256
 from pathlib import Path
@@ -280,6 +281,73 @@ def test_zip_bundle_store_rejects_tampered_sha256_missing_or_extra_entries(tmp_p
         zout.writestr("native/extra.txt", b"surprise")
     with pytest.raises(CorruptSessionError, match="disagree with manifest"):
         store.read_bundle(str(smuggled))
+
+
+def _write_travelled_bundle(tmp_path: Path) -> Path:
+    session = _sample_session()
+    package = _package_with_plan(session, "native/claude/plans/plan.md", "plan.md")
+    path = tmp_path / "travelled.rehitch"
+    ZipBundleArchiveStore().write_bundle(
+        str(path), _build_manifest(session, package), session, package, FileTransactionJournal(tmp_path)
+    )
+    return path
+
+
+def test_a_flipped_bit_is_refused_or_changes_nothing(tmp_path: Path) -> None:
+    path, store = _write_travelled_bundle(tmp_path), ZipBundleArchiveStore()
+    intact, expected = path.read_bytes(), store.read_bundle(str(path))
+    refused, flips = 0, range(0, len(intact), 3)
+    for at in flips:
+        path.write_bytes(intact[:at] + bytes([intact[at] ^ 1 << at % 8]) + intact[at + 1 :])
+        try:
+            assert store.read_bundle(str(path)) == expected
+        except CorruptSessionError:
+            refused += 1
+    assert refused > len(flips) / 2
+
+
+@pytest.mark.parametrize(
+    ("record", "offset"),
+    [
+        pytest.param(b"PK\x01\x02", 6, id="an entry that asks for a newer ZIP version"),
+        pytest.param(b"PK\x05\x06", 19, id="a directory that starts elsewhere"),
+    ],
+)
+def test_damage_in_the_archive_directory_is_refused(tmp_path: Path, record: bytes, offset: int) -> None:
+    path = _write_travelled_bundle(tmp_path)
+    raw = bytearray(path.read_bytes())
+    raw[raw.index(record) + offset] |= 64
+    path.write_bytes(raw)
+    with pytest.raises(CorruptSessionError):
+        ZipBundleArchiveStore().read_bundle(str(path))
+
+
+@pytest.mark.parametrize("method", [zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA, zipfile.ZIP_ZSTANDARD, "encrypted"])
+def test_entry_packed_in_a_way_no_export_uses_is_refused_unread(tmp_path: Path, method: int | str) -> None:
+    session = _sample_session()
+    path = tmp_path / "odd.rehitch"
+    packing = method if isinstance(method, int) else zipfile.ZIP_STORED
+    with zipfile.ZipFile(path, "w", compression=packing) as zf:
+        zf.writestr(MANIFEST_ENTRY_NAME, _build_manifest(session, None).model_dump_json())
+        zf.writestr(CANONICAL_ENTRY_NAME, serialize_canonical_session(session))
+    if method == "encrypted":
+        raw = bytearray(path.read_bytes())
+        raw[raw.index(b"PK\x01\x02") + 8] |= 1
+        path.write_bytes(raw)
+    for read in (ZipBundleArchiveStore().read_manifest, ZipBundleArchiveStore().read_bundle):
+        with pytest.raises(CorruptSessionError, match="packed in a way"):
+            read(str(path))
+
+
+def test_a_flood_of_invalid_values_is_reported_in_one_line(tmp_path: Path) -> None:
+    session = _sample_session()
+    manifest = json.loads(_build_manifest(session, None).model_dump_json())
+    path = tmp_path / "flood.rehitch"
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr(MANIFEST_ENTRY_NAME, json.dumps({**manifest, "entries": [0] * 5_000}))
+    with pytest.raises(CorruptSessionError, match="Invalid bundle manifest: 5000 values") as refused:
+        ZipBundleArchiveStore().read_manifest(str(path))
+    assert len(str(refused.value)) < 200
 
 
 def test_zip_bundle_store_refuses_zip_slip_traversal_symlinks_and_zip_bombs(tmp_path: Path) -> None:

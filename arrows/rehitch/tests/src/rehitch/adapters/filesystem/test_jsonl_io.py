@@ -1,5 +1,7 @@
 import codecs
 import json
+import os
+import tracemalloc
 from pathlib import Path
 
 import pytest
@@ -134,6 +136,33 @@ def test_limits_admit_a_transcript_at_each_bound_and_refuse_it_one_past(tmp_path
         read_bounded_jsonl(path, max_record_bytes=len(b'{"n":1}') - 1)
     with pytest.raises(CorruptSessionError):
         read_bounded_jsonl(path, max_records=1)
+
+
+class _FileMeasuredEarly(type(Path())):  # type: ignore[misc]
+    def stat(self, *, follow_symlinks: bool = True) -> os.stat_result:
+        now = super().stat(follow_symlinks=follow_symlinks)
+        return os.stat_result((*now[:6], 3, *now[7:10]))
+
+
+def test_file_that_grew_since_it_was_measured_is_read_whole_up_to_the_limit(tmp_path: Path) -> None:
+    path = _FileMeasuredEarly(tmp_path / "growing.jsonl")
+    path.write_bytes(b"0123456789")
+    assert path.stat().st_size == 3
+    assert read_bounded_bytes(path, max_source_bytes=10)[0] == b"0123456789"
+    with pytest.raises(CorruptSessionError, match="grew beyond"):
+        read_bounded_bytes(path, max_source_bytes=9)
+
+
+def test_small_file_is_read_without_reserving_the_whole_limit(tmp_path: Path) -> None:
+    path = tmp_path / "small.md"
+    path.write_bytes(b"note")
+    tracemalloc.start()
+    try:
+        read_bounded_bytes(path, max_source_bytes=268_435_456)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    assert peak < 1_000_000
 
 
 def test_cut_off_final_line_is_no_record_but_still_obeys_the_byte_limits(tmp_path: Path) -> None:

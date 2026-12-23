@@ -61,7 +61,10 @@ def read_bounded_bytes(
                 f"Source file exceeds maximum size ({size} > {max_source_bytes}): {path}"
             )
         with path.open("rb") as handle:
-            raw = handle.read(max_source_bytes + 1)
+            # A read reserves what it asks for, so asking for the limit would take that much for every small file.
+            raw = handle.read(size + 1)
+            if len(raw) > size:
+                raw += handle.read(max_source_bytes + 1 - len(raw))
     except OSError as exc:
         raise CorruptSessionError(f"Unable to read session source file {path}: {exc}") from exc
     if len(raw) > max_source_bytes:

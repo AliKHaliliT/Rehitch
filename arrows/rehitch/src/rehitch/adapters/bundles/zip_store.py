@@ -1,5 +1,6 @@
 import io
 import zipfile
+import zlib
 from collections.abc import Sequence
 from hashlib import sha256
 from pathlib import Path
@@ -26,6 +27,17 @@ _MAX_ARCHIVE_ENTRIES = 10_000
 _MAX_MANIFEST_BYTES = 16_777_216
 _UNIX_MODE_MASK = 0o170000
 _UNIX_SYMLINK_MODE = 0o120000
+_ENCRYPTED_FLAG = 0x1
+_MAX_LISTED_ERRORS = 20
+# What zipfile and zlib raise for an archive with flipped, missing, or foreign bytes.
+_ZIP_DAMAGE = (zipfile.BadZipFile, zlib.error, NotImplementedError, ValueError)
+
+
+def _describe_invalid(exc: UnicodeDecodeError | ValidationError) -> str:
+    # pydantic lists every error with its input, so a bundle of a few kilobytes could print hundreds of megabytes.
+    if isinstance(exc, ValidationError) and exc.error_count() > _MAX_LISTED_ERRORS:
+        return f"{exc.error_count()} values do not fit the format"
+    return str(exc)
 
 
 def _validate_arcname(arcname: str) -> None:
@@ -56,8 +68,13 @@ def _read_bounded_member(
         raise CorruptSessionError(
             f"Archive entry '{info.filename}' exceeds size bound ({info.file_size} > {max_bytes})."
         )
-    with zf.open(info, "r") as handle:
-        data = handle.read(max_bytes + 1)
+    try:
+        with zf.open(info, "r") as handle:
+            data = handle.read(max_bytes + 1)
+    except _ZIP_DAMAGE as exc:
+        raise CorruptSessionError(
+            f"Archive entry '{info.filename}' is damaged ({exc}). Copy the bundle again or export it once more."
+        ) from exc
     if len(data) > max_bytes:
         raise CorruptSessionError(
             f"Archive entry '{info.filename}' decompressed beyond {max_bytes} bytes."
@@ -85,6 +102,8 @@ def _validate_archive_structure(
         _validate_arcname(raw_name)
         if _is_zip_symlink(info):
             raise CorruptSessionError(f"Refusing symlink archive member: {info.filename}")
+        if info.compress_type not in {zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED} or info.flag_bits & _ENCRYPTED_FLAG:
+            raise CorruptSessionError(f"Archive entry '{info.filename}' is packed in a way no export uses.")
         if info.is_dir():
             continue
         if info.filename in by_name:
@@ -130,7 +149,7 @@ def _parse_manifest_from_zip(
     try:
         manifest = BundleManifest.model_validate_json(raw_manifest.decode("utf-8"))
     except (UnicodeDecodeError, ValidationError) as exc:
-        raise CorruptSessionError(f"Invalid bundle manifest: {exc}") from exc
+        raise CorruptSessionError(f"Invalid bundle manifest: {_describe_invalid(exc)}") from exc
     _validate_entry_paths(manifest.entries)
     return manifest
 
@@ -293,7 +312,7 @@ class ZipBundleArchiveStore(IBundleArchiveStore):
         )
         try:
             zf = zipfile.ZipFile(io.BytesIO(raw_bytes), mode="r")
-        except zipfile.BadZipFile as exc:
+        except _ZIP_DAMAGE as exc:
             raise CorruptSessionError(f"Not a valid `.rehitch` ZIP archive: {path}") from exc
         try:
             by_name = _validate_archive_structure(zf, self._max_total_bytes)
@@ -386,7 +405,7 @@ class ZipBundleArchiveStore(IBundleArchiveStore):
         try:
             canonical = CanonicalSession.model_validate_json(raw_canonical.decode("utf-8"))
         except (UnicodeDecodeError, ValidationError) as exc:
-            raise CorruptSessionError(f"Invalid canonical session in bundle: {exc}") from exc
+            raise CorruptSessionError(f"Invalid canonical session in bundle: {_describe_invalid(exc)}") from exc
 
         native_pkg = _assemble_native_package(manifest, entry_bytes)
         return manifest, canonical, native_pkg
