@@ -3,6 +3,7 @@ from collections.abc import Mapping, Sequence
 
 from pydantic import BaseModel
 
+from rehitch.facade.cli.plain_text import plain_json, plain_line
 from rehitch.facade.schemas import (
     BundleInspectReport,
     ExportReport,
@@ -13,6 +14,20 @@ from rehitch.facade.schemas import (
     SkillInitReport,
     TransferReport,
 )
+
+
+def _with_plain_text(value: object) -> object:
+    if isinstance(value, str):
+        return plain_line(value)
+    if isinstance(value, dict):
+        return {key: _with_plain_text(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_with_plain_text(item) for item in value]
+    return value
+
+
+def _printable[ReportT: BaseModel](report: ReportT) -> ReportT:
+    return type(report).model_validate(_with_plain_text(report.model_dump()))
 
 
 def _one_line(text: str | None, fallback: str) -> str:
@@ -51,7 +66,7 @@ def to_json(payload: BaseModel | Sequence[BaseModel] | Mapping[str, object]) -> 
         data = dict(payload)
     else:
         data = [item.model_dump(mode="json") for item in payload]
-    return json.dumps(data, ensure_ascii=False, indent=2)
+    return plain_json(json.dumps(data, ensure_ascii=False, indent=2))
 
 
 def format_providers(reports: Sequence[ProviderStatusReport]) -> str:
@@ -81,7 +96,7 @@ def format_providers(reports: Sequence[ProviderStatusReport]) -> str:
 
     lines = [
         f"{r.harness:12s} {'OK' if r.installed else '--':2s}  {r.detail:24s}  {r.store_path}"
-        for r in reports
+        for r in map(_printable, reports)
     ]
     return "\n".join(lines)
 
@@ -116,7 +131,7 @@ def format_sessions(reports: Sequence[SessionSummaryReport]) -> str:
     lines = [
         f"[{r.harness:11s}] {r.session_id[:16]}  {(r.updated_at or ''):24s}  "
         f"{(r.primary_model or '-'):20s}  {_one_line(r.title, '(untitled)')}  ({r.cwd or 'no cwd'})"
-        for r in reports
+        for r in map(_printable, reports)
     ]
     return "\n".join(lines)
 
@@ -146,6 +161,7 @@ def format_inspect(report: SessionInspectReport) -> str:
 
     """
 
+    report = _printable(report)
     lines = [
         f"Session:   {report.session_id} ({report.harness})",
         f"Title:     {_one_line(report.title, '(untitled)')}",
@@ -191,6 +207,7 @@ def format_transfer(report: TransferReport) -> str:
 
     """
 
+    report = _printable(report)
     mode = "Dry run verified" if report.dry_run else "Verified transfer"
     c = report.counts
     lines = [
@@ -232,7 +249,7 @@ def format_skill_init(report: SkillInitReport) -> str:
 
     """
 
-    return "\n".join(f"{a.harness:12s} {a.status:18s} {a.path}" for a in report.actions)
+    return "\n".join(f"{a.harness:12s} {a.status:18s} {a.path}" for a in _printable(report).actions)
 
 
 def format_bundle_inspect(report: BundleInspectReport) -> str:
@@ -260,6 +277,7 @@ def format_bundle_inspect(report: BundleInspectReport) -> str:
 
     """
 
+    report = _printable(report)
     lines = [
         f"Bundle:    {report.bundle_path} (v{report.schema_version}, mode={report.mode})",
         f"Source:    {report.source_harness} ({report.source_session_id}) on {report.source_os}",
@@ -313,6 +331,7 @@ def format_export(report: ExportReport) -> str:
 
     """
 
+    report = _printable(report)
     mode_label = "Dry run export" if report.dry_run else "Exported bundle"
     c = report.counts
     lines = [
@@ -360,6 +379,7 @@ def format_import(report: ImportReport) -> str:
 
     """
 
+    report = _printable(report)
     mode_label = "Dry run import" if report.dry_run else "Verified import"
     c = report.counts
     remap_note = " (remapped)" if report.cwd_remapped else ""

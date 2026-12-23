@@ -55,7 +55,7 @@ rehitch/
 │       ├── core/               # Package-wide infrastructure
 │       │   ├── config/         # Frozen RehitchConfig bounds and default harness token budgets
 │       │   ├── logging/        # Namespaced logger helpers without global handlers
-│       │   ├── paths/          # Text-only test for a path that leaves the local disk
+│       │   ├── paths/          # Text-only tests for a path that is absolute or leaves the local disk
 │       │   └── plugins/        # Fault-isolated entry-point discovery
 │       │
 │       ├── domain/             # Absolute source of truth (no IO frameworks)
@@ -83,7 +83,7 @@ rehitch/
 │       │   └── skills/         # Sentinel-guarded `/rehitch` `SKILL.md` multi-harness installer
 │       │
 │       └── facade/             # Public surface: what an embedding caller or CLI user touches
-│           ├── cli/            # Argument parser, questionary picker, presenter, and CLI entry point
+│           ├── cli/            # Argument parser, questionary picker, presenter, plain-text output, and CLI entry point
 │           ├── engine/         # Guarded RehitchEngineBuilder and synchronous RehitchEngine SDK
 │           ├── schemas/        # Immutable public report models
 │           └── translators/    # Pure domain-to-facade boundary translators (outbound only)

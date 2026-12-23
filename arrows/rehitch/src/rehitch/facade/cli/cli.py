@@ -18,6 +18,7 @@ from rehitch.domain.exceptions import (
 from rehitch.domain.schemas.provenance import HarnessId
 from rehitch.facade.cli.parser import parse_args
 from rehitch.facade.cli.picker import prompt_import_workspace, select_transfer_interactively
+from rehitch.facade.cli.plain_text import plain_line
 from rehitch.facade.cli.presenter import (
     format_bundle_inspect,
     format_export,
@@ -445,16 +446,16 @@ def main(
             active_engine = builder.build()
         return _dispatch_command(args, active_engine, picker, launcher, workspace_prompt, is_tty)
     except AmbiguousSessionError as exc:
-        print(f"error: {exc}", file=sys.stderr)
+        print(f"error: {plain_line(str(exc))}", file=sys.stderr)
         for cand in exc.candidates:
-            print(f"  - {cand}", file=sys.stderr)
+            print(f"  - {plain_line(str(cand))}", file=sys.stderr)
         return exc.exit_code
     except RehitchError as exc:
-        print(f"error: {exc}", file=sys.stderr)
+        print(f"error: {plain_line(str(exc))}", file=sys.stderr)
         return exc.exit_code
     except KeyboardInterrupt:
         print("Interrupted.", file=sys.stderr)
         return 130
     except OSError as exc:
-        print(f"error: {exc}", file=sys.stderr)
+        print(f"error: {plain_line(str(exc))}", file=sys.stderr)
         return 1

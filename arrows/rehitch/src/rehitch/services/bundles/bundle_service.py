@@ -4,7 +4,7 @@ from hashlib import sha256
 from typing import Literal
 
 from rehitch.core.config import RehitchConfig
-from rehitch.core.paths import names_network_path
+from rehitch.core.paths import is_absolute_path, names_network_path
 from rehitch.domain.exceptions import (
     RehitchError,
     SessionNotFoundError,
@@ -551,10 +551,14 @@ class BundleService:
             remapped = not self._workspace_resolver.paths_match(effective, manifest.source_cwd)
             return effective, remapped
 
-        source_cwd = manifest.source_cwd or ""
-        is_network = names_network_path(source_cwd, self._workspace_resolver.current_os())
-        if source_cwd and not is_network and self._workspace_resolver.directory_exists(source_cwd):
-            return source_cwd, False
+        source_cwd, os_id = manifest.source_cwd or "", self._workspace_resolver.current_os()
+        is_network = names_network_path(source_cwd, os_id)
+        if (
+            is_absolute_path(source_cwd, os_id)
+            and not is_network
+            and self._workspace_resolver.directory_exists(source_cwd)
+        ):
+            return self._workspace_resolver.normalize_path(source_cwd), False
 
         raise WorkspaceResolutionError(
             _unbound_workspace_message(manifest, is_network=is_network),

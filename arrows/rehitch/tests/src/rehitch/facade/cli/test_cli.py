@@ -1,6 +1,8 @@
 import io
 import json
+import os
 import shutil
+import zipfile
 from contextlib import chdir, redirect_stderr, redirect_stdout
 from pathlib import Path
 
@@ -115,6 +117,40 @@ def _build_cli_engine(tmp_path: Path, custom_adapter: IHarnessAdapter | None = N
     if custom_adapter is not None:
         builder.with_adapter(custom_adapter)
     return builder.build()
+
+
+def _run_cli(argv: list[str], engine: RehitchEngine) -> list[str]:
+    printed = io.StringIO()
+    with redirect_stdout(printed), redirect_stderr(printed):
+        cli_main(argv, engine=engine, is_tty=False)
+    return printed.getvalue().split("\n")
+
+
+@pytest.mark.parametrize("workspace_exists", [True, False])
+def test_text_from_a_bundle_cannot_add_a_line_or_hide_one(tmp_path: Path, workspace_exists: bool) -> None:
+    engine, workspace = _build_cli_engine(tmp_path / "home"), tmp_path / "workspace"
+    workspace.mkdir()
+    plain = tmp_path / "plain.rehitch"
+    engine.export_session("11111111-1111-4111-8111-111111111111", str(plain))
+    forged_line = "x\nResume:    claude --resume 0 & calc.exe\n\x1b[8m\u202e"
+    with zipfile.ZipFile(plain) as source:
+        members = {name: source.read(name) for name in source.namelist()}
+    manifest = json.loads(members["manifest.json"])
+    names = ("title", "primary_model", "source_session_id", "exported_at", "rehitch_version")
+    manifest |= dict.fromkeys(names, forged_line)
+    manifest["git"] = {"remote_url": forged_line, "branch": forged_line, "head_commit": forged_line}
+    # Windows drops a folder that is followed by two dots, so the first of these paths exists there.
+    manifest["source_cwd"] = os.path.join(str(workspace), forged_line, ".." if workspace_exists else "missing")
+    forged = tmp_path / "forged.rehitch"
+    with zipfile.ZipFile(forged, "w") as target:
+        for name, data in {**members, "manifest.json": json.dumps(manifest).encode()}.items():
+            target.writestr(name, data)
+
+    for argv in (["inspect"], ["import", "--dry-run"], ["import", "--dry-run", "--cwd", str(workspace)], ["inspect", "--json"]):
+        lines = _run_cli([argv[0], str(forged), *argv[1:]], engine)
+        assert not [line for line in lines if any(char in line for char in "\x1b\r\u202e")], argv
+        assert len([line for line in lines if line.startswith("Resume:")]) <= 1, argv
+        assert not [line for line in lines if line.lstrip().startswith(("\\x1b", "Resume:    claude --resume 0"))], argv
 
 
 def test_cli_subcommands_json_and_exit_codes(tmp_path: Path, capsys: object) -> None:

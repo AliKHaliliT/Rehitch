@@ -456,6 +456,23 @@ def test_import_under_a_local_cwd_never_opens_the_network_workspace_of_the_bundl
     assert preview.cwd_remapped is True
 
 
+@pytest.mark.parametrize(
+    ("os_id", "relative"),
+    [("linux", "~"), ("linux", "."), ("linux", "proj"), ("nt", "~"), ("nt", "C:"), ("nt", "C:proj"), ("nt", "\\proj")],
+)
+def test_import_never_binds_a_workspace_that_depends_on_where_it_runs(os_id: SourceOsId, relative: str) -> None:
+    resolver = _FakeWorkspaceResolver(existing_dirs={relative}, os_id=os_id)
+    svc = _bundle_service(_make_session(cwd=relative), resolver, [])
+    with pytest.raises(WorkspaceResolutionError, match="--cwd"):
+        svc.import_bundle(ImportOptions(bundle_path="/bundles/b.rehitch"))
+
+
+def test_import_binds_the_normalized_form_of_the_workspace_a_bundle_names() -> None:
+    resolver = _FakeWorkspaceResolver(existing_dirs={"/work/proj/"}, os_id="linux")
+    svc = _bundle_service(_make_session(cwd="/work/proj/"), resolver, [])
+    assert svc.import_bundle(ImportOptions(bundle_path="/bundles/b.rehitch")).effective_cwd == "/work/proj"
+
+
 def test_posix_import_still_binds_a_workspace_spelled_with_a_doubled_slash() -> None:
     resolver = _RecordingWorkspaceResolver(existing_dirs={"//workspace/proj"}, os_id="linux")
     svc = _bundle_service(_make_session(cwd="//workspace/proj"), resolver, [])
