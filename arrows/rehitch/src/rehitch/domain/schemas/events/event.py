@@ -5,6 +5,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from rehitch.domain.schemas.artifacts import ArtifactSnapshotEvent
 from rehitch.domain.schemas.memories import MemorySnapshotEvent
 from rehitch.domain.schemas.provenance import HarnessId, ProvenanceRef
+from rehitch.domain.schemas.text import EncodableJson, EncodableText
 
 
 class MediaAttachment(BaseModel):
@@ -17,9 +18,9 @@ class MediaAttachment(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    mime_type: str
-    base64_data: str
-    filename: str | None = None
+    mime_type: EncodableText
+    base64_data: EncodableText
+    filename: EncodableText | None = None
 
 
 class UserMessageEvent(BaseModel):
@@ -33,9 +34,9 @@ class UserMessageEvent(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     kind: Literal["user_message"] = "user_message"
-    text: str
+    text: EncodableText
     attachments: tuple[MediaAttachment, ...] = ()
-    timestamp: str | None = None
+    timestamp: EncodableText | None = None
     turn_index: int
     provenance: ProvenanceRef
 
@@ -51,11 +52,11 @@ class AssistantMessageEvent(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     kind: Literal["assistant_message"] = "assistant_message"
-    text: str
-    model: str | None = None
-    provider: str | None = None
-    reasoning_effort: str | None = None
-    timestamp: str | None = None
+    text: EncodableText
+    model: EncodableText | None = None
+    provider: EncodableText | None = None
+    reasoning_effort: EncodableText | None = None
+    timestamp: EncodableText | None = None
     turn_index: int
     provenance: ProvenanceRef
 
@@ -71,10 +72,10 @@ class ReasoningSummaryEvent(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     kind: Literal["reasoning_summary"] = "reasoning_summary"
-    summary_text: str
+    summary_text: EncodableText
     opaque_signature_omitted: bool = True
-    model: str | None = None
-    timestamp: str | None = None
+    model: EncodableText | None = None
+    timestamp: EncodableText | None = None
     turn_index: int
     provenance: ProvenanceRef
 
@@ -90,15 +91,15 @@ class ToolExchangeEvent(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     kind: Literal["tool_exchange"] = "tool_exchange"
-    call_id: str
-    tool_name: str
+    call_id: EncodableText
+    tool_name: EncodableText
     source_harness: HarnessId
-    arguments_json: str
-    output_text: str
+    arguments_json: EncodableJson
+    output_text: EncodableText
     output_attachments: tuple[MediaAttachment, ...] = ()
     is_error: bool = False
-    timestamp: str | None = None
-    completed_at: str | None = None
+    timestamp: EncodableText | None = None
+    completed_at: EncodableText | None = None
     turn_index: int
     provenance: ProvenanceRef
 
@@ -115,9 +116,9 @@ class StateSwitchEvent(BaseModel):
 
     kind: Literal["state_switch"] = "state_switch"
     switch_type: Literal["model", "reasoning_effort", "agent_mode", "cwd"]
-    previous_value: str | None = None
-    new_value: str
-    timestamp: str | None = None
+    previous_value: EncodableText | None = None
+    new_value: EncodableText
+    timestamp: EncodableText | None = None
     turn_index: int
     provenance: ProvenanceRef
 
@@ -132,9 +133,9 @@ class SubagentStepSummary(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    tool_name: str
-    arguments_preview: str
-    output_preview: str
+    tool_name: EncodableText
+    arguments_preview: EncodableText
+    output_preview: EncodableText
     is_error: bool = False
 
 
@@ -149,16 +150,16 @@ class SubagentRunEvent(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     kind: Literal["subagent_run"] = "subagent_run"
-    subagent_id: str
-    role_or_name: str
-    model: str | None = None
-    reasoning_effort: str | None = None
-    prompt: str
+    subagent_id: EncodableText
+    role_or_name: EncodableText
+    model: EncodableText | None = None
+    reasoning_effort: EncodableText | None = None
+    prompt: EncodableText
     status: Literal["completed", "failed", "killed", "interrupted"]
     tool_steps: tuple[SubagentStepSummary, ...] = ()
-    final_output: str
-    timestamp: str | None = None
-    completed_at: str | None = None
+    final_output: EncodableText
+    timestamp: EncodableText | None = None
+    completed_at: EncodableText | None = None
     turn_index: int
     provenance: ProvenanceRef
 
@@ -174,11 +175,11 @@ class CompactionEvent(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     kind: Literal["compaction"] = "compaction"
-    summary_text: str
-    recent_context: str = ""
-    archive_path: str | None = None
+    summary_text: EncodableText
+    recent_context: EncodableText = ""
+    archive_path: EncodableText | None = None
     auto: bool = True
-    timestamp: str | None = None
+    timestamp: EncodableText | None = None
     turn_index: int
     provenance: ProvenanceRef
 
@@ -201,9 +202,9 @@ class InterruptedTurnEvent(BaseModel):
         "excluded_rehitch_turn",
     ]
     discarded_event_count: int
-    partial_tool_name: str | None = None
-    partial_user_preview: str | None = None
-    timestamp: str | None = None
+    partial_tool_name: EncodableText | None = None
+    partial_user_preview: EncodableText | None = None
+    timestamp: EncodableText | None = None
     turn_index: int
     provenance: ProvenanceRef
 

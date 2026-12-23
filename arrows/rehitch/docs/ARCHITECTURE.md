@@ -60,7 +60,7 @@ rehitch/
 │       ├── domain/             # Absolute source of truth (no IO frameworks)
 │       │   ├── exceptions/     # Typed domain exception hierarchy with deterministic CLI exit codes
 │       │   ├── interfaces/     # Runtime-checkable port Protocols (harnesses, catalog, bundles, skills)
-│       │   └── schemas/        # Immutable Pydantic domain models (events, sessions, transfers, bundles)
+│       │   └── schemas/        # Immutable Pydantic domain models (events, sessions, transfers, bundles) and their text types
 │       │
 │       ├── services/           # Business logic orchestration
 │       │   ├── bundles/        # Cross-machine portable `.rehitch` export, inspection, and import orchestration

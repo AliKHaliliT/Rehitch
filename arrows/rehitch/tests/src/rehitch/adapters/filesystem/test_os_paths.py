@@ -95,3 +95,7 @@ def test_platform_override_localhost_uri_trailing_slash_and_paths_match() -> Non
     assert claude_project_slug("/workspace/demo/") == "-workspace-demo"
     assert paths_match("/workspace/demo/", "/workspace/demo")
     assert not paths_match("/workspace/demo", "/workspace/demo2")
+
+
+def test_file_uri_of_an_undecodable_path_shows_the_replacement_character() -> None:
+    assert path_to_file_uri("/work-\udce9") == "file:///work-%EF%BF%BD"

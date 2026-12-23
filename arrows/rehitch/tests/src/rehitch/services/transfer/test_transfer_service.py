@@ -587,6 +587,93 @@ def test_session_cut_off_mid_reply_reaches_every_other_harness_on_its_last_settl
         assert marker.partial_user_preview == "Now add tests."
 
 
+# How half a character and the whole emoji after it must read once a session has been loaded.
+_MENDED = "\ufffd \U0001f600"
+_HALF_CHARACTER_PLACES: dict[HarnessId, tuple[str, ...]] = {
+    "claude": ("user text", "reasoning", "assistant text", "tool output", "compaction summary", "checklist"),
+    "codex": ("user text", "reasoning", "assistant text", "tool output", "compaction summary"),
+    "antigravity": ("user text", "reasoning", "assistant text", "tool output", "memory title", "memory"),
+    "opencode": ("user text", "reasoning", "assistant text", "tool output", "compaction summary"),
+}
+
+
+def _seed_half_character_stores(root: Path) -> dict[HarnessId, IHarnessAdapter]:
+    shutil.copytree(FIXTURES_ROOT / "lone_surrogates", root)
+    return {
+        "claude": ClaudeAdapter(claude_home=root / "claude"),
+        "codex": CodexAdapter(codex_home=root / "codex"),
+        "antigravity": AntigravityAdapter(
+            antigravity_cli_home=root / "antigravity_cli",
+            antigravity_home=root / "antigravity",
+            cli_version_probe=lambda: "agy 1.4.12",
+        ),
+        "opencode": OpenCodeAdapter(
+            opencode_db_path=root / "opencode" / "missing.db",
+            bundles_dir=root / "opencode" / "bundles",
+            cli_bridge=_OfflineOpenCodeBridge(),
+        ),
+    }
+
+
+@pytest.mark.parametrize("source", HARNESS_IDS)
+def test_text_cut_inside_a_character_reaches_every_harness_mended(tmp_path: Path, source: HarnessId) -> None:
+    adapters = _seed_half_character_stores(tmp_path / "stores")
+    service = TransferService(
+        adapters=adapters,
+        config=RehitchConfig(),
+        journal_factory=lambda: FileTransactionJournal(tmp_path / "archives"),
+    )
+    (listed,) = adapters[source].list_sessions()
+    assert listed.title == f"title {_MENDED}"
+
+    for target in HARNESS_IDS:
+        outcome = service.transfer(
+            listed.session_id, source, TransferOptions(target_harness=target, include_reasoning=True)
+        )
+        assert outcome.verification.verified is True
+        written = adapters[target].read_session(outcome.target_path)
+        held = json.dumps(written.model_dump(mode="json"), ensure_ascii=False)
+        assert [place for place in _HALF_CHARACTER_PLACES[source] if f"{place} {_MENDED}" not in held] == []
+        assert written.title == f"title {_MENDED}"
+        (tool,) = [ev for ev in written.events if isinstance(ev, ToolExchangeEvent)]
+        assert json.loads(tool.arguments_json) == {"command": f"tool arguments {_MENDED}"}
+        # Reading mends what it reads, so only the file itself shows a half left behind as an escape.
+        halves = re.sub(rb"\\+ud83d\\+ude00", b"", Path(outcome.target_path).read_bytes())
+        assert b"ud83d" not in halves
+
+
+def test_session_under_names_no_text_can_hold_opens_and_reaches_every_harness(tmp_path: Path) -> None:
+    adapters = _seed_half_character_stores(tmp_path / "stores")
+    home = tmp_path / "home-\udce9"
+    try:
+        shutil.copytree(FIXTURES_ROOT / "lone_surrogates" / "claude", home)
+        note = home / "projects" / "-workspace-demo" / "memory" / "note-\udce9.md"
+        note.parent.mkdir()
+        note.write_text("Use Decimal.\n", encoding="utf-8")
+    except (OSError, UnicodeError):
+        pytest.skip("this filesystem refuses a name that is not valid Unicode")
+    adapters["claude"] = ClaudeAdapter(claude_home=home)
+    service = TransferService(
+        adapters=adapters,
+        config=RehitchConfig(),
+        journal_factory=lambda: FileTransactionJournal(tmp_path / "archives"),
+    )
+    (listed,) = adapters["claude"].list_sessions()
+    assert Path(listed.source_path).is_file()
+    exact, mended = "/workspace/demo-\udce9", "/workspace/demo-\ufffd"
+
+    for target in HARNESS_IDS:
+        outcome = service.transfer(
+            listed.source_path,
+            "claude",
+            TransferOptions(target_harness=target, cwd_override=exact, sync_memories=True),
+        )
+        assert outcome.verification.verified is True
+        written = adapters[target].read_session(outcome.target_path)
+        assert written.cwd == (exact if target in {"claude", "opencode"} else mended)
+        assert written.origin_chain[-1].source_path == listed.source_path.replace("\udce9", "\ufffd")
+
+
 def _write_multi_compacted_claude_jsonl(claude_home: Path, session_id: str) -> Path:
     proj = claude_home / "projects" / "-workspace-compact-demo"
     proj.mkdir(parents=True, exist_ok=True)

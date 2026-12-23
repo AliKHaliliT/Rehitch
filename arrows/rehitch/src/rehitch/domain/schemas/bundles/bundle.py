@@ -4,6 +4,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from rehitch.domain.schemas.provenance import HarnessId
 from rehitch.domain.schemas.sessions import CanonicalSession
+from rehitch.domain.schemas.text import EncodableText, NativePath
 from rehitch.domain.schemas.transfers import TransformationCounts, VerificationReport
 
 MANIFEST_ENTRY_NAME = "manifest.json"
@@ -53,10 +54,10 @@ class GitContextHint(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    remote_url: str | None = None
-    branch: str | None = None
-    head_commit: str | None = None
-    repo_name: str | None = None
+    remote_url: EncodableText | None = None
+    branch: EncodableText | None = None
+    head_commit: EncodableText | None = None
+    repo_name: EncodableText | None = None
 
 
 class BundleEntryDigest(BaseModel):
@@ -69,12 +70,12 @@ class BundleEntryDigest(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    arcname: str
-    sha256: str
+    arcname: NativePath
+    sha256: EncodableText
     byte_size: int = Field(ge=0)
     role: BundleEntryRole
-    sidecar_kind: str | None = None
-    relpath: str | None = None
+    sidecar_kind: EncodableText | None = None
+    relpath: NativePath | None = None
 
 
 class BundleManifest(BaseModel):
@@ -90,13 +91,13 @@ class BundleManifest(BaseModel):
     schema_version: Literal["1"] = "1"
     mode: BundleMode
     source_harness: HarnessId
-    source_session_id: str
+    source_session_id: EncodableText
     source_os: SourceOsId = "unknown"
-    source_cwd: str | None = None
-    title: str | None = None
-    primary_model: str | None = None
-    exported_at: str
-    rehitch_version: str
+    source_cwd: NativePath | None = None
+    title: EncodableText | None = None
+    primary_model: EncodableText | None = None
+    exported_at: EncodableText
+    rehitch_version: EncodableText
     git: GitContextHint | None = None
     includes_native: bool
     includes_memories: bool

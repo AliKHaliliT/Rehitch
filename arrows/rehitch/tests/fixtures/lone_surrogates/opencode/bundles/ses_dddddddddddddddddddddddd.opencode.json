@@ -1,0 +1,105 @@
+{
+  "schemaVersion": "v2",
+  "info": {
+    "id": "ses_dddddddddddddddddddddddd",
+    "title": "title \ud83d \ud83d\ude00",
+    "location": {
+      "type": "directory",
+      "path": "/workspace/demo"
+    },
+    "time": {
+      "created": 1796637600000,
+      "updated": 1796637660000
+    }
+  },
+  "messages": [
+    {
+      "id": "msg_1",
+      "type": "user",
+      "time": {
+        "created": 1796637600000
+      },
+      "text": "user text \ud83d \ud83d\ude00"
+    },
+    {
+      "id": "msg_2",
+      "type": "assistant",
+      "time": {
+        "created": 1796637601000
+      },
+      "model": {
+        "id": "opencode-sonnet-4",
+        "providerID": "anthropic"
+      },
+      "agent": "build",
+      "content": [
+        {
+          "type": "reasoning",
+          "text": "reasoning \ud83d \ud83d\ude00"
+        },
+        {
+          "type": "text",
+          "text": "assistant text \ud83d \ud83d\ude00"
+        },
+        {
+          "type": "tool",
+          "id": "call_1",
+          "name": "bash",
+          "state": {
+            "status": "completed",
+            "input": {
+              "command": "tool arguments \ud83d \ud83d\ude00"
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "tool output \ud83d \ud83d\ude00"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "msg_3",
+      "type": "compaction",
+      "status": "completed",
+      "reason": "auto",
+      "time": {
+        "created": 1796637602000
+      },
+      "model": {
+        "id": "opencode-sonnet-4",
+        "providerID": "anthropic"
+      },
+      "summary": "compaction summary \ud83d \ud83d\ude00",
+      "recent": ""
+    },
+    {
+      "id": "msg_4",
+      "type": "user",
+      "time": {
+        "created": 1796637603000
+      },
+      "text": "Go on."
+    },
+    {
+      "id": "msg_5",
+      "type": "assistant",
+      "time": {
+        "created": 1796637604000
+      },
+      "model": {
+        "id": "opencode-sonnet-4",
+        "providerID": "anthropic"
+      },
+      "agent": "build",
+      "content": [
+        {
+          "type": "text",
+          "text": "Done."
+        }
+      ]
+    }
+  ]
+}

@@ -13,6 +13,7 @@ from rehitch.domain.schemas.events import (
 )
 from rehitch.domain.schemas.memories import MemorySnapshotEvent
 from rehitch.domain.schemas.sessions import CanonicalSession
+from rehitch.domain.schemas.text import replace_lone_surrogates
 from rehitch.services.formatting import format_rehitch_event
 from rehitch.services.normalization.token_estimator import (
     estimate_event_tokens,
@@ -100,7 +101,7 @@ def render_full_archive_markdown(session: CanonicalSession) -> str:
         "",
     ]
     body = [_format_archive_entry(event) for event in session.events]
-    return "\n".join([*header, *body])
+    return replace_lone_surrogates("\n".join([*header, *body]))
 
 
 def _extract_touched_paths(events: list[TimelineEvent]) -> list[str]:
@@ -216,7 +217,9 @@ def _shrink_field_in_place(
     label: str,
 ) -> int:
     total = sum(estimate_event_tokens(ev) for ev in events)
-    marker = f"\n...[truncated by rehitch; full {label} archived at {archive_path}]...\n"
+    marker = replace_lone_surrogates(
+        f"\n...[truncated by rehitch; full {label} archived at {archive_path}]...\n"
+    )
     for idx in indices:
         if total <= max_tokens:
             break
@@ -355,8 +358,8 @@ def _try_active_compaction_fit(
     summary = native_comp.summary_text
     if archive_path not in summary:
         summary = f"{summary}\n\nArchive: {archive_path}" if summary else f"Archive: {archive_path}"
-    enriched_comp = native_comp.model_copy(
-        update={"summary_text": summary, "archive_path": archive_path}
+    enriched_comp = CompactionEvent.model_validate(
+        {**dict(native_comp), "summary_text": summary, "archive_path": archive_path}
     )
     fitted_events = (*kept_head, *preserved_pre, enriched_comp, *session.events[last_comp_idx + 1 :])
     fitted_session = session.model_copy(update={"events": fitted_events})

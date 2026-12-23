@@ -439,8 +439,12 @@ class _CodexParserState:
         if self.events and isinstance(self.events[-1], CompactionEvent) and self.events[-1].turn_index == turn_idx:
             prev = self.events[-1]
             better_summary = summary if len(summary) > len(prev.summary_text) else prev.summary_text
-            self.events[-1] = prev.model_copy(
-                update={"summary_text": better_summary, "archive_path": archive_path or prev.archive_path}
+            self.events[-1] = CompactionEvent.model_validate(
+                {
+                    **dict(prev),
+                    "summary_text": better_summary,
+                    "archive_path": archive_path or prev.archive_path,
+                }
             )
             return
         self.events.append(

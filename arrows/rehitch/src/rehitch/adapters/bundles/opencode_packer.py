@@ -73,7 +73,7 @@ def _rewrite_opencode_bundle_json(
             new_messages.append(msg_copy)
         updated["messages"] = new_messages
 
-    return (json.dumps(updated, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    return (json.dumps(updated, ensure_ascii=False, indent=2) + "\n").encode("utf-8", "backslashreplace")
 
 
 class OpenCodeNativePacker(INativeSessionPacker):
@@ -215,7 +215,7 @@ class OpenCodeNativePacker(INativeSessionPacker):
                 self._config.max_records,
                 max_source_bytes=self._config.max_source_bytes,
             )
-            raw_bytes = (json.dumps(bundle, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+            raw_bytes = (json.dumps(bundle, ensure_ascii=False, indent=2) + "\n").encode("utf-8", "backslashreplace")
             relpath = f"{sid}.opencode.json"
         else:
             return None

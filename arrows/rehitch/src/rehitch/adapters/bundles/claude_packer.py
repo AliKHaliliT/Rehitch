@@ -45,7 +45,7 @@ def _rewrite_claude_jsonl(
         if updated.get("sessionId") == old_session_id:
             updated["sessionId"] = target_session_id
         out_lines.append(json.dumps(updated, ensure_ascii=False, separators=(",", ":")))
-    return ("\n".join(out_lines) + ("\n" if out_lines else "")).encode("utf-8")
+    return ("\n".join(out_lines) + ("\n" if out_lines else "")).encode("utf-8", "backslashreplace")
 
 
 def _collect_claude_subagents(

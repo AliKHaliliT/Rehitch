@@ -1,0 +1,5 @@
+{"role": "user", "text": "user text \ud83d \ud83d\ude00", "cwd": "/workspace/demo", "title": "title \ud83d \ud83d\ude00", "timestamp": "2026-12-07T09:00:00.000Z"}
+{"role": "thinking", "text": "reasoning \ud83d \ud83d\ude00", "timestamp": "2026-12-07T09:00:01.000Z"}
+{"role": "assistant", "text": "assistant text \ud83d \ud83d\ude00", "model": "gemini-3.1-pro", "timestamp": "2026-12-07T09:00:02.000Z"}
+{"role": "tool", "call_id": "call_1", "tool_name": "run_command", "arguments": {"command": "tool arguments \ud83d \ud83d\ude00"}, "output": "tool output \ud83d \ud83d\ude00", "timestamp": "2026-12-07T09:00:03.000Z"}
+{"role": "assistant", "text": "Done.", "model": "gemini-3.1-pro", "timestamp": "2026-12-07T09:00:04.000Z"}

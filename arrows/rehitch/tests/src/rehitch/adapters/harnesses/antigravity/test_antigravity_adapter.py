@@ -992,3 +992,32 @@ def test_jetski_transcript_cut_off_mid_record_keeps_its_complete_records(tmp_pat
         "Checking Jetski logs and delegating read-only research."
     ]
     assert [ev.tool_name for ev in parsed.events if isinstance(ev, ToolExchangeEvent)] == ["view_file"]
+
+
+def test_antigravity_arguments_hiding_half_a_character_as_an_escape_are_mended(tmp_path: Path) -> None:
+    cli_home, app_home, db_path = _build_native_antigravity_store(tmp_path)
+    # Both spellings are 15 bytes long, so the length-prefixed records around them stay valid.
+    whole, half = b'{"path":"a.py"}', b'{"p": "\\ud83d"}'
+    with closing(sqlite3.connect(str(db_path))) as conn:
+        rows = conn.execute("SELECT idx, metadata, step_payload FROM steps").fetchall()
+        conn.executemany(
+            "UPDATE steps SET metadata = ?, step_payload = ? WHERE idx = ?",
+            [(meta and bytes(meta).replace(whole, half), bytes(load).replace(whole, half), idx) for idx, meta, load in rows],
+        )
+        conn.commit()
+
+    parsed = AntigravityAdapter(antigravity_cli_home=cli_home, antigravity_home=app_home).read_session(str(db_path))
+
+    arguments = [ev.arguments_json for ev in parsed.events if isinstance(ev, ToolExchangeEvent)]
+    assert '{"p": "\\ufffd"}' in arguments
+    assert not any("ud83d" in text for text in arguments)
+
+
+def test_attachment_marker_encodes_when_the_store_folder_has_an_undecodable_name() -> None:
+    from rehitch.adapters.harnesses.antigravity.brain_io import stage_attachment
+    from rehitch.domain.schemas.events import MediaAttachment
+
+    image = MediaAttachment(mime_type="image/png", base64_data="aW1n", filename="logo.png")
+    _, marker = stage_attachment(image, 0, Path("/store-\udce9/attachments"))
+
+    assert "store-\ufffd" in marker

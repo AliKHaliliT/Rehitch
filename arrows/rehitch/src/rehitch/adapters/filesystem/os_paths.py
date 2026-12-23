@@ -7,6 +7,8 @@ from urllib.parse import quote, unquote
 
 from pydantic import BaseModel, ConfigDict
 
+from rehitch.domain.schemas.text import replace_lone_surrogates
+
 _DRIVE_PREFIX_RE = re.compile(r"^[A-Za-z]:(?:[/\\]|$)")
 _URI_DRIVE_RE = re.compile(r"^/[A-Za-z]:(?:/|$)")
 
@@ -311,6 +313,8 @@ def path_to_file_uri(path_str: str) -> str:
 
     if not path_str:
         return ""
+    # Percent-encoding goes through UTF-8, which has no form for a lone surrogate.
+    path_str = replace_lone_surrogates(path_str)
     if path_str.startswith("\\\\"):
         unc_body = path_str.lstrip("\\").replace("\\", "/")
         parts = unc_body.split("/", 1)

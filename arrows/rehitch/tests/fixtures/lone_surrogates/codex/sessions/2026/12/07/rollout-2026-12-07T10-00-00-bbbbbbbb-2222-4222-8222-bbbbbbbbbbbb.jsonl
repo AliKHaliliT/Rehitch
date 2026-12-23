@@ -1,0 +1,13 @@
+{"timestamp": "2026-12-07T10:00:00.000Z", "type": "session_meta", "payload": {"id": "bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb", "cwd": "/workspace/demo", "cli_version": "0.144.4", "model_provider": "openai", "history_mode": "legacy"}}
+{"timestamp": "2026-12-07T10:00:01.000Z", "type": "turn_context", "payload": {"cwd": "/workspace/demo", "model": "gpt-5.3-codex", "effort": "medium"}}
+{"timestamp": "2026-12-07T10:00:02.000Z", "type": "event_msg", "payload": {"type": "user_message", "message": "user text \ud83d \ud83d\ude00"}}
+{"timestamp": "2026-12-07T10:00:03.000Z", "type": "response_item", "payload": {"type": "reasoning", "summary": [{"type": "summary_text", "text": "reasoning \ud83d \ud83d\ude00"}]}}
+{"timestamp": "2026-12-07T10:00:04.000Z", "type": "event_msg", "payload": {"type": "agent_message", "message": "assistant text \ud83d \ud83d\ude00"}}
+{"timestamp": "2026-12-07T10:00:05.000Z", "type": "response_item", "payload": {"type": "function_call", "call_id": "call_1", "name": "shell", "arguments": "{\"command\": \"tool arguments \\ud83d \\ud83d\\ude00\"}"}}
+{"timestamp": "2026-12-07T10:00:06.000Z", "type": "response_item", "payload": {"type": "function_call_output", "call_id": "call_1", "output": "tool output \ud83d \ud83d\ude00"}}
+{"timestamp": "2026-12-07T10:00:07.000Z", "type": "event_msg", "payload": {"type": "agent_message", "message": "Compacting."}}
+{"timestamp": "2026-12-07T10:00:08.000Z", "type": "event_msg", "payload": {"type": "context_compacted", "summary": "Short"}}
+{"timestamp": "2026-12-07T10:00:09.000Z", "type": "compacted", "payload": {"message": "compaction summary \ud83d \ud83d\ude00"}}
+{"timestamp": "2026-12-07T10:00:10.000Z", "type": "event_msg", "payload": {"type": "user_message", "message": "Go on."}}
+{"timestamp": "2026-12-07T10:00:11.000Z", "type": "event_msg", "payload": {"type": "agent_message", "message": "Done."}}
+{"timestamp": "2026-12-07T10:00:12.000Z", "type": "event_msg", "payload": {"type": "thread_name_updated", "thread_name": "title \ud83d \ud83d\ude00"}}

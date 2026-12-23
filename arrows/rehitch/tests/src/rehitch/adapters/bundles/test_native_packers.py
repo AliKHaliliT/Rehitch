@@ -383,6 +383,115 @@ def test_native_import_refuses_a_malformed_line_and_names_the_bundled_transcript
     assert not (tmp_path / "home").exists()
 
 
+def _halves(document: object) -> list[str]:
+    if isinstance(document, dict):
+        document = [*document, *document.values()]
+    if isinstance(document, list):
+        return [half for item in document for half in _halves(item)]
+    is_half = isinstance(document, str) and any("\ud800" <= ch <= "\udfff" for ch in document)
+    return [str(document)] if is_half else []
+
+
+def _json_documents(path: Path) -> list[object]:
+    text = path.read_text(encoding="utf-8")
+    return [json.loads(line) for line in text.splitlines()] if path.suffix == ".jsonl" else [json.loads(text)]
+
+
+def _seed_half_character_machine(root: Path, *, opencode_in_database: bool = False) -> RehitchEngine:
+    engine, claude_home, codex_home, _, agy_app, data_dir = _build_machine_engine(root, seed_fixtures=False)
+    fixtures = FIXTURES_ROOT / "lone_surrogates"
+    shutil.copytree(fixtures / "claude", claude_home, dirs_exist_ok=True)
+    shutil.copytree(fixtures / "codex", codex_home, dirs_exist_ok=True)
+    shutil.copytree(fixtures / "antigravity", agy_app, dirs_exist_ok=True)
+    if not opencode_in_database:
+        shutil.copytree(fixtures / "opencode" / "bundles", data_dir / "bundles", dirs_exist_ok=True)
+        return engine
+    (bundle_file,) = (fixtures / "opencode" / "bundles").iterdir()
+    stored = json.loads(bundle_file.read_text(encoding="utf-8"))
+    session_id = stored["info"]["id"]
+    (root / "opencode").mkdir()
+    with closing(sqlite3.connect(root / "opencode" / "opencode.db")) as conn:
+        conn.execute("CREATE TABLE session_v2 (id TEXT PRIMARY KEY, data TEXT)")
+        conn.execute("CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, data TEXT)")
+        conn.execute("INSERT INTO session_v2 VALUES (?, ?)", (session_id, json.dumps(stored["info"])))
+        conn.executemany(
+            "INSERT INTO session_message VALUES (?, ?, ?)",
+            [(message["id"], session_id, json.dumps(message)) for message in stored["messages"]],
+        )
+        conn.commit()
+    return engine
+
+
+@pytest.mark.parametrize(
+    ("session_id", "source", "in_database"),
+    [
+        pytest.param(
+            "aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa",
+            "claude/projects/-workspace-demo/aaaaaaaa-1111-4111-8111-aaaaaaaaaaaa.jsonl",
+            False,
+            id="claude",
+        ),
+        pytest.param(
+            "bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb",
+            "codex/sessions/2026/12/07/rollout-2026-12-07T10-00-00-bbbbbbbb-2222-4222-8222-bbbbbbbbbbbb.jsonl",
+            False,
+            id="codex",
+        ),
+        pytest.param(
+            "ses_dddddddddddddddddddddddd",
+            "opencode/bundles/ses_dddddddddddddddddddddddd.opencode.json",
+            False,
+            id="opencode-file",
+        ),
+        pytest.param(
+            "ses_dddddddddddddddddddddddd",
+            "opencode/bundles/ses_dddddddddddddddddddddddd.opencode.json",
+            True,
+            id="opencode-database",
+        ),
+    ],
+)
+def test_native_import_returns_text_cut_inside_a_character_exactly(
+    tmp_path: Path,
+    session_id: str,
+    source: str,
+    in_database: bool,
+) -> None:
+    m1_engine = _seed_half_character_machine(tmp_path / "m1", opencode_in_database=in_database)
+    m2_engine, _, _, _, _, _ = _build_machine_engine(tmp_path / "m2", seed_fixtures=False)
+    workspace = tmp_path / "m2-ws"
+    workspace.mkdir()
+    bundle = tmp_path / "half.rehitch"
+
+    assert m1_engine.export_session(session_id, str(bundle)).mode == "hybrid"
+    imported = m2_engine.import_bundle(str(bundle), cwd_override=str(workspace))
+
+    assert imported.applied_mode == "native"
+    assert imported.verification.verified is True
+    halves = _halves(_json_documents(FIXTURES_ROOT / "lone_surrogates" / source))
+    assert len(halves) >= 5
+    assert _halves(_json_documents(Path(imported.target_path))) == halves
+
+
+@pytest.mark.parametrize("harness", ["claude", "codex", "antigravity", "opencode"])
+def test_canonical_import_of_text_cut_inside_a_character_arrives_mended(tmp_path: Path, harness: str) -> None:
+    m1_engine = _seed_half_character_machine(tmp_path / "m1")
+    m2_engine, _, _, _, _, _ = _build_machine_engine(tmp_path / "m2", seed_fixtures=False)
+    workspace = tmp_path / "m2-ws"
+    workspace.mkdir()
+    bundle = tmp_path / "half.rehitch"
+    (listed,) = [row for row in m1_engine.list_sessions() if row.harness == harness]
+
+    m1_engine.export_session(listed.session_id, str(bundle), include_native=False)
+    imported = m2_engine.import_bundle(str(bundle), cwd_override=str(workspace))
+
+    assert imported.applied_mode == "canonical"
+    assert imported.verification.verified is True
+    inspected = m2_engine.inspect(imported.target_path, verbose=True)
+    assert inspected.title == "title \ufffd \U0001f600"
+    assert "T0 user: user text \ufffd \U0001f600" in inspected.preview_events
+
+
 def test_antigravity_native_cross_machine_preserves_checkpoint_brain_wal_and_guards_version(
     tmp_path: Path,
 ) -> None:

@@ -18,6 +18,7 @@ from rehitch.domain.schemas.events import (
 from rehitch.domain.schemas.memories import MemorySnapshotEvent
 from rehitch.domain.schemas.provenance import OriginStamp
 from rehitch.domain.schemas.sessions import CanonicalSession
+from rehitch.domain.schemas.text import replace_lone_surrogates
 from rehitch.domain.schemas.transfers import TransferOptions, WrittenTarget
 from rehitch.services.formatting import encode_tool_name, format_origin_block, format_rehitch_event
 
@@ -347,7 +348,8 @@ def write_codex_session(
     target_session_id = str(uuid.uuid4())
     now = datetime.now(UTC)
     started_at = _ms_rfc3339(session.started_at)
-    effective_cwd = options.cwd_override or session.cwd or str(Path.cwd())
+    # Codex parses each line with serde_json, which refuses it over a single lone surrogate escape.
+    effective_cwd = replace_lone_surrogates(options.cwd_override or session.cwd or str(Path.cwd()))
     rollout_name = f"rollout-{now:%Y-%m-%dT%H-%M-%S}-{target_session_id}.jsonl"
     target_path = codex_home / "sessions" / f"{now:%Y}" / f"{now:%m}" / f"{now:%d}" / rollout_name
 

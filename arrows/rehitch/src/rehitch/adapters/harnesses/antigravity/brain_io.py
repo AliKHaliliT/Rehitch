@@ -12,6 +12,7 @@ from rehitch.domain.schemas.artifacts import ArtifactKind, ArtifactSnapshotEvent
 from rehitch.domain.schemas.events import MediaAttachment
 from rehitch.domain.schemas.memories import MemorySnapshotEvent
 from rehitch.domain.schemas.provenance import ProvenanceRef
+from rehitch.domain.schemas.text import replace_lone_surrogates
 
 _CHECKBOX_PATTERN = re.compile(r"^\s*[-*]\s+\[([ xX/-])\]\s+(.+?)\s*$")
 _RESOLVED_SUFFIX_RE = re.compile(r"\.resolved(?:\.(\d+))?$")
@@ -84,7 +85,8 @@ def _decode_attachment_bytes(base64_data: str) -> bytes | None:
 
 
 def _escape_marker_attr(value: str) -> str:
-    return value.replace('"', "").replace("\r", " ").replace("\n", " ").strip()
+    encodable = replace_lone_surrogates(value)
+    return encodable.replace('"', "").replace("\r", " ").replace("\n", " ").strip()
 
 
 def stage_attachment(

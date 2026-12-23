@@ -19,6 +19,7 @@ from rehitch.domain.schemas.events import (
 )
 from rehitch.domain.schemas.memories import MemorySnapshotEvent
 from rehitch.domain.schemas.provenance import HARNESS_IDS, HarnessId, OriginStamp
+from rehitch.domain.schemas.text import replace_lone_surrogates
 
 _ORIGIN_OPEN = re.compile(r'<rehitch-origin v="1" meta="([A-Za-z0-9_-]+)">')
 _EVENT_OPEN = re.compile(r'<rehitch-event v="1" kind="([a-z_]+)" meta="([A-Za-z0-9_-]+)">')
@@ -258,7 +259,7 @@ def format_rehitch_event(event: TimelineEvent) -> str:
     """
 
     renderer = _BODY_RENDERERS.get(event.kind, _render_generic_event)
-    body = _escape_rehitch_tags(renderer(event))
+    body = _escape_rehitch_tags(replace_lone_surrogates(renderer(event)))
     meta = _encode_json_b64(event.model_dump(mode="json"))
     return f'<rehitch-event v="1" kind="{event.kind}" meta="{meta}">\n{body}\n</rehitch-event>'
 

@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import pytest
+
 from rehitch.adapters.filesystem import FileTransactionJournal
 from rehitch.domain.schemas.artifacts import ArtifactSnapshotEvent
 from rehitch.domain.schemas.events import (
@@ -423,3 +425,43 @@ def test_giant_english_prose_tool_output_shrinks_within_budget(tmp_path: Path) -
     assert "PROSE_HEAD" in tool_ev.output_text
     assert "PROSE_TAIL" in tool_ev.output_text
     assert archive_path in tool_ev.output_text
+
+
+class _UndecodableArchiveJournal(FileTransactionJournal):
+    def write_archive(self, archive_name: str, content: str) -> str:
+        content.encode("utf-8")
+        return f"/archives-\udce9/{archive_name}"
+
+
+@pytest.mark.parametrize(
+    ("max_tokens", "biggest_output"),
+    [
+        pytest.param(600, "", id="kept-native-summary"),
+        pytest.param(300, "", id="evicted-turns"),
+        pytest.param(900, "word " * 4_000, id="truncated-output"),
+    ],
+)
+def test_archive_under_an_undecodable_name_leaves_every_event_encodable(
+    tmp_path: Path,
+    max_tokens: int,
+    biggest_output: str,
+) -> None:
+    session = _multi_compacted_session().model_copy(update={"source_path": "/store-\udce9/s.jsonl"})
+    if biggest_output:
+        tool = ToolExchangeEvent(
+            call_id="c1",
+            tool_name="Bash",
+            source_harness="claude",
+            arguments_json="{}",
+            output_text=biggest_output,
+            turn_index=3,
+            provenance=_ref(11),
+        )
+        session = session.model_copy(update={"events": (*session.events, tool)})
+
+    fitted, archive_path, _ = fit_to_target_window(
+        session, max_tokens=max_tokens, journal=_UndecodableArchiveJournal(tmp_path / "archives")
+    )
+
+    assert archive_path == "/archives-\udce9/multi-compact-overflow.md"
+    assert "/archives-\ufffd/multi-compact-overflow.md" in "".join(ev.model_dump_json() for ev in fitted.events)

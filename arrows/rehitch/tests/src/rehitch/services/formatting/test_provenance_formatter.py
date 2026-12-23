@@ -286,3 +286,19 @@ def test_provenance_formatter_invalid_tag_crlf_and_deep_origin_chain() -> None:
     origins, _, cleaned_origin = extract_embedded_rehitch_items(f"{block}\n\nHello")
     assert cleaned_origin == "Hello"
     assert [o.source_harness for o in origins] == ["claude", "codex", "antigravity"]
+
+
+def test_artifact_under_an_undecodable_file_name_still_renders_as_encodable_text() -> None:
+    plan = ArtifactSnapshotEvent(
+        artifact_kind="plan",
+        title="Plan",
+        source_relpath="plans/odd-\udce9.md",
+        content="# Plan",
+        turn_index=0,
+        provenance=_sample_ref("claude"),
+    )
+
+    block = format_rehitch_event(plan)
+
+    assert 'source="plans/odd-\ufffd.md"' in block
+    assert extract_embedded_rehitch_items(block)[1] == [plan.model_copy(update={"source_relpath": "plans/odd-\ufffd.md"})]

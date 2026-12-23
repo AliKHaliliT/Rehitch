@@ -7,6 +7,7 @@ from rehitch.domain.exceptions import CorruptSessionError
 from rehitch.domain.interfaces import ITransactionJournal
 from rehitch.domain.schemas.memories import MemorySnapshotEvent
 from rehitch.domain.schemas.provenance import HarnessId, ProvenanceRef
+from rehitch.domain.schemas.text import replace_lone_surrogates
 
 _FENCED_BLOCK_RE = re.compile(
     r"<!--\s*rehitch:begin(?P<attrs>[^>]*)-->.*?<!--\s*rehitch:end\s*-->\s*",
@@ -201,7 +202,7 @@ def sync_codex_memory_file(
     ]
     if not to_sync:
         return None
-    safe_cwd = cwd.replace('"', "").replace("\n", " ").replace("\r", "")
+    safe_cwd = replace_lone_surrogates(cwd).replace('"', "").replace("\n", " ").replace("\r", "")
     entries = "\n\n".join(f"### {mem.title} ({safe_cwd})\n{mem.content}" for mem in to_sync)
     fenced = f'<!-- rehitch:begin source={source_harness} cwd="{safe_cwd}" -->\n{entries}\n<!-- rehitch:end -->'
     combined = f"{preserved}\n\n{fenced}\n" if preserved else f"{fenced}\n"

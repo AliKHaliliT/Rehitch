@@ -377,4 +377,7 @@ def serialize_opencode_bundle(
         ),
         messages=writer.messages,
     )
-    return (json.dumps(validated.model_dump(mode="json"), ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    # Only a path can still hold a lone surrogate, and in JSON the replacement is its exact escape.
+    return (json.dumps(validated.model_dump(mode="json"), ensure_ascii=False, indent=2) + "\n").encode(
+        "utf-8", "backslashreplace"
+    )

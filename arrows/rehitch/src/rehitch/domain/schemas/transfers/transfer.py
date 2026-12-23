@@ -1,6 +1,7 @@
 from pydantic import BaseModel, ConfigDict
 
 from rehitch.domain.schemas.provenance import HarnessId
+from rehitch.domain.schemas.text import EncodableText
 
 
 class TransferOptions(BaseModel):
@@ -83,7 +84,7 @@ class VerificationReport(BaseModel):
     actual_tool_exchanges: int
     expected_rehitch_events: int
     actual_rehitch_events: int
-    warnings: tuple[str, ...] = ()
+    warnings: tuple[EncodableText, ...] = ()
 
 
 class TransferOutcome(BaseModel):

@@ -112,3 +112,22 @@ def test_catalog_readonly_search_excludes_subagents_prunes_stale_and_unicode_cas
     assert store.prune_missing("codex", ["parent-1"]) == 1
     all_rows = store.search(query=None, harness="codex", cwd=None, include_paths=False, limit=10, include_subagents=True)
     assert [r.session_id for r in all_rows] == ["parent-1"]
+
+
+def test_catalog_indexes_a_session_whose_title_and_paths_hold_half_a_character(tmp_path: Path) -> None:
+    store = SqliteCatalogStore(tmp_path / "catalog.db")
+    odd = SessionDescriptor(
+        session_id="odd",
+        harness="claude",
+        source_path="/store-\udce9/odd.jsonl",
+        cwd="/workspace-\udce9",
+        title="Half \ud83d",
+    )
+    plain = SessionDescriptor(session_id="plain", harness="claude", source_path="/store/plain.jsonl", title="Whole")
+
+    assert store.upsert_descriptors([odd, plain]) == 2
+    assert store.upsert_descriptors([odd, plain]) == 0
+
+    (found,) = store.search(query="half", harness=None, cwd=None, include_paths=False, limit=10)
+    assert (found.title, found.cwd) == ("Half \ufffd", "/workspace-\ufffd")
+    assert found.source_path == "/store-\ufffd/odd.jsonl"

@@ -330,3 +330,23 @@ def test_codex_rollouts_and_subagent_cut_off_mid_record_keep_their_complete_reco
     assert [ev.text for ev in numbered.events if isinstance(ev, (UserMessageEvent, AssistantMessageEvent))] == [
         "Check paginated stream parsing."
     ]
+
+
+def test_codex_memory_fence_encodes_for_a_folder_with_an_undecodable_name(tmp_path: Path) -> None:
+    from rehitch.adapters.harnesses.codex.memory_io import sync_codex_memory_file
+    from rehitch.domain.schemas.provenance import ProvenanceRef
+
+    memory = MemorySnapshotEvent(
+        scope="project",
+        category="project",
+        title="Rule",
+        content="Use Decimal.",
+        source_path="/claude/memory/rule.md",
+        provenance=ProvenanceRef(source_harness="claude", source_session_id="c1", record_index=0),
+    )
+    journal = FileTransactionJournal(tmp_path / "archives")
+
+    written = sync_codex_memory_file(tmp_path / "codex", "/workspace-\udce9", "claude", [memory], journal)
+
+    assert written is not None
+    assert 'cwd="/workspace-\ufffd"' in Path(written).read_text(encoding="utf-8")

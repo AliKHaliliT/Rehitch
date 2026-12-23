@@ -233,5 +233,6 @@ def write_jsonl_atomic(
         json.dumps(dict(rec), ensure_ascii=False, separators=(",", ":"))
         for rec in records
     ]
-    payload = ("\n".join(lines) + ("\n" if lines else "")).encode("utf-8")
+    # Only a path can still hold a lone surrogate, and in JSON the replacement is its exact escape.
+    payload = ("\n".join(lines) + ("\n" if lines else "")).encode("utf-8", "backslashreplace")
     journal.write_bytes_exclusive(str(path), payload)

@@ -3,6 +3,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict
 
 from rehitch.domain.schemas.provenance import ProvenanceRef
+from rehitch.domain.schemas.text import EncodableText, NativePath
 
 ArtifactKind = Literal["plan", "todo_list", "walkthrough", "task_checklist", "other"]
 
@@ -17,8 +18,8 @@ class TodoItem(BaseModel):
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    item_id: str
-    content: str
+    item_id: EncodableText
+    content: EncodableText
     status: Literal["pending", "in_progress", "completed", "cancelled"]
     priority: Literal["high", "medium", "low"] | None = None
 
@@ -35,10 +36,10 @@ class ArtifactSnapshotEvent(BaseModel):
 
     kind: Literal["artifact_snapshot"] = "artifact_snapshot"
     artifact_kind: ArtifactKind
-    title: str
-    source_relpath: str
-    content: str
+    title: EncodableText
+    source_relpath: NativePath
+    content: EncodableText
     todo_items: tuple[TodoItem, ...] = ()
-    timestamp: str | None = None
+    timestamp: EncodableText | None = None
     turn_index: int
     provenance: ProvenanceRef

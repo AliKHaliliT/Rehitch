@@ -11,6 +11,7 @@ from rehitch.domain.exceptions import CorruptSessionError
 from rehitch.domain.interfaces import ICatalogStore
 from rehitch.domain.schemas.provenance import HarnessId
 from rehitch.domain.schemas.sessions import SessionDescriptor
+from rehitch.domain.schemas.text import replace_lone_surrogates
 
 _DDL = """
 CREATE TABLE IF NOT EXISTS sessions (
@@ -181,6 +182,7 @@ class SqliteCatalogStore(ICatalogStore):
             with closing(self._connect_rw()) as conn:
                 for desc in descriptors:
                     mtime_ns, byte_size = _file_signature(desc)
+                    source_path = replace_lone_surrogates(desc.source_path)
                     existing = conn.execute(
                         "SELECT mtime_ns, byte_size, source_path, title, updated_at, is_subagent "
                         "FROM sessions WHERE harness = ? AND session_id = ?",
@@ -193,7 +195,7 @@ class SqliteCatalogStore(ICatalogStore):
                         existing[3],
                         existing[4],
                         bool(existing[5]),
-                    ) == (mtime_ns, byte_size, desc.source_path, desc.title, desc.updated_at, desc.is_subagent):
+                    ) == (mtime_ns, byte_size, source_path, desc.title, desc.updated_at, desc.is_subagent):
                         continue
                     conn.execute(
                         """
@@ -206,10 +208,10 @@ class SqliteCatalogStore(ICatalogStore):
                         (
                             desc.harness,
                             desc.session_id,
-                            desc.source_path,
+                            source_path,
                             mtime_ns,
                             byte_size,
-                            desc.cwd,
+                            replace_lone_surrogates(desc.cwd) if desc.cwd else desc.cwd,
                             desc.title,
                             desc.primary_model,
                             desc.started_at,
