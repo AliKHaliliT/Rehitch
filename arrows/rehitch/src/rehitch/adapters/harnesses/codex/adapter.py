@@ -1,12 +1,17 @@
 import json
 import re
-import shutil
 import subprocess
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 
-from rehitch.adapters.filesystem import MAX_SOURCE_BYTES, paths_match, resolve_paths
+from rehitch.adapters.filesystem import (
+    MAX_SOURCE_BYTES,
+    find_program,
+    paths_match,
+    program_env,
+    resolve_paths,
+)
 from rehitch.adapters.harnesses.codex.domain_to_native import write_codex_session
 from rehitch.adapters.harnesses.codex.native_to_domain import read_codex_session
 from rehitch.core.config import RehitchConfig
@@ -255,11 +260,12 @@ class CodexAdapter(IHarnessAdapter):
 
         """
 
-        binary = shutil.which("codex")
+        binary = find_program("codex")
         if binary is not None:
             try:
                 proc = subprocess.run(  # noqa: S603  # user-configured harness binary executed without a shell
                     [binary, "--version"],
+                    env=program_env(),
                     capture_output=True,
                     text=True,
                     encoding="utf-8",

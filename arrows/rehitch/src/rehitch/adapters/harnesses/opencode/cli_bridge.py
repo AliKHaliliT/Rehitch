@@ -1,9 +1,8 @@
-import os
-import shutil
 import subprocess
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
+from rehitch.adapters.filesystem import find_program, program_env
 from rehitch.domain.exceptions import CorruptSessionError
 
 
@@ -113,10 +112,10 @@ class SubprocessOpenCodeBridge(IOpenCodeCliBridge):
     """
 
     def _binary(self) -> str | None:
-        return shutil.which("opencode")
+        return find_program("opencode")
 
     def _safe_env(self) -> dict[str, str]:
-        return {**os.environ, "OPENCODE_DISABLE_AUTO_UPDATE": "true"}
+        return program_env(OPENCODE_DISABLE_AUTO_UPDATE="true")
 
     def detect_version(self) -> str | None:
 

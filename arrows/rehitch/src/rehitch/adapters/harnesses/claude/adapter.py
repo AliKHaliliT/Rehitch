@@ -1,11 +1,16 @@
 import json
-import shutil
 import subprocess
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 
-from rehitch.adapters.filesystem import MAX_SOURCE_BYTES, paths_match, resolve_paths
+from rehitch.adapters.filesystem import (
+    MAX_SOURCE_BYTES,
+    find_program,
+    paths_match,
+    program_env,
+    resolve_paths,
+)
 from rehitch.adapters.harnesses.claude.domain_to_native import write_claude_session
 from rehitch.adapters.harnesses.claude.native_to_domain import (
     is_claude_local_command_wrapper,
@@ -297,11 +302,12 @@ class ClaudeAdapter(IHarnessAdapter):
 
         """
 
-        binary = shutil.which("claude")
+        binary = find_program("claude")
         if binary is not None:
             try:
                 proc = subprocess.run(  # noqa: S603  # user-configured harness binary executed without a shell
                     [binary, "--version"],
+                    env=program_env(),
                     capture_output=True,
                     text=True,
                     encoding="utf-8",

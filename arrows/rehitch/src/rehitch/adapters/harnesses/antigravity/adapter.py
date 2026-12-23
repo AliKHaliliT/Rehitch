@@ -1,5 +1,4 @@
 import json
-import os
 import re
 import shutil
 import sqlite3
@@ -10,7 +9,13 @@ from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 
-from rehitch.adapters.filesystem import file_uri_to_path, paths_match, resolve_paths
+from rehitch.adapters.filesystem import (
+    file_uri_to_path,
+    find_program,
+    paths_match,
+    program_env,
+    resolve_paths,
+)
 from rehitch.adapters.harnesses.antigravity.brain_io import write_brain_artifacts
 from rehitch.adapters.harnesses.antigravity.db_installer import install_antigravity_database
 from rehitch.adapters.harnesses.antigravity.domain_to_native import build_antigravity_db_bytes
@@ -37,14 +42,13 @@ _SUPPORTED_VERSION_RE = re.compile(r"(?<!\d)1\.(?:1|4|5|6)\.\d+(?!\d)")
 
 
 def _probe_agy_binary() -> str | None:
-    binary = shutil.which("agy")
+    binary = find_program("agy")
     if binary is None:
         return None
-    env = {**os.environ, "AGY_CLI_DISABLE_AUTO_UPDATE": "true"}
     try:
         proc = subprocess.run(  # noqa: S603  # user-configured harness binary executed without a shell
             [binary, "--version"],
-            env=env,
+            env=program_env(AGY_CLI_DISABLE_AUTO_UPDATE="true"),
             capture_output=True,
             text=True,
             encoding="utf-8",

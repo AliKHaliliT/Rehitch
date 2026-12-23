@@ -1,12 +1,11 @@
 import os
 import re
-import shutil
 import subprocess
 import sys
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
-from rehitch.adapters.filesystem import normalize_cwd_path, paths_match
+from rehitch.adapters.filesystem import find_program, normalize_cwd_path, paths_match
 from rehitch.domain.interfaces import IWorkspaceResolver
 from rehitch.domain.schemas.bundles import GitContextHint, SourceOsId
 
@@ -151,7 +150,7 @@ class LocalWorkspaceResolver(IWorkspaceResolver):
 
         if not cwd or not self.directory_exists(cwd):
             return None
-        git_bin = shutil.which("git")
+        git_bin = find_program("git")
         if git_bin is None:
             return None
         toplevel = _run_git_probe(git_bin, cwd, ["rev-parse", "--show-toplevel"])

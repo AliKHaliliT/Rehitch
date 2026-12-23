@@ -2,12 +2,12 @@ import argparse
 import io
 import os
 import shlex
-import shutil
 import subprocess
 import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
+from rehitch.adapters.filesystem import find_program
 from rehitch.core.config import RehitchConfig
 from rehitch.domain.exceptions import (
     AmbiguousSessionError,
@@ -67,7 +67,7 @@ def _default_launcher(command: str, cwd: str | None = None) -> int:
         tokens = _split_step_tokens(step)
         if not tokens:
             return 1
-        executable = shutil.which(tokens[0])
+        executable = find_program(tokens[0])
         if executable is None:
             raise RehitchError(f"Executable '{tokens[0]}' not found on PATH while launching `{step}`.")
         try:
