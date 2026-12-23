@@ -491,7 +491,8 @@ class RehitchEngine:
             Restore strategy (`"auto"`, `"native"`, or `"canonical"`).
         preserve_session_id : bool
             Keep original session ID on bare native restore instead of minting a fresh UUID; refused for an
-            ID outside the target harness's own form and for an import that rebuilds the session.
+            ID outside the target harness's own form or already in its store, and for an import that
+            rebuilds the session.
         sync_memories : bool
             Write carried memories into the target harness's native memory files.
         dry_run : bool

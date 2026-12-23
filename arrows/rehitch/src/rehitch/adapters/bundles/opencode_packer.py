@@ -45,6 +45,8 @@ def _rewrite_opencode_bundle_json(
     info["id"] = target_session_id
     info["directory"] = effective_cwd
     info["location"] = {"type": "directory", "path": effective_cwd}
+    info.pop("parentID", None)
+    info.pop("parent_id", None)
     updated["info"] = info
 
     raw_messages = updated.get("messages")

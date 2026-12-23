@@ -16,6 +16,7 @@ from rehitch.adapters.filesystem import (
 from rehitch.adapters.harnesses.antigravity.adapter import (
     SUPPORTED_AGY_VERSIONS,
     _probe_agy_binary,
+    _summary_index,
     _SUPPORTED_VERSION_RE,
 )
 from rehitch.adapters.harnesses.antigravity.brain_io import (
@@ -44,7 +45,11 @@ from rehitch.adapters.harnesses.antigravity.proto_wire import (
     field_varint,
 )
 from rehitch.core.config import RehitchConfig
-from rehitch.domain.exceptions import CorruptSessionError, UnsupportedVersionError
+from rehitch.domain.exceptions import (
+    CorruptSessionError,
+    TargetConflictError,
+    UnsupportedVersionError,
+)
 from rehitch.domain.interfaces import INativeSessionPacker, ITransactionJournal
 from rehitch.domain.schemas.bundles import (
     ImportOptions,
@@ -200,6 +205,8 @@ def _rewrite_antigravity_db(
                     "VALUES (?, ?, ?, ?)",
                     (target_trajectory_id, target_session_id, int(first_row[2]), int(first_row[3])),
                 )
+                if conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'parent_references'").fetchone():
+                    conn.execute("DELETE FROM parent_references")
                 meta_row = conn.execute(
                     "SELECT data FROM trajectory_metadata_blob WHERE id = 'main'"
                 ).fetchone()
@@ -408,6 +415,14 @@ class AntigravityNativePacker(INativeSessionPacker):
             files=tuple(files),
         )
 
+    def _refuse_stored_session(self, session_id: str) -> None:
+        # The listing misses a conversation without a readable database, and a rollback leaves empty brain folders.
+        brain_files = (path for path in (self._app_home / "brain" / session_id).rglob("*") if path.is_file())
+        if any(brain_files) or session_id in _summary_index(self._cli_home):
+            raise TargetConflictError(
+                f"Antigravity already holds session '{session_id}'; re-run without --preserve-id to import a copy."
+            )
+
     def unpack_native(
         self,
         package: NativeSessionPackage,
@@ -466,6 +481,8 @@ class AntigravityNativePacker(INativeSessionPacker):
         target_session_id = choose_target_session_id(
             "antigravity", package.session_id, preserve=options.preserve_session_id
         )
+        if options.preserve_session_id:
+            self._refuse_stored_session(target_session_id)
         target_trajectory_id = str(uuid.uuid4())
         meta_json = _parse_summary_meta_file(package)
         git_branch = (

@@ -119,7 +119,7 @@ def _register_import_subparser(sub: argparse._SubParsersAction[argparse.Argument
         "--preserve-id",
         dest="preserve_session_id",
         action="store_true",
-        help="Keep the original session ID; needs a bare native restore and an ID in the harness's own form.",
+        help="Keep the original session ID; needs a bare native restore and an ID in the harness's own form that its store does not hold yet.",
     )
     p_imp.add_argument("--sync-memories", action="store_true", help="Write bundled memories into target native memory files.")
     p_imp.add_argument("--max-tokens", type=int, help="Override target token budget (forces canonical pipeline).")

@@ -199,7 +199,6 @@ class _FakePacker(INativeSessionPacker):
         options: ImportOptions,
         journal: ITransactionJournal,
     ) -> WrittenTarget:
-        _ = package
         _ = canonical_session
         _ = options
         self.unpack_calls.append(effective_cwd)
@@ -207,9 +206,9 @@ class _FakePacker(INativeSessionPacker):
         journal.write_bytes_exclusive(out, b"restored")
         return WrittenTarget(
             target_harness=self._hid,
-            target_session_id="native-restored",
+            target_session_id=package.session_id,
             primary_path=out,
-            resume_command=f"{self._hid} --resume native-restored",
+            resume_command=f"{self._hid} --resume {package.session_id}",
         )
 
 
@@ -621,9 +620,15 @@ def test_import_mode_selection_and_invalid_native_override_errors() -> None:
         )
 
 
-def test_failed_native_verification_rolls_back_journal() -> None:
+@pytest.mark.parametrize(
+    ("wrong", "reason"),
+    [({"cwd": "/wrong/path"}, "Workspace CWD"), ({"session_id": "a-stored-session"}, "Session ID")],
+)
+def test_native_import_that_reads_back_another_workspace_or_session_is_rolled_back(
+    wrong: dict[str, str], reason: str
+) -> None:
     session = _make_session(cwd="/Users/ali/proj")
-    wrong_readback = session.model_copy(update={"cwd": "/wrong/path"})
+    wrong_readback = session.model_copy(update={"cwd": "/Users/ali/proj2", **wrong})
     claude = _FakeAdapter("claude", session, readback_override=wrong_readback)
     store = _InMemoryBundleStore()
     journals: list[_FakeJournal] = []
@@ -646,7 +651,8 @@ def test_failed_native_verification_rolls_back_journal() -> None:
     )
     svc.export_session(session.source_path, "claude", ExportOptions(output_path="/bundles/h.rehitch"))
 
-    with pytest.raises(VerificationFailedError, match="Workspace CWD mismatch.*Re-run with --mode canonical"):
+    only_reason = rf"failed: \[claude\] {reason} mismatch[^;]* Re-run with --mode canonical"
+    with pytest.raises(VerificationFailedError, match=only_reason):
         svc.import_bundle(ImportOptions(bundle_path="/bundles/h.rehitch", cwd_override="/Users/ali/proj2"))
 
     assert journals[-1].rolled_back is True

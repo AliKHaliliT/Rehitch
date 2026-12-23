@@ -6,8 +6,10 @@ from typing import Literal
 from rehitch.core.config import RehitchConfig
 from rehitch.core.paths import is_absolute_path, names_network_path
 from rehitch.domain.exceptions import (
+    CorruptSessionError,
     RehitchError,
     SessionNotFoundError,
+    TargetConflictError,
     VerificationFailedError,
     WorkspaceResolutionError,
 )
@@ -167,17 +169,36 @@ def _missing_override_workspace_message(override_path: str) -> str:
     )
 
 
+def _refuse_denied_memories(session: CanonicalSession, package: NativeSessionPackage | None) -> None:
+    has_file = package is not None and any(item.sidecar_kind == "memory" for item in package.files)
+    if has_file or any(isinstance(ev, MemorySnapshotEvent) for ev in session.events):
+        raise CorruptSessionError(
+            "The manifest of this bundle says it holds no memories, but it carries some, so it is damaged or forged."
+        )
+
+
+def _refuse_unkeepable_id(adapter: IHarnessAdapter, session_id: str) -> None:
+    harness = adapter.harness_id()
+    kept_id = choose_target_session_id(harness, session_id, preserve=True)
+    # A disk that ignores case, the default on Windows and macOS, finds one session's files under the other's name.
+    if any(stored.session_id.lower() == kept_id.lower() for stored in adapter.list_sessions()):
+        raise TargetConflictError(
+            f"Session '{kept_id}' already exists in {harness}; re-run without --preserve-id to import a copy."
+        )
+
+
 def verify_native_round_trip(
     expected: CanonicalSession,
     actual: CanonicalSession,
     target_harness: HarnessId,
+    target_session_id: str,
     effective_cwd: str,
     workspace_resolver: IWorkspaceResolver,
 ) -> VerificationReport:
 
     """
 
-    Verify core conversational parity and remapped workspace identity after bare native import.
+    Verify core conversational parity, session identity, and remapped workspace after bare native import.
 
 
     Parameters
@@ -188,6 +209,8 @@ def verify_native_round_trip(
         Canonical session read back immediately from the newly unpacked native files.
     target_harness : HarnessId
         Destination harness identifier matching the unpacked native format.
+    target_session_id : str
+        ID the import reports for the session it wrote.
     effective_cwd : str
         Local workspace path bound during import.
     workspace_resolver : IWorkspaceResolver
@@ -197,7 +220,7 @@ def verify_native_round_trip(
     Returns
     -------
     VerificationReport
-        Parity verification outcome reporting any structural or workspace mismatch.
+        Parity verification outcome reporting any structural, identity, or workspace mismatch.
 
 
     Raises
@@ -235,6 +258,10 @@ def verify_native_round_trip(
     if exp_subagents != act_subagents:
         warnings.append(
             f"[{target_harness}] Subagent run count mismatch ({exp_subagents} vs {act_subagents})."
+        )
+    if actual.session_id != target_session_id:
+        warnings.append(
+            f"[{target_harness}] Session ID mismatch after native import ({actual.session_id!r} vs {target_session_id!r})."
         )
     if actual.cwd and not workspace_resolver.paths_match(actual.cwd, effective_cwd):
         warnings.append(
@@ -609,10 +636,6 @@ class BundleService:
         counts = _count_session_events(canonical_session, canonical_session, 0)
         est_tokens = sum(estimate_event_tokens(ev) for ev in canonical_session.events)
         if options.dry_run:
-            # A dry run never reaches a packer, so it asks here whether the import would keep the ID.
-            choose_target_session_id(
-                target_harness, native_pkg.session_id, preserve=options.preserve_session_id
-            )
             dry_report = VerificationReport(
                 verified=True,
                 expected_user_turns=counts.user_messages,
@@ -660,6 +683,7 @@ class BundleService:
                 canonical_session,
                 re_read,
                 target_harness,
+                written.target_session_id,
                 effective_cwd,
                 self._workspace_resolver,
             )
@@ -724,17 +748,21 @@ class BundleService:
         """
 
         manifest, canonical_session, native_pkg = self._bundle_store.read_bundle(options.bundle_path)
+        if not manifest.includes_memories:
+            _refuse_denied_memories(canonical_session, native_pkg)
         target_harness = options.target_harness or manifest.source_harness
         target_adapter = self._adapters.get(target_harness)
         if target_adapter is None:
             raise SessionNotFoundError(f"Target harness not registered: {target_harness}")
 
         applied_mode = self._resolve_import_mode(manifest, target_harness, native_pkg, options)
-        if applied_mode == "canonical" and options.preserve_session_id:
-            raise RehitchError(
-                "--preserve-id keeps an ID only while the bundle's original files are restored, and this import "
-                "rebuilds the session from its neutral copy. Drop --preserve-id to import it under a new ID."
-            )
+        if options.preserve_session_id:
+            if applied_mode == "canonical" or native_pkg is None:
+                raise RehitchError(
+                    "--preserve-id keeps an ID only while the bundle's original files are restored, and this import "
+                    "rebuilds the session from its neutral copy. Drop --preserve-id to import it under a new ID."
+                )
+            _refuse_unkeepable_id(target_adapter, native_pkg.session_id)
         effective_cwd, cwd_remapped = self._resolve_import_workspace(manifest, options)
 
         if applied_mode == "native" and native_pkg is not None:

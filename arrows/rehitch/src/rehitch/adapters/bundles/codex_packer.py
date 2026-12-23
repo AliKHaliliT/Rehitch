@@ -39,6 +39,17 @@ def _rollout_target_path(codex_home: Path, orig_name: str, session_id: str) -> P
     return codex_home / "sessions" / year / month / day / filename
 
 
+def _drop_codex_parent(meta: dict[str, object]) -> None:
+    for key in ("parent_session_id", "parent_thread_id"):
+        meta.pop(key, None)
+    # The marks of a subagent go too, because a plain listing leaves out a rollout that has one.
+    if meta.get("thread_source") == "subagent":
+        del meta["thread_source"]
+    source = meta.get("source")
+    if isinstance(source, Mapping) and "subagent" in source:
+        meta["source"] = "cli"
+
+
 def _rewrite_codex_session_meta(
     payload: Mapping[str, object],
     *,
@@ -52,7 +63,9 @@ def _rewrite_codex_session_meta(
         updated["session_id"] = session_id
     if "id" in updated or "session_id" not in updated:
         updated["id"] = session_id
-    if parent_session_id is not None:
+    if parent_session_id is None:
+        _drop_codex_parent(updated)
+    else:
         if "parent_session_id" in updated:
             updated["parent_session_id"] = parent_session_id
         if "parent_thread_id" in updated:

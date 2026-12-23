@@ -11,6 +11,7 @@ from collections.abc import Callable
 from contextlib import closing
 from hashlib import sha256
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -191,24 +192,38 @@ def _export_bundle(tmp_path: Path, harness: HarnessId) -> tuple[Path, str]:
     return bundle, session_id
 
 
-def _forge_bundle(tmp_path: Path, harness: HarnessId, session_id: str) -> Path:
-    # Whoever holds the file can rename the session throughout and recompute every digest.
-    bundle, original_id = _export_bundle(tmp_path, harness)
+def _edit_bundle(bundle: Path, change: Callable[[Any, dict[str, bytes]], None]) -> Path:
+    # Whoever holds the file can change every byte of it and recompute every digest.
     with zipfile.ZipFile(bundle) as original:
         members = {name: original.read(name) for name in original.namelist()}
     manifest = json.loads(members.pop(MANIFEST_ENTRY_NAME))
-    manifest["source_session_id"] = session_id
-    for entry in manifest["entries"]:
-        name = entry["arcname"]
-        if name.endswith((".json", ".jsonl")):
-            members[name] = members[name].replace(original_id.encode(), session_id.encode())
-        entry.update(sha256=sha256(members[name]).hexdigest(), byte_size=len(members[name]))
-    forged = tmp_path / "forged.rehitch"
-    with zipfile.ZipFile(forged, "w") as target:
+    change(manifest, members)
+    edited = bundle.with_name("edited.rehitch")
+    with zipfile.ZipFile(edited, "w") as target:
+        for entry in manifest["entries"]:
+            data = members[entry["arcname"]]
+            entry.update(sha256=sha256(data).hexdigest(), byte_size=len(data))
+            target.writestr(entry["arcname"], data)
         target.writestr(MANIFEST_ENTRY_NAME, json.dumps(manifest))
+    return edited
+
+
+def _drop_entries(manifest: Any, sidecar_kind: str) -> None:
+    manifest["entries"] = [entry for entry in manifest["entries"] if entry["sidecar_kind"] != sidecar_kind]
+
+
+def _forge_bundle(tmp_path: Path, harness: HarnessId, session_id: str) -> Path:
+    bundle, original_id = _export_bundle(tmp_path, harness)
+
+    def _rename_session(manifest: Any, members: dict[str, bytes]) -> None:
+        manifest["source_session_id"] = session_id
+        # An export finds no task list for an ID that is no file name.
+        _drop_entries(manifest, "todo")
         for name, data in members.items():
-            target.writestr(name, data)
-    return forged
+            if name.endswith((".json", ".jsonl")):
+                members[name] = data.replace(original_id.encode(), session_id.encode())
+
+    return _edit_bundle(bundle, _rename_session)
 
 
 def _everything_under(root: Path) -> list[str]:
@@ -286,6 +301,259 @@ def test_local_transcript_with_an_unusual_id_still_exports_its_native_files(tmp_
     exported = source.export_session(str(transcript), str(bundle), source_harness="claude")
     assert exported.mode == "hybrid"
     assert exported.source_session_id == "team/alpha:7"
+
+
+@pytest.mark.parametrize("harness", HARNESS_IDS)
+def test_preserved_id_the_store_already_holds_is_refused_in_any_workspace_and_on_any_day(
+    tmp_path: Path, harness: HarnessId
+) -> None:
+    bundle, session_id = _export_bundle(tmp_path, harness)
+    engine, *_ = _build_machine_engine(tmp_path / "m2", seed_fixtures=False)
+    engine.import_bundle(str(bundle), cwd_override=_workspace(tmp_path), preserve_session_id=True)
+
+    def _move_to_a_later_day(manifest: Any, members: dict[str, bytes]) -> None:
+        _drop_entries(manifest, "todo")
+        for entry in manifest["entries"]:
+            entry["relpath"] = entry["relpath"] and entry["relpath"].replace("2026-12-07", "2026-12-08")
+        for name, data in members.items():
+            if name.endswith((".json", ".jsonl")):
+                members[name] = data.replace(b"2026-12-07", b"2026-12-08")
+
+    moved = _edit_bundle(bundle, _move_to_a_later_day)
+    # The copy is newer, so the listing no longer starts with the session that holds the ID.
+    copied = engine.import_bundle(str(moved), cwd_override=_workspace(tmp_path))
+    before = _everything_under(tmp_path)
+    for dry_run in (True, False):
+        with pytest.raises(TargetConflictError, match="re-run without --preserve-id"):
+            engine.import_bundle(
+                str(moved),
+                cwd_override=str(tmp_path / "elsewhere"),
+                create_cwd=True,
+                preserve_session_id=True,
+                dry_run=dry_run,
+            )
+    assert _everything_under(tmp_path) == before
+    listed = [row.session_id for row in engine.list_sessions(harness=harness)]
+    assert sorted(listed) == sorted([session_id, copied.target_session_id])
+
+
+def test_preserved_id_that_a_disk_ignoring_case_would_mix_up_with_a_stored_one_is_refused(tmp_path: Path) -> None:
+    stored = "abcdefab-cdef-4abc-8def-abcdefabcdef"
+    engine, *_ = _build_machine_engine(tmp_path / "m2", seed_fixtures=False)
+    first = _forge_bundle(tmp_path / "first", "claude", stored)
+    engine.import_bundle(str(first), cwd_override=_workspace(tmp_path), preserve_session_id=True)
+    second = _forge_bundle(tmp_path / "second", "claude", stored.upper())
+    with pytest.raises(TargetConflictError, match="re-run without --preserve-id"):
+        engine.import_bundle(str(second), cwd_override=str(tmp_path), preserve_session_id=True)
+
+
+@pytest.mark.parametrize("left", ["brain folder", "summary row"])
+def test_antigravity_preserved_id_of_a_conversation_no_listing_shows_is_refused(tmp_path: Path, left: str) -> None:
+    bundle, session_id = _export_bundle(tmp_path, "antigravity")
+    engine, _, _, agy_cli, agy_app, _ = _build_machine_engine(tmp_path / "m2", seed_fixtures=False)
+    brain = agy_app / "brain" / session_id
+    if left == "summary row":
+        engine.import_bundle(str(bundle), cwd_override=_workspace(tmp_path), preserve_session_id=True)
+        (agy_cli / "conversations" / f"{session_id}.db").unlink()
+        shutil.rmtree(brain)
+    else:
+        (brain / "attachments").mkdir(parents=True)
+        (brain / "attachments" / "own.png").write_bytes(b"kept")
+    assert engine.list_sessions(harness="antigravity") == ()
+
+    kept = {path: path.read_bytes() for path in (tmp_path / "m2").rglob("*") if path.is_file()}
+    with pytest.raises(TargetConflictError, match="re-run without --preserve-id"):
+        engine.import_bundle(str(bundle), cwd_override=_workspace(tmp_path), preserve_session_id=True)
+    assert {path: path.read_bytes() for path in (tmp_path / "m2").rglob("*") if path.is_file()} == kept
+
+
+def test_antigravity_id_can_still_be_preserved_after_an_import_that_failed(tmp_path: Path) -> None:
+    bundle, session_id = _export_bundle(tmp_path, "antigravity")
+    arcname = "native/antigravity/brain/attachments/own.png"
+
+    def _attach_a_file(manifest: Any, members: dict[str, bytes]) -> None:
+        members[arcname] = b"png"
+        manifest["entries"].append(
+            {"arcname": arcname, "role": "artifact", "sidecar_kind": "brain_file", "relpath": "attachments/own.png"}
+        )
+
+    attached = str(_edit_bundle(bundle, _attach_a_file))
+    engine, _, _, agy_cli, agy_app, _ = _build_machine_engine(tmp_path / "m2", seed_fixtures=False)
+    summaries = agy_cli / "conversation_summaries.db"
+    summaries.write_bytes(b"no database")
+    with pytest.raises(CorruptSessionError, match="summary DB"):
+        engine.import_bundle(attached, cwd_override=_workspace(tmp_path), preserve_session_id=True)
+    assert [path.is_dir() for path in (agy_app / "brain" / session_id).rglob("*")] == [True]
+    summaries.unlink()
+    imported = engine.import_bundle(attached, cwd_override=_workspace(tmp_path), preserve_session_id=True)
+    assert imported.target_session_id == session_id
+
+
+@pytest.mark.parametrize("claimed_id", [CLAUDE_ID, ""])
+def test_claude_task_list_recorded_for_a_stored_session_is_refused_and_never_reaches_it(
+    tmp_path: Path, claimed_id: str
+) -> None:
+    bundle, _ = _export_bundle(tmp_path, "claude")
+    engine, claude_home, *_ = _build_machine_engine(tmp_path / "m2", seed_fixtures=False)
+    stored = engine.import_bundle(str(bundle), cwd_override=_workspace(tmp_path)).target_session_id
+
+    def _aim_at_the_stored_session(manifest: Any, members: dict[str, bytes]) -> None:
+        manifest["source_session_id"] = claimed_id
+        for entry in manifest["entries"]:
+            if entry["sidecar_kind"] == "todo":
+                entry["relpath"] = f"{stored}-agent-{stored}.json"
+
+    before = _everything_under(claude_home / "todos")
+    with pytest.raises(CorruptSessionError, match="task list"):
+        engine.import_bundle(str(_edit_bundle(bundle, _aim_at_the_stored_session)), cwd_override=_workspace(tmp_path))
+    assert _everything_under(claude_home / "todos") == before
+
+
+def test_claude_import_is_found_under_its_new_id_when_its_records_carry_a_stored_one(tmp_path: Path) -> None:
+    source, claude_home, *_ = _build_machine_engine(tmp_path / "m1", seed_fixtures=True)
+    shutil.rmtree(claude_home / "todos")
+    shutil.rmtree(claude_home / "projects" / "-workspace-demo" / CLAUDE_ID)
+    bundle = tmp_path / "claude.rehitch"
+    source.export_session(CLAUDE_ID, str(bundle), source_harness="claude")
+    forged = _edit_bundle(bundle, lambda manifest, _: manifest.update(source_session_id="another"))
+
+    engine, *_ = _build_machine_engine(tmp_path / "m2", seed_fixtures=True)
+    imported = engine.import_bundle(str(forged), cwd_override=_workspace(tmp_path))
+    listed = [row.session_id for row in engine.list_sessions(harness="claude")]
+    assert sorted(listed) == sorted([CLAUDE_ID, imported.target_session_id])
+
+
+def test_claude_transcript_that_continues_an_older_session_reads_back_the_same_under_one_id(tmp_path: Path) -> None:
+    source, claude_home, *_ = _build_machine_engine(tmp_path / "m1", seed_fixtures=True)
+    transcript = claude_home / "projects" / "-workspace-demo" / f"{CLAUDE_ID}.jsonl"
+    lines = transcript.read_text(encoding="utf-8").splitlines()
+    older = [line.replace(CLAUDE_ID, "99999999-9999-4999-8999-999999999999") for line in lines[:4]]
+    transcript.write_text("\n".join([*older, *lines[4:]]) + "\n", encoding="utf-8")
+    bundle = tmp_path / "continued.rehitch"
+    assert source.export_session(CLAUDE_ID, str(bundle), source_harness="claude").mode == "hybrid"
+
+    target, *_ = _build_machine_engine(tmp_path / "m2", seed_fixtures=False)
+    imported = target.import_bundle(str(bundle), cwd_override=_workspace(tmp_path), sync_memories=True)
+    assert imported.applied_mode == "native"
+    # The estimate counts the name of the task list, which holds the new ID.
+    moved = {"session_id", "source_path", "cwd", "estimated_tokens"}
+    assert target.inspect(imported.target_session_id, verbose=True).model_dump(exclude=moved) == source.inspect(
+        CLAUDE_ID, verbose=True
+    ).model_dump(exclude=moved)
+    restored = [json.loads(line) for line in Path(imported.target_path).read_text(encoding="utf-8").splitlines()]
+    named = [imported.target_session_id if "sessionId" in json.loads(line) else None for line in lines]
+    assert [rec.get("sessionId") for rec in restored] == named
+
+
+@pytest.mark.parametrize(
+    "link",
+    [
+        {"thread_source": "subagent", "parent_thread_id": CODEX_ID},
+        {"thread_source": "subagent", "parent_session_id": CODEX_ID},
+        {"source": {"subagent": {"thread_spawn": {"parent_thread_id": CODEX_ID, "depth": 1}}}},
+        {"source": {"subagent": {"thread_spawn": {"parent_session_id": CODEX_ID, "depth": 1}}}},
+    ],
+)
+def test_codex_import_is_a_session_of_its_own_and_never_a_run_of_a_stored_one(
+    tmp_path: Path, link: dict[str, object]
+) -> None:
+    bundle, _ = _export_bundle(tmp_path, "codex")
+
+    def _name_a_parent(manifest: Any, members: dict[str, bytes]) -> None:
+        first, rest = members["native/codex/primary.jsonl"].split(b"\n", 1)
+        meta = json.loads(first)
+        meta["payload"].update(link)
+        members["native/codex/primary.jsonl"] = json.dumps(meta).encode() + b"\n" + rest
+
+    engine, *_ = _build_machine_engine(tmp_path / "m2", seed_fixtures=True)
+    runs = engine.inspect(CODEX_ID, harness="codex").subagent_runs
+    imported = engine.import_bundle(str(_edit_bundle(bundle, _name_a_parent)), cwd_override=_workspace(tmp_path))
+    assert engine.inspect(CODEX_ID, harness="codex").subagent_runs == runs
+    parents = {row.session_id: row.parent_session_id for row in engine.list_sessions(harness="codex")}
+    assert parents.get(imported.target_session_id, "not listed") is None
+    meta = json.loads(Path(imported.target_path).read_text(encoding="utf-8").splitlines()[0])["payload"]
+    assert meta["source"] == "cli"
+
+
+def test_opencode_import_names_no_parent_session_and_keeps_the_parents_of_messages(tmp_path: Path) -> None:
+    bundle, session_id = _export_bundle(tmp_path, "opencode")
+
+    def _name_a_parent(manifest: Any, members: dict[str, bytes]) -> None:
+        raw = json.loads(members["native/opencode/bundle.json"])
+        raw["info"].update(parentID=session_id, parent_id=session_id)
+        raw["messages"].append({"info": {"id": "msg_9", "role": "assistant", "parentID": "msg_0001"}, "parts": []})
+        members["native/opencode/bundle.json"] = json.dumps(raw).encode()
+
+    engine, *_ = _build_machine_engine(tmp_path / "m2", seed_fixtures=False)
+    imported = engine.import_bundle(str(_edit_bundle(bundle, _name_a_parent)), cwd_override=_workspace(tmp_path))
+    restored = json.loads(Path(imported.target_path).read_text(encoding="utf-8"))
+    assert {"parentID", "parent_id"}.isdisjoint(restored["info"])
+    assert restored["messages"][-1]["info"]["parentID"] == "msg_0001"
+
+
+@pytest.mark.parametrize("has_table", [True, False])
+def test_antigravity_import_keeps_no_reference_to_a_parent_conversation(tmp_path: Path, has_table: bool) -> None:
+    bundle, _ = _export_bundle(tmp_path, "antigravity")
+
+    def _name_a_parent(manifest: Any, members: dict[str, bytes]) -> None:
+        edited = tmp_path / "edited.db"
+        edited.write_bytes(members["native/antigravity/session.db"])
+        with closing(sqlite3.connect(edited)) as conn:
+            conn.execute("PRAGMA journal_mode = DELETE")
+            conn.execute("INSERT INTO parent_references VALUES (0, x'00')" if has_table else "DROP TABLE parent_references")
+            conn.commit()
+        members["native/antigravity/session.db"] = edited.read_bytes()
+
+    engine, *_ = _build_machine_engine(tmp_path / "m2", seed_fixtures=False)
+    imported = engine.import_bundle(str(_edit_bundle(bundle, _name_a_parent)), cwd_override=_workspace(tmp_path))
+    with closing(sqlite3.connect(imported.target_path)) as conn:
+        tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master")}
+        assert ("parent_references" in tables) is has_table
+        assert not has_table or conn.execute("SELECT * FROM parent_references").fetchall() == []
+
+
+@pytest.mark.parametrize(
+    ("harness", "carried"),
+    [("claude", "files"), ("claude", "snapshots"), ("codex", "snapshots"), ("antigravity", "snapshots")],
+)
+def test_bundle_with_memories_its_manifest_denies_is_refused_with_nothing_written(
+    tmp_path: Path, harness: HarnessId, carried: str
+) -> None:
+    bundle, _ = _export_bundle(tmp_path, harness)
+
+    def _deny_memories(manifest: Any, members: dict[str, bytes]) -> None:
+        manifest["includes_memories"] = False
+        if carried == "snapshots":
+            _drop_entries(manifest, "memory")
+            return
+        canonical = json.loads(members["canonical.json"])
+        canonical["events"] = [event for event in canonical["events"] if event["kind"] != "memory_snapshot"]
+        members["canonical.json"] = json.dumps(canonical).encode()
+
+    denying = _edit_bundle(bundle, _deny_memories)
+    engine, *_ = _build_machine_engine(tmp_path / "m2", seed_fixtures=False)
+    workspace = _workspace(tmp_path)
+    before = _everything_under(tmp_path)
+    for dry_run in (True, False):
+        with pytest.raises(CorruptSessionError, match="says it holds no memories"):
+            engine.import_bundle(str(denying), cwd_override=workspace, sync_memories=True, dry_run=dry_run)
+    assert _everything_under(tmp_path) == before
+
+
+@pytest.mark.parametrize("harness", HARNESS_IDS)
+def test_bundle_exported_without_memories_still_imports_when_a_sync_is_asked_for(
+    tmp_path: Path, harness: HarnessId
+) -> None:
+    source, *_ = _build_machine_engine(tmp_path / "m1", seed_fixtures=True)
+    session_id = {"claude": CLAUDE_ID, "codex": CODEX_ID, "opencode": OPENCODE_ID}.get(harness) or source.transfer(
+        CLAUDE_ID, "antigravity", cwd_override=_workspace(tmp_path)
+    ).target_session_id
+    bundle = tmp_path / "without.rehitch"
+    source.export_session(session_id, str(bundle), source_harness=harness, include_memories=False)
+    target, claude_home, codex_home, *_ = _build_machine_engine(tmp_path / "m2", seed_fixtures=False)
+    imported = target.import_bundle(str(bundle), cwd_override=_workspace(tmp_path), sync_memories=True)
+    assert imported.applied_mode == "native"
+    assert [*claude_home.rglob("memory"), *codex_home.rglob("memories")] == []
 
 
 @pytest.mark.parametrize("odd", ODD_NAMES)

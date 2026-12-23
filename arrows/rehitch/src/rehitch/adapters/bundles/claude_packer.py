@@ -25,17 +25,13 @@ from rehitch.domain.schemas.transfers import WrittenTarget
 from rehitch.services.bundles import choose_target_session_id
 
 
-def _rewrite_claude_jsonl(
-    raw_bytes: bytes,
-    old_session_id: str,
-    target_session_id: str,
-    effective_cwd: str,
-) -> bytes:
+def _rewrite_claude_jsonl(raw_bytes: bytes, target_session_id: str, effective_cwd: str) -> bytes:
     out_lines: list[str] = []
     for updated in parse_jsonl_records(raw_bytes, "bundled Claude transcript"):
         if "cwd" in updated or updated.get("type") in {"user", "assistant", "system"}:
             updated["cwd"] = effective_cwd
-        if updated.get("sessionId") == old_session_id:
+        # A session that continues another keeps records under the older ID, so no single recorded ID covers them all.
+        if "sessionId" in updated:
             updated["sessionId"] = target_session_id
         out_lines.append(json.dumps(updated, ensure_ascii=False, separators=(",", ":")))
     return ("\n".join(out_lines) + ("\n" if out_lines else "")).encode("utf-8", "backslashreplace")
@@ -358,14 +354,13 @@ class ClaudeNativePacker(INativeSessionPacker):
             raise CorruptSessionError(f"Unsafe Claude sidecar name in bundle: {name!r}")
         if item.sidecar_kind == "subagent":
             sub_path = project_dir / target_session_id / "subagents" / name
-            rewritten_sub = _rewrite_claude_jsonl(
-                item.data, old_session_id, target_session_id, effective_cwd
-            )
+            rewritten_sub = _rewrite_claude_jsonl(item.data, target_session_id, effective_cwd)
             journal.write_bytes_exclusive(str(sub_path), rewritten_sub)
             sidecars.append(str(sub_path))
         elif item.sidecar_kind == "todo":
-            new_todo_name = name.replace(old_session_id, target_session_id)
-            todo_path = self._claude_home / "todos" / new_todo_name
+            if not old_session_id or not name.startswith(old_session_id):
+                raise CorruptSessionError(f"Claude task list in bundle belongs to another session: {name!r}")
+            todo_path = self._claude_home / "todos" / name.replace(old_session_id, target_session_id)
             journal.write_bytes_exclusive(str(todo_path), item.data)
             sidecars.append(str(todo_path))
         elif item.sidecar_kind == "plan":
@@ -414,7 +409,8 @@ class ClaudeNativePacker(INativeSessionPacker):
         ------
         CorruptSessionError
             When the native package is missing its primary transcript or contains malformed JSONL,
-            names an unsafe sidecar, or carries a session ID that cannot be preserved.
+            names an unsafe sidecar or a task list of another session, or carries a session ID that
+            cannot be preserved.
 
         """
 
@@ -427,12 +423,7 @@ class ClaudeNativePacker(INativeSessionPacker):
         )
         project_dir = self._claude_home / "projects" / claude_project_slug(effective_cwd)
         target_path = project_dir / f"{target_session_id}.jsonl"
-        rewritten_primary = _rewrite_claude_jsonl(
-            primary_item.data,
-            package.session_id,
-            target_session_id,
-            effective_cwd,
-        )
+        rewritten_primary = _rewrite_claude_jsonl(primary_item.data, target_session_id, effective_cwd)
         journal.write_bytes_exclusive(str(target_path), rewritten_primary)
 
         sidecars: list[str] = []
