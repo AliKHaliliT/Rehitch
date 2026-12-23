@@ -89,3 +89,35 @@ def test_broken_plugin_candidate_is_logged_and_skipped_without_failing(
     with pytest.raises(ValueError):
         discover_adapter_entry_points("   ")
 
+
+
+class _UnreadableIdAdapter(_DummyAdapter):
+    def harness_id(self) -> HarnessId:
+        raise RuntimeError("id lookup exploded")
+
+
+def test_unknown_harness_id_is_refused_and_a_plugin_carrying_one_never_breaks_the_rest(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    # A fifth id used to register, and the first listing then failed for every harness.
+    fifth = _DummyAdapter("my_harness", "/my/")  # type: ignore[arg-type]
+    codex = _DummyAdapter("codex", "/codex/")
+    registry = HarnessRegistry()
+
+    with pytest.raises(ValueError, match="my_harness"):
+        registry.register(fifth)
+
+    with caplog.at_level("WARNING", logger="rehitch.adapters.registry"):
+        loaded = registry.register_plugin_candidates(
+            (
+                ("fifth_plugin", lambda: fifth),
+                ("unreadable_plugin", _UnreadableIdAdapter("claude", "/claude/")),
+                ("codex_plugin", lambda: codex),
+            )
+        )
+
+    assert loaded == 1
+    assert registry.as_mapping() == {"codex": codex}
+    assert "fifth_plugin" in caplog.text
+    assert "my_harness" in caplog.text
+    assert "unreadable_plugin" in caplog.text

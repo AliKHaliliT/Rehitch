@@ -4,7 +4,7 @@ from rehitch.core.logging import get_package_logger
 from rehitch.core.plugins import discover_adapter_entry_points
 from rehitch.domain.exceptions import SessionNotFoundError
 from rehitch.domain.interfaces import IHarnessAdapter
-from rehitch.domain.schemas.provenance import HarnessId
+from rehitch.domain.schemas.provenance import HARNESS_IDS, HarnessId
 
 logger = get_package_logger("adapters.registry")
 
@@ -78,12 +78,17 @@ class HarnessRegistry:
         ------
         TypeError
             If `adapter` does not implement `IHarnessAdapter`.
+        ValueError
+            If `adapter` declares a `harness_id` outside the four supported harnesses.
 
         """
 
         if not isinstance(adapter, IHarnessAdapter):
             raise TypeError(f"adapter must implement IHarnessAdapter. Received: {adapter} with type {type(adapter)}")
-        self._adapters[adapter.harness_id()] = adapter
+        harness = adapter.harness_id()
+        if harness not in HARNESS_IDS:
+            raise ValueError(f"adapter must serve one of {', '.join(HARNESS_IDS)}. Received: {harness!r}")
+        self._adapters[harness] = adapter
 
     def get(self, harness_id: HarnessId) -> IHarnessAdapter:
 
@@ -237,7 +242,11 @@ class HarnessRegistry:
             if not isinstance(candidate, IHarnessAdapter):
                 logger.warning("Skipping plugin '%s': object does not implement IHarnessAdapter", name)
                 continue
-            self.register(candidate)
+            try:
+                self.register(candidate)
+            except Exception as exc:
+                logger.warning("Skipping plugin '%s': failed to register adapter: %s", name, exc)
+                continue
             count += 1
         return count
 

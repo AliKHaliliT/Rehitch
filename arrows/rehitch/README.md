@@ -280,14 +280,16 @@ imported = engine.import_bundle(exported.bundle_path, cwd_override="/path/to/rep
 print(manifest.mode, imported.applied_mode, imported.resume_command)
 ```
 
-### 4. Shipping a Third-Party Harness Adapter
+### 4. Replacing a Built-In Harness Adapter
 
-Expose an `IHarnessAdapter` implementation (class or zero-argument factory) under the `rehitch.harnesses` entry-point group:
+A plugin replaces the built-in adapter of one supported harness. Expose an `IHarnessAdapter` implementation (class or zero-argument factory) whose `harness_id()` returns `claude`, `codex`, `antigravity`, or `opencode` under the `rehitch.harnesses` entry-point group:
 
 ```toml
 [project.entry-points."rehitch.harnesses"]
-my_harness = "my_package.adapters:MyHarnessAdapter"
+codex = "my_package.adapters:MyCodexAdapter"
 ```
+
+A plugin with any other id is skipped with a logged warning, because the domain schemas, the `rehitch__<source>__<tool>` names, and the CLI options accept those four ids alone.
 
 ### 5. Testing and Live Validation Components
 
