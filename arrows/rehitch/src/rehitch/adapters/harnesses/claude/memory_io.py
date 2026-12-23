@@ -2,7 +2,12 @@ import re
 from collections.abc import Sequence
 from pathlib import Path
 
-from rehitch.adapters.filesystem import claude_project_slug, paths_match, read_bounded_bytes
+from rehitch.adapters.filesystem import (
+    claude_project_slug,
+    paths_match,
+    read_bounded_bytes,
+    read_text_to_extend,
+)
 from rehitch.domain.exceptions import CorruptSessionError
 from rehitch.domain.interfaces import ITransactionJournal
 from rehitch.domain.schemas.memories import MemoryCategory, MemorySnapshotEvent
@@ -232,7 +237,7 @@ def sync_claude_memory_file(
     if not cwd or not memories:
         return None
     memory_file = claude_home / "projects" / claude_project_slug(cwd) / "memory" / "MEMORY.md"
-    existing = memory_file.read_text(encoding="utf-8", errors="replace") if memory_file.exists() else ""
+    existing = read_text_to_extend(memory_file)
     stripped = _FENCED_BLOCK_RE.sub("", existing).replace("\r\n", "\n").replace("\r", "\n").strip()
     to_sync = [
         mem

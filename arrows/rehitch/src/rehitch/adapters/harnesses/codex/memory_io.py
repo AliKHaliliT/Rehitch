@@ -2,7 +2,12 @@ import re
 from collections.abc import Sequence
 from pathlib import Path
 
-from rehitch.adapters.filesystem import normalize_cwd_path, paths_match, read_bounded_bytes
+from rehitch.adapters.filesystem import (
+    normalize_cwd_path,
+    paths_match,
+    read_bounded_bytes,
+    read_text_to_extend,
+)
 from rehitch.domain.exceptions import CorruptSessionError
 from rehitch.domain.interfaces import ITransactionJournal
 from rehitch.domain.schemas.memories import MemorySnapshotEvent
@@ -192,7 +197,7 @@ def sync_codex_memory_file(
     if not cwd or not memories:
         return None
     memory_file = codex_home / "memories" / "MEMORY.md"
-    existing = memory_file.read_text(encoding="utf-8", errors="replace") if memory_file.exists() else ""
+    existing = read_text_to_extend(memory_file)
     preserved = _strip_matching_cwd_fences(existing, cwd).replace("\r\n", "\n").replace("\r", "\n")
     to_sync = [
         mem

@@ -21,3 +21,4 @@ from rehitch.adapters.filesystem.os_paths import (
 )
 from rehitch.adapters.filesystem.programs import find_program, program_env
 from rehitch.adapters.filesystem.safe_names import is_safe_file_name, is_safe_relpath
+from rehitch.adapters.filesystem.user_text import read_text_to_extend

@@ -1005,6 +1005,30 @@ def test_antigravity_native_cross_machine_preserves_checkpoint_brain_wal_and_gua
     assert build_antigravity_db_bytes is not None
 
 
+@pytest.mark.parametrize(
+    ("encoding", "text"), [("cp1252", "Café"), ("gbk", "Café"), ("utf-16", "Café"), ("utf-16-le", "Plain letters")]
+)
+@pytest.mark.parametrize("harness", ["claude", "codex"])
+def test_memory_notes_in_another_encoding_stop_a_sync_and_stay_as_they_are(
+    tmp_path: Path, harness: HarnessId, encoding: str, text: str
+) -> None:
+    engine, claude_home, codex_home, *_ = _build_machine_engine(tmp_path / "m1", seed_fixtures=True)
+    workspace = _workspace(tmp_path)
+    folder = (
+        codex_home / "memories"
+        if harness == "codex"
+        else claude_home / "projects" / claude_project_slug(workspace) / "memory"
+    )
+    folder.mkdir(parents=True, exist_ok=True)
+    notes = f"# {text}\r\n\r\nPrices are in cents.\r\n".encode(encoding)
+    (folder / "MEMORY.md").write_bytes(notes)
+    before = {path for path in _everything_under(tmp_path) if path.endswith((".md", ".jsonl"))}
+    with pytest.raises(TargetConflictError, match="not UTF-8"):
+        engine.transfer(CLAUDE_ID if harness == "codex" else CODEX_ID, harness, cwd_override=workspace, sync_memories=True)
+    assert (folder / "MEMORY.md").read_bytes() == notes
+    assert {path for path in _everything_under(tmp_path) if path.endswith((".md", ".jsonl"))} == before
+
+
 @pytest.mark.parametrize("kept", [None, "# Imported Memories\n\nKept by hand.\n"])
 def test_synced_memories_join_the_memory_file_an_antigravity_bundle_brings(tmp_path: Path, kept: str | None) -> None:
     source, _, _, _, agy_app, _ = _build_machine_engine(tmp_path / "m1", seed_fixtures=True)

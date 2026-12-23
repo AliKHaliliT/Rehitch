@@ -126,7 +126,7 @@ class TargetConflictError(RehitchError):
 
     """
 
-    Raised when a target session output file or identifier already exists on disk.
+    Raised when a target session file or identifier already exists, or a file to extend cannot be read as text.
 
     """
 
