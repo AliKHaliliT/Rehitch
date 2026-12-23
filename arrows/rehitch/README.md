@@ -2,148 +2,169 @@
 
 ![CI](https://github.com/AliKHaliliT/Rehitch/actions/workflows/ci.yml/badge.svg) ![Python 3.14+](https://img.shields.io/badge/python-3.14%2B-3776AB) ![License: MIT](https://img.shields.io/badge/license-MIT-green) ![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS%20%7C%20Windows-informational)
 
-An open-source local session converter and cross-machine bundler that transfers AI coding-assistant histories across Claude Code, OpenAI Codex, Google Antigravity, and OpenCode while preserving chronological provenance, replayable tool chains, subagents, artifacts, and memories.
+A local tool that moves coding sessions between Claude Code, OpenAI Codex, Google Antigravity, and OpenCode, and between machines, with their history intact.
 
-Built from [Keel](https://github.com/AliKHaliliT/My-Styles/tree/main/Keel), the package template of the My-Styles family, and hosted as an arrow of the [Rehitch](../../) inquiry. It carries Keel's hexagonal architecture, strict import contracts, offline test suite, and documentation spine whole under this arrow's own jurisdiction. Local session stores and offline `.rehitch` archive files across Linux, macOS, and Windows are in scope; hosted cloud services and remote session sync stay outside this package.
+These four are AI coding harnesses, the programs that run an assistant against your code. `rehitch` reads a session from one harness's files on disk and writes it in another's own format, so the target opens it with its normal resume command and the assistant knows what was done before. Messages, tool calls with their output, images, subagent runs, plans, checklists, and memories come along. It works offline, never changes the session it reads from, and reads every result back, undoing its own writes if the two do not match.
+
+```bash
+rehitch transfer <session-id> --to codex             # continue a session in another harness
+rehitch export <session-id> -o session.rehitch       # pack it for another machine
+rehitch import session.rehitch --cwd /path/to/repo   # and continue it there
+```
+
+> **Tested so far:** Claude Code (`2.1.x`) and Antigravity (`1.5.x` and `1.6.2`) as installed on Windows, and all four with synthetic sessions on Linux, macOS, and Windows. Installed copies of Codex and OpenCode have not been tried yet.
+
+[Getting Started](#getting-started) walks through setup and use, [What Carries Over](#what-carries-over-and-what-cannot) says what survives a move, and [Known Limitations](#known-limitations) says what does not work yet. Built from [Keel](https://github.com/AliKHaliliT/My-Styles/tree/main/Keel), the package template of the My-Styles family, and hosted as an arrow of the [Rehitch](../../) inquiry. Cloud services and remote session sync are outside its scope.
 
 ## The Philosophy: Why Does This Exist?
 
-Developers often move mid-task across local AI coding harnesses or across machines when a session reaches a usage limit, when switching models for debugging or review, when picking up work on another computer, or when pairing one tool's planning workflow with another's execution loop. Without native store conversion and workspace remapping, switching tools or hosts either starts a blank session that repeats file reads and loses failed hypotheses, pastes a flattened summary that strips tool structure and attachments, or breaks project slugs and `file://` Uniform Resource Identifier (URI) paths on the second machine.
+Developers change harnesses in the middle of a task. A usage limit is reached, another model is better at debugging or review, one tool plans well and another executes well, or the work moves to a second machine. Each harness keeps its sessions in its own private layout, so the change costs the history. A new session reads the same files again and retries ideas that already failed. A pasted summary loses the tool calls and attachments. A copied session file breaks on the project folder names and `file://` paths of the new machine.
 
-`rehitch` is an independent clean-room open-source tool shaped by ideas from several projects in this space (see [NOTICE](NOTICE)). We thank [xhluca/session-migrate](https://github.com/xhluca/session-migrate) for inspiring clean-room multi-harness format specifications, bounded parsers, and metadata-only cataloging, and [yigitkonur/cli-continues](https://github.com/yigitkonur/cli-continues) for demonstrating low-friction cross-CLI continuation workflows. Alongside other native converters, first-party `/import` commands, and open trajectory schemas summarized below, those projects clarify the open engineering gaps `rehitch` addresses.
+`rehitch` treats a session as something that can arrive whole. It writes the format the target already resumes, keeps whatever has no native place there as marked, readable text, and stops with a clear error when it cannot read its own result back.
 
-### Related Approaches, Inspirations, and Open Gaps
+It is an independent clean-room tool (see [NOTICE](NOTICE)) and owes ideas to two projects. We thank [xhluca/session-migrate](https://github.com/xhluca/session-migrate) for its clean-room format specifications, bounded parsers, and metadata-only catalog, and [yigitkonur/cli-continues](https://github.com/yigitkonur/cli-continues) for showing how easy continuing in another harness can feel.
 
-| Ecosystem approach | Representative tools | Ideas that inspire `rehitch` | Technical trade-offs and open gaps | How `rehitch` approaches them |
-| --- | --- | --- | --- | --- |
-| Read-only briefing and prompt-injection tools | [yigitkonur/cli-continues](https://github.com/yigitkonur/cli-continues), `wilbeibi/catchup`, `hacktivist123/agent-session-resume` | Smooth cross-CLI handoff ergonomics and workspace context forwarding | Do not write native target stores; inject a truncated Turn-0 Markdown summary into a fresh conversation, leaving replayable tool chains, attachments, and native compaction checkpoints behind | Writes native resumable target stores across all sixteen ordered routes with full replayable tool exchanges, attachments, and native compactions |
-| Native local store converters | [xhluca/session-migrate](https://github.com/xhluca/session-migrate), [casr](https://github.com/Dicklesworthstone/cross_agent_session_resumer), [1va7/opal-bridge](https://github.com/1va7/opal-bridge), [aytzey/showagent](https://github.com/aytzey/showagent) | Clean-room format notes and metadata cataloging (`session-migrate`), atomic backup with read-back verification (`casr`), Claude/Codex state mapping (`opal-bridge`), and terminal inspection (`showagent`) | `session-migrate` is Linux-only, pins Antigravity writes to exact `1.1.16` and `1.4.12` binaries while `agy` is stopped, and omits Antigravity compactions, images, subagents, memories, and artifacts; `casr` and `showagent` treat Antigravity as read-only (`casr` also treats OpenCode 1.x and 2.x as read-only, and `showagent` drops tool calls); `opal-bridge` uses pairwise two-harness tool maps | Runs on Linux, macOS, and Windows; writes Antigravity `1.5.x` and `1.6.x` concurrently under SQLite write-ahead log (WAL) locks with native `CHECKPOINT` steps and brain Portable Network Graphics (PNG) round-trips; replaces pairwise maps with one self-unwrapping provenance grammar |
-| Hosted continuity platforms | SpecStory, Entire, Oathe | Local Markdown archiving, Git-linked checkpoints, and verification-aware handoffs | SpecStory documents that it does not synthesize Antigravity command-line interface (CLI) stores and requires cloud sync across machines; Oathe tracks external tasks without copying transcripts | Runs offline on local disk stores with zero cloud accounts, zero network calls, full Antigravity `1.5.x` and `1.6.x` synthesis, and self-contained `.rehitch` archives for offline cross-machine moves |
-| First-party vendor imports | Codex `/import`, Claude Code `/import`, Antigravity `agy plugin import`, OpenCode 2.0 export/import | Validated portable bundle schemas (`SessionTransfer.Data` in OpenCode 2.0) | Codex `/import` pulls up to 50 recent 30-day chats strictly one way into Codex; Claude `/import` and Antigravity migration copy settings and skills without transcripts; OpenCode bundles target OpenCode alone | Supports symmetric bidirectional transfers, multi-hop return chains (`A -> B -> C -> A`), and offline `.rehitch` bundles across all four harnesses |
-| Open protocols and trajectory schemas | Agent Client Protocol (ACP), Agent Host Protocol (AHP), Agent Trajectory Interchange Format (ATIF v1.8), Model Context Protocol (MCP) | Structured representations for subagents, multimodal observations, and compaction replacement boundaries (`ATIF`) | ACP leaves disk persistence private to each agent; AHP attaches clients to one running host; ATIF logs trajectories one way for evaluation and training rather than live CLI resumption | Synthesizes native local disk formats each CLI resumes directly today |
+### How It Compares
 
-### What rehitch Contributes
+| Approach | What it does well | Where it stops | What `rehitch` does |
+| --- | --- | --- | --- |
+| Handoff summaries, such as [yigitkonur/cli-continues](https://github.com/yigitkonur/cli-continues), `wilbeibi/catchup`, and `hacktivist123/agent-session-resume` | Quick continuation in another harness, with workspace flags passed along | Nothing is written to the target's store. A shortened Markdown prompt opens a new session, without tool calls to replay, attachments, or compaction checkpoints | Writes a native session on all sixteen ordered routes, with tool calls, attachments, and compactions |
+| Store converters, such as [xhluca/session-migrate](https://github.com/xhluca/session-migrate), [casr](https://github.com/Dicklesworthstone/cross_agent_session_resumer), [1va7/opal-bridge](https://github.com/1va7/opal-bridge), and [aytzey/showagent](https://github.com/aytzey/showagent) | Clean-room format notes and a metadata catalog (`session-migrate`), atomic backup with read-back verification (`casr`), Claude and Codex state mapping (`opal-bridge`), terminal browsing (`showagent`) | `session-migrate` runs on Linux only, writes Antigravity for the exact versions `1.1.16` and `1.4.12` and only while `agy`, its command-line tool, is stopped, and omits Antigravity compactions, images, subagents, memories, and artifacts. `casr` and `showagent` only read Antigravity, `casr` only reads OpenCode 1.x and 2.x, and `showagent` drops tool calls. `opal-bridge` maps tools for one pair of harnesses | Runs on Linux, macOS, and Windows, writes Antigravity `1.5.x` and `1.6.x` while `agy` is running, keeps its compactions and images, and names foreign tools by one rule for every pair |
+| Hosted continuity, such as SpecStory, Entire, and Oathe | Local Markdown archives, checkpoints linked to Git, and handoffs that know what was verified | SpecStory documents that it does not write sessions for the Antigravity command-line tool, and it needs its cloud to move between machines. Oathe tracks tasks without copying transcripts | Works on local files with no account and no network calls, and moves between machines as one `.rehitch` file |
+| Vendor imports: Codex `/import`, Claude Code `/import`, Antigravity `agy plugin import`, OpenCode 2.0 export and import | Validated bundle schemas, such as OpenCode's `SessionTransfer.Data` | Codex copies up to 50 chats from the last 30 days, one way. Claude Code and Antigravity copy settings and skills without transcripts. OpenCode bundles open in OpenCode alone | Transfers in both directions, along chains such as `A -> B -> C -> A`, and through bundles any of the four can open |
+| Protocols and trajectory formats: Agent Client Protocol (ACP), Agent Host Protocol (AHP), Agent Trajectory Interchange Format (ATIF v1.8), Model Context Protocol (MCP) | Structured events for subagents, images, and compaction boundaries | ACP leaves storage to each agent, AHP connects clients to one running host, and ATIF logs trajectories for evaluation and training, which no command-line tool resumes | Writes the files each harness resumes today |
 
-- **Cross-platform native Antigravity `1.5.x` / `1.6.x` and OpenCode `2.0.x` synthesis:** Runs natively on Linux, macOS, and Windows, updates `conversation_summaries.db` concurrently while `agy.exe` holds its WAL file open, populates `raw_summary` Protocol Buffers (protobuf) metadata, emits native `step_type = 23` `CHECKPOINT` steps, round-trips PNG attachments through confined brain storage, and imports validated OpenCode 2.0 `SessionTransfer.Data` bundles via the public CLI.
-- **One self-unwrapping provenance grammar instead of pairwise tool tables:** Encodes non-native records inside base64url Extensible Markup Language (XML) `<rehitch-origin>` and `<rehitch-event>` envelopes and prefixes foreign tools deterministically as `rehitch__<source>__<tool>`, preventing nested wrappers, stacked prefixes, and duplicate memories or artifacts across multi-hop chains (`A -> B -> C -> A`).
-- **Offline hybrid `.rehitch` cross-machine bundles:** Packages any session into a deterministic, SHA-256 verified ZIP archive carrying both `canonical.json` and optional raw `native/` files, enabling bare same-harness moves (`A -> bundle -> A`) with workspace path, Claude project slug, and `file://` URI remapping alongside cross-harness imports (`A -> bundle -> B`), credential-scrubbed git hints, missing-workspace refusal, and hardened Zip-Slip, symlink, and Zip-Bomb checks.
-- **Ten-event-kind fidelity paired with provider-safeguard hygiene:** Preserves user turns, assistant turns, tool exchanges, subagents, plans and checklists, workspace memories, mid-session model switches, compactions, attachments, and interrupted-turn notices while stripping cryptographic signatures on every cross-vendor route and omitting foreign prose reasoning summaries by default when targeting Claude Code.
-- **Settled turn-boundary trimming, three-tier offline window fitting, and atomic rollback:** Cuts unfinished tool calls and active `/rehitch` prompts cleanly, passes multi-compacted sessions straight through to replay-capable targets when the active window fits, archives true overflows to local Markdown without calling a Large Language Model (LLM), and rolls back every file and SQLite row if post-write read-back parity fails.
+---
 
 ## The Domain: Cross-Harness Session Portability
 
-Moving an active coding session across four independent local harnesses, or across two hosts with different operating systems and repository layouts, requires separating recoverable disk state from provider-restricted or cryptographically sealed data, respecting each vendor's storage invariants, and normalizing edge cases offline.
+Every harness shows the same chat window, and below it they agree on almost nothing. Turns, tool calls, compactions, and memories are stored in four unrelated layouts, parts of every session are signed or encrypted for one vendor alone, and the files can change while a transfer reads them. The sections below start with what a user meets first. Storage details and terms come after.
 
-### 1. Field Boundaries: Recoverable, Provider-Restricted, and Cryptographically Impossible
+### What Carries Over, and What Cannot
 
-| Boundary class | Session data | Why it lands in this class | How `rehitch` treats it |
+| | Session data | Why | What `rehitch` does |
 | --- | --- | --- | --- |
-| Recoverable natively or via provenance | User and assistant messages, tool calls and outputs, error flags, turn-graph order, subagents, plans, checklists, workspace memories, native compaction summaries, model switches, inline raster images, git branch, and workspace path | Persisted in plaintext JavaScript Object Notation Lines (JSONL), SQLite tables, Markdown sidecars, or unencrypted protobuf steps on local disk | Reconstructed into one canonical timeline and written natively or inside lossless `<rehitch-event>` envelopes |
-| Provider-restricted or cold on transfer | Third-party prose reasoning summaries, provider prompt-cache prefixes, live background processes, and open terminal sessions | Anthropic's server-side `[reasoning_extraction]` safeguard refuses resumed Claude sessions that inline foreign prose reasoning summaries; prompt caches stay vendor-local; ephemeral operating system (OS) processes do not persist on disk | Omits foreign reasoning summaries by default when targeting Claude (opt-in via `--include-reasoning`) while preserving them on other targets; records persisted command output only |
-| Cryptographically or offline impossible across vendors | Cryptographic reasoning signatures (Claude `thinking.signature`, Codex `encrypted_content`, Antigravity step field-14 blobs), Antigravity Desktop Integrated Development Environment (IDE) encrypted `.pb` files, unpersisted server-only thinking text, cloud-only sessions, and exact offline cross-vendor token counts | Signed or encrypted with vendor-private server keys, never written in plaintext locally, or governed by closed remote tokenizers | Strips cryptographic signatures on all sixteen cross-vendor routes and inside `--canonical-only` bundles (reporting stripped counts); preserves same-vendor raw signatures only in explicitly flagged hybrid `.rehitch` archives on bare `A -> A` moves; leaves encrypted IDE `.pb` files and cloud stores outside offline local conversion; estimates tokens with a calibrated offline heuristic |
+| Carries over | User and assistant messages, tool calls with their output and error flags, turn order, subagent runs, plans, checklists, workspace memories, compaction summaries, model switches, inline images, git branch, and workspace path | Stored readably on disk, as JSON Lines (JSONL), SQLite tables, Markdown files, or unencrypted Protocol Buffers (protobuf) | Writes each one natively, or inside a marked `<rehitch-event>` block where the target has no place for it |
+| Held back, or starts cold | Another vendor's reasoning summaries, prompt caches, background processes, and open terminal sessions | Anthropic's `[reasoning_extraction]` safeguard refuses a resumed Claude session that holds another vendor's reasoning. Prompt caches stay with their vendor, and a running process is never saved to disk | Leaves reasoning summaries out when the target is Claude Code, unless `--include-reasoning` is given, and keeps them for every other target. Saved command output moves with the session, and the process does not |
+| Cannot cross vendors | Reasoning signatures (Claude `thinking.signature`, Codex `encrypted_content`, Antigravity step field 14), the encrypted `.pb` files of the Antigravity desktop editor, reasoning text kept only on a server, cloud-only sessions, and exact token counts for another vendor | Signed or encrypted with the vendor's keys, never written to disk, or counted by tokenizers that are not public | Strips signatures on all sixteen routes and in `--canonical-only` bundles, and reports how many. The default `.rehitch` bundle keeps them for a move within one harness and says so in its manifest. Token counts are estimates |
 
-### 2. Native Storage Layouts and Harness Quirks
+### How a Transfer Behaves
 
-| Dimension | Claude Code (`claude`) | OpenAI Codex (`codex`) | Google Antigravity (`antigravity`) | OpenCode (`opencode`) |
+- **Chains of hops:** Each read unwraps the marks that earlier hops left. A session that went `A -> B -> C -> A` therefore carries one flat list of hops in a single `<rehitch-origin v="1">` header, with no nested blocks and no duplicate memories or artifacts. Back in `A`, tools that ran in `A` have their own names again, and work done in `B` keeps one `rehitch__B__*` prefix. Model attribution on both sides of a switch and the git branch survive.
+- **Tool calls:** Calls replay natively, failed ones included, without a translation table for each pair. A foreign tool is named `rehitch__<source>__<tool>`, kept to 64 API-safe characters. A name that had to be shortened or cleaned ends in a 6-character SHA-256 digest, and a `[rehitch-tool-meta: <base64url>]` line above the output keeps the original, so a later read restores it.
+- **Unfinished turns:** A session often stops mid-turn, at a rate limit or because `/rehitch` was the last prompt. A prompt without an answer and a tool call without a result are trimmed back to the last settled turn, and a note advises the next assistant to check `git status`. `--exclude-current-turn` also removes the `/rehitch` prompt itself. The records a native `/compact` leaves behind never count as unfinished.
+- **Damaged files:** Abandoned branches of a Claude session are left out, a last line cut off by a crash is dropped, and half an emoji, which some programs leave when they cut text, becomes a replacement character. Byte-order marks and Windows line endings are accepted. Any other malformed line stops the read.
+- **Version checks:** Antigravity `1.1.x`, `1.4.x`, `1.5.x`, and `1.6.x` and OpenCode `2.0.x` are accepted, patch updates included. A transfer into any other version of these two stops before a file is written, unless `--allow-untested-cli` is given. Claude Code and Codex versions are not checked.
+- **Running harnesses:** The Antigravity summary database is updated in one `BEGIN IMMEDIATE` transaction on its write-ahead log (WAL), so a transfer succeeds on Windows while `agy.exe` has it open.
+- **Rollback:** A journal records every created file, backup, and SQLite row. If a write fails or the read-back does not match, all of them are undone, and a session already imported into OpenCode is deleted again.
+
+### Workspace Memories
+
+Memories always travel inside the session, as `<rehitch-event kind="memory_snapshot">` blocks. A harness's own memory files change only when `--sync-memories` is given. A `MEMORY.md` that is not UTF-8 stops the sync and stays as it is.
+
+| Target | Without `--sync-memories` | With `--sync-memories` |
+| --- | --- | --- |
+| Claude Code | `~/.claude/projects/<slug>/memory/MEMORY.md` stays byte-identical | Writes plain Markdown between `<!-- rehitch:begin source=... -->` and `<!-- rehitch:end -->` in the project's `MEMORY.md`. Your own notes stay, line endings are Unix ones, the file stays within 195 lines and 24 KB, and a memory the file already holds is not added again |
+| OpenAI Codex | `~/.codex/memories/MEMORY.md` stays untouched | Replaces only the fenced block whose `cwd="..."` is this workspace. Notes for other repositories stay untouched, and repeated memories are skipped |
+| Google Antigravity | The global `~/.gemini/antigravity/knowledge/*` is never modified. Memories go into the new session's steps and its own `brain/<new-id>/imported_memories.md` | The same |
+| OpenCode | Memories travel inside the session | The same, since OpenCode has no separate memory file |
+
+### Long Sessions
+
+A session longer than the target model can read is fitted to a token budget offline, without asking a model to summarize it. Whatever does not fit is saved in full to a local Markdown archive, and the session names that file. The default budget is `160,000` tokens for Claude Code, Antigravity, and OpenCode and `220,000` for Codex, which leaves about 20% free below the common 200k and 272k limits. A `[1m]` model on Claude Code or OpenCode, or a `gemini-` model on OpenCode, raises it to `800,000`. Antigravity stays at `160,000` because its user can resume the same workspace with a 200k or a 1M model. `--max-tokens` overrides every default.
+
+What happens next depends on the latest compaction, the summary a harness writes in place of older turns, by itself or after `/compact`.
+
+| Case | When it applies | What the target receives | Archive |
+| --- | --- | --- | --- |
+| Fits | The whole session is within budget | Everything, compactions included | No |
+| Tier 1, native replay (Claude Code, OpenCode) | The whole session is too long, even past 1M tokens, while the part since the latest compaction fits | Everything, because these two harnesses read from their latest compaction on | No |
+| Tier 2, older part archived (Codex, Antigravity) | The same, and the first turn, pinned memories and artifacts, and latest compaction summary fit as well | The first turn, pinned memories and artifacts, the source's own compaction summary with the archive's path, and every turn since | Yes |
+| Tier 3, active part too long | The turns since the latest compaction, or a session never compacted, exceed the budget | The first turn, pinned memories, the latest artifact of each kind, state switches, a summary naming the archive and holding any earlier compaction summary, and the newest turns up to 65% of the budget | Yes |
+| One oversized turn | What remains still exceeds the budget because of one tool output or message | The same, with the middle of that text cut out | Yes |
+
+Token counts are offline estimates. Text the model will see is scored with Byte-Pair Encoding patterns, internal metadata is not counted, and a PNG, JPEG, GIF, or WebP image counts by its pixel size, from 256 to 1,600 tokens, instead of by the length of its encoded data.
+
+### Moving to Another Machine
+
+`rehitch export` packs a session into one `.rehitch` file, a ZIP archive that travels by any channel you like, and `rehitch import` opens it on the other side. A bundle always holds the session in a neutral form that any harness can receive. A hybrid bundle, the default, also holds the original files, so the same harness gets its own session back with only the ids and paths changed.
+
+> **Import only from people you trust.** A bundle's text becomes the history your assistant acts on. The checks below keep a bundle away from the rest of your files, and none of them can tell whether what it says is honest.
+
+| Step | What happens | What is checked |
+| --- | --- | --- |
+| Export | Writes `manifest.json` (schema `1`, source operating system and workspace, git remote and branch, an `includes_opaque_signatures` flag, and a SHA-256 digest per file), `canonical.json`, and the raw `native/` files | Credentials are removed from the git remote. The raw files are left out when `--exclude-current-turn` trims the session, when `--no-memories` is given and an earlier transfer put memories into the session, when a subagent file has a name no bundle can carry, when an Antigravity or OpenCode session has child sessions, and when an Antigravity session exists only as a `transcript.jsonl` log or in a database that holds more than plain tables and indexes |
+| Export to share, with `--canonical-only` and optionally `--no-memories` | Leaves `native/` out, and the memories if asked | The bundle holds no reasoning signatures (`includes_opaque_signatures: false`), and no workspace memories if asked |
+| Import into the same harness, by default or with `--mode native` | Restores the raw files under new session ids (unless `--preserve-id`), with this machine's workspace path, Claude project slug, and Antigravity `file://` paths. Signatures, `step_type = 23` compactions, subagents, plans, checklists, and brain files stay as they were | Every name in the bundle, as stored and as normalized, and every file name it records are checked first. Paths that leave the folder, backslashes, drive colons, null bytes, and symlinks are refused, and so are more than `10,000` entries, oversized contents, files the manifest does not list, SHA-256 digests that do not match, and an Antigravity database with anything in it that could run SQL. An id kept with `--preserve-id` must have the harness's own form and not be in its store already. Everything is rolled back when the session id, the workspace, a message, or the number of tool calls, compactions, or subagent runs reads back differently |
+| Import into another harness, with `--to` or `--mode canonical` | Sends `canonical.json` through the same steps as a transfer | Signatures are stripped, and the rules for reasoning, memories, and token budgets apply. `--preserve-id` is refused, because a rebuilt session gets a new id |
+| Import where the workspace is missing | Stops and shows the source path, its operating system, and the git remote and branch, as a `WorkspaceResolutionError`. In a terminal it asks for a folder instead | Nothing is written. A Windows network path counts as missing, because opening it would offer your credentials to its host. `--cwd` names an existing folder, `--create-cwd` creates it, and with `--dry-run` it only checks |
+
+### Known Limitations
+
+- **Codex and OpenCode are tested offline only.** Claude Code and Antigravity have been checked as installed. The other two rest on synthetic fixtures and documented schemas until a machine with both installed runs [the live validation suite](docs/LIVE-VALIDATION.md).
+- **Codex pickers do not list a transferred session.** `rehitch` writes a standard rollout file that `codex resume <id>` opens. It adds no row to `state_5.sqlite` or `session_index.jsonl`, which the pickers of newer Codex versions read.
+- **Long compacted sessions go to Antigravity through Tier 2.** Its `step_type = 23` `CHECKPOINT` steps are read and written natively. Whether `agy` starts reading at a checkpoint that `rehitch` wrote has not been measured, so the older part is archived to be safe.
+- **Sessions of the Antigravity desktop editor stay closed.** Its `.pb` files are encrypted on disk. Support covers the SQLite databases of the Antigravity command-line tool and the readable `transcript.jsonl` logs in its brain folder.
+- **Child sessions of Antigravity and OpenCode do not travel as sessions.** A bundle carries what they did inside the session that started them, and leaves the original files out.
+- **Token counts are approximate.** Whole sessions of English, code, and JSON land within `-3.3%` to `+6.2%` of `o200k_base` and `cl100k_base` (see [0010. Estimate context tokens with a content-only offline heuristic](docs/decisions/0010-estimate-tokens-with-content-only-offline-heuristic.md)). Other scripts vary more, and an attachment that is not an image counts as 512 tokens.
+- **There is no cloud sync, by design.** Still open are a compact handoff for moves to a stronger model, sending a bundle directly over SSH, branching from a chosen turn, incremental handoffs, an MCP server, ATIF export, and automatic redaction of secrets.
+
+### What Each Harness Stores
+
+| | Claude Code | OpenAI Codex | Google Antigravity | OpenCode |
 | --- | --- | --- | --- | --- |
-| Transcript store layout | Append-only JSONL under `~/.claude/projects/<project-slug>/<uuid>.jsonl` linked by `uuid` and `parentUuid` | Dual `legacy` and ordinal-checked `paginated` JSONL rollouts under `~/.codex/sessions/YYYY/MM/DD/` | Per-conversation WAL SQLite `.db` files with protobuf `steps` under `~/.gemini/antigravity-cli/conversations/`, indexed by `conversation_summaries.db`, plus sibling Jetski `transcript.jsonl` discovery | Shared SQLite database (`opencode.db`) spanning v1 and v2 (`session_v2`, `session_message`) tables; safe writes emit v2 `SessionTransfer.Data` JSON bundles imported through the `opencode` CLI |
-| Turn graph and compaction | Parent-linked directed acyclic graph with abandoned retry branches, `compact_boundary` logical back-edges, `isCompactSummary` user records, and `/compact` local-command wrappers | Sequential rollout records (`event_msg`, `response_item`, `turn_context`, `update_plan`) plus native `compacted` checkpoints | Integer `step_type` protobuf rows (`14` user input, `15` planner, `132` tool result, `23` `CHECKPOINT` compaction carrying `<summary>` text and manual/auto flag) preceded by `/compact` trigger steps | Structured message and part records with native compaction parts; `opencode.db` opens strictly read-only (`?mode=ro`) with per-session byte and record bounds |
-| Subagents and artifacts | Sidecar `subagents/agent-*.jsonl` files, `todos/*.json` checklists, and `~/.claude/plans/*.md` plan files | Sibling subagent rollout streams linked by parent ID and `update_plan` checklists | Session-scoped Markdown under `~/.gemini/antigravity/brain/<id>/` (`implementation_plan.md`, `task.md`, `walkthrough.md`, falling back to newest `.resolved*` snapshots) | Child rows linked via `parentID` inside `opencode.db` and `SessionTransfer.Data` bundles |
-| Native memory model | Per-project directory `~/.claude/projects/<slug>/memory/` holding auto-loaded `MEMORY.md` (bounded to 200 lines / 24 KB) plus topic `.md` files with YAML frontmatter (top-level or nested `metadata.type`) | Single global `~/.codex/memories/MEMORY.md` shared across all projects | Global read-only `~/.gemini/antigravity/knowledge/*` items matched by workspace URI, plus session-scoped `brain/<id>/imported_memories.md` | No dedicated native project memory file; memories travel inline inside transferred sessions |
-| Attachments and reasoning | Inline base64 image blocks in user messages and `tool_result`; signed `thinking` blocks (often zero visible thinking text plus long signatures) and `[reasoning_extraction]` refusal on foreign prose reasoning | Inline image content blocks; encrypted `encrypted_content` blobs alongside optional readable summaries | Text-only protobuf steps paired with confined `brain/<id>/attachments/` files and `[rehitch-attachment ...]` markers; opaque planner `field 14` binary signatures | Inline media parts inside `SessionTransfer.Data` JSON bundles; provider-specific reasoning parts |
-| Version guard and concurrency | Cross-OS forward project slugging (`D--...` on Windows, `-...` on Linux and macOS) | Standard JSONL rollout writes | Release-family guard accepts `agy` `1.1.x`, `1.4.x`, `1.5.x`, and `1.6.x` (`--allow-untested-cli` overrides; probes set `AGY_CLI_DISABLE_AUTO_UPDATE=true`); updates `conversation_summaries.db` via in-place `BEGIN IMMEDIATE` WAL transactions while `agy.exe` stays open | Release-family guard accepts `opencode` `2.0.x` (`--allow-untested-cli` overrides); supports offline `--output-bundle` when the CLI is absent |
+| Session files | JSONL under `~/.claude/projects/<project-slug>/<uuid>.jsonl`, linked by `uuid` and `parentUuid` | JSONL rollouts under `~/.codex/sessions/YYYY/MM/DD/`, in a `legacy` mode or a `paginated` one with checked ordinals | One SQLite `.db` per conversation in WAL mode, with protobuf `steps`, under `~/.gemini/antigravity-cli/conversations/`, indexed by `conversation_summaries.db`. A conversation without a database is read from its `transcript.jsonl` log under `brain/<id>/.system_generated/`, called Jetski in the code | One shared SQLite database, `opencode.db`, with v1 and v2 tables (`session_v2`, `session_message`). It is opened read-only (`?mode=ro`) within limits per session, and new sessions go in as `SessionTransfer.Data` bundles through the `opencode` command |
+| Turns and compaction | A tree with abandoned retry branches, `compact_boundary` links back to older turns, `isCompactSummary` records, and `<command-name>` and `<local-command-stdout>` records around `/compact` | A sequence of `event_msg`, `response_item`, `turn_context`, and `update_plan` entries with native `compacted` checkpoints | Numbered steps by `step_type`: `14` user input, `15` planner, `132` tool result, `23` `CHECKPOINT` with `<summary>` text and a manual or automatic flag, a manual one after a `/compact` step | Message and part records with native compaction parts |
+| Subagents and plans | `subagents/agent-*.jsonl`, `todos/*.json` checklists, and `~/.claude/plans/*.md` | Sibling rollouts linked by parent id, and `update_plan` checklists | Child conversations, and Markdown under `~/.gemini/antigravity/brain/<id>/` (`implementation_plan.md`, `task.md`, `walkthrough.md`, or the newest `.resolved*` copy) | Child sessions linked by `parentID` |
+| Memories | `memory/MEMORY.md` per project, loaded up to 200 lines or 24 KB, plus topic files with YAML frontmatter (a top-level or nested `metadata.type`) | One global `~/.codex/memories/MEMORY.md`, from which sections naming the workspace path or its folder name are carried | Global `~/.gemini/antigravity/knowledge/*` items whose references name the workspace or a folder of the same name, and `brain/<id>/imported_memories.md` per session | None of its own |
+| Images and reasoning | Inline base64 images, and signed `thinking` blocks that often hold a signature and no visible text | Inline images, and `encrypted_content` with an optional readable summary | Text-only steps, so images live in `brain/<id>/attachments/` behind `[rehitch-attachment ...]` markers, and a binary signature in planner field 14 | Inline media and provider-specific reasoning parts |
+| Platform notes | A project slug is made from the path, `D--...` on Windows and `-...` on Linux and macOS | Plain file writes | Version checks run with `AGY_CLI_DISABLE_AUTO_UPDATE=true`, so asking for the version never updates `agy` | `--output-bundle` writes the bundle without the `opencode` command |
 
-### 3. Runtime Behavior Across Transfer Scenarios
+### Names and Markers
 
-`rehitch` resolves seven recurring operational scenarios deterministically without network access:
-
-- **Single-hop, return-hop, and multi-hop chains (`A -> B`, `A -> B -> A`, `A -> B -> C -> D -> A`):** Every read unwraps existing `<rehitch-origin>` and `<rehitch-event>` blocks and decodes `rehitch__<source>__<tool>` identifiers back to canonical events before re-emitting for the new target. Returning to `A` after zero edits or after real edits in `B` yields one flat `<rehitch-origin v="1">` hop list with zero nested tags, restores native `A` tool names for work authored in `A`, retains single-level `rehitch__B__*` prefixes for work authored in `B`, preserves pre-switch and post-switch model attribution plus `gitBranch`, and prevents duplicate memories or artifacts. Branched Claude `uuid` trees drop abandoned sibling branches, and crash-truncated trailing JSONL lines, UTF-8 byte-order marks, and Windows carriage-return line endings normalize safely on read.
-- **Tool calls, errors, and giant single-turn outputs:** Tool invocations replay natively without pairwise translation tables. Foreign tools take `rehitch__<source>__<tool>` bounded to 64 API-safe characters; names needing sanitization or length truncation append a 6-character SHA-256 digest and prefix the output with `[rehitch-tool-meta: <base64url>]` so later reads restore the exact original name and harness. Error states (`is_error`) survive intact, and single-turn tool outputs that exceed the target budget archive verbatim to local Markdown while keeping a bounded middle-truncated excerpt inline.
-- **Interrupted turns (`--exclude-current-turn`) and `/compact` wrappers:** Passing `--exclude-current-turn` trims an in-flight `/rehitch` prompt at the tail. On every transfer, trailing unfinished `tool_use` calls lacking a `tool_result` or unanswered trailing user prompts trim back to the last settled conversational turn with an explicit `InterruptedTurnEvent` warning advising the target assistant to inspect repository state. Pure native compaction trigger records (Claude `<command-name>/compact</command-name>` and `<local-command-stdout>` wrappers, and Antigravity `step_type = 14` `/compact` steps) filter cleanly without triggering false dangling-turn warnings.
-- **CLI version guards, WAL concurrency, and transactional rollback:** Release-family guards accept patch updates within tested minor series (`agy` `1.1.x`, `1.4.x`, `1.5.x`, `1.6.x`; `opencode` `2.0.x`) and fail closed with zero disk writes on untested minor or major jumps unless `--allow-untested-cli` is supplied. Antigravity updates `conversation_summaries.db` inside WAL-safe `BEGIN IMMEDIATE` SQLite transactions so Windows transfers run while `agy.exe` holds `-wal` open, and `FileTransactionJournal` rolls back every created file, backup, and SQLite row whenever write or read-back parity fails.
-- **Workspace memories without and with `--sync-memories`:** Native `MEMORY.md` files are untouched by default while conversation memory snapshots still travel inline.
-
-| Target harness | Default transfer (without `--sync-memories`) | Transfer with `--sync-memories` |
-| --- | --- | --- |
-| Claude Code | Leaves `~/.claude/projects/<slug>/memory/MEMORY.md` byte-identical; carries workspace memories inline as `<rehitch-event kind="memory_snapshot">` blocks | Writes plain readable Markdown inside `<!-- rehitch:begin source=... -->` and `<!-- rehitch:end -->` in per-project `MEMORY.md`, keeping user notes intact, enforcing Unix line-feed endings, staying within 195 lines and 24 KB, and deduplicating identical bodies across multi-hop returns |
-| OpenAI Codex | Leaves `~/.codex/memories/MEMORY.md` untouched; carries workspace-matched memories inline | Updates only the matching `cwd="..."` fenced block inside `~/.codex/memories/MEMORY.md`, leaving notes for unrelated repositories untouched and deduplicating repeated bodies |
-| Google Antigravity | Never modifies global `~/.gemini/antigravity/knowledge/*`; writes session-scoped `brain/<new-id>/imported_memories.md` alongside inline context | Same isolated session-scoped `brain/<new-id>/imported_memories.md` file; global `knowledge/*` stays strictly read-only |
-| OpenCode | Carries memories inline inside the transferred session timeline | Carries memories inline inside the transferred session timeline (OpenCode uses no separate project `MEMORY.md` file) |
-
-- **Context windows, three-tier compaction fitting, and offline token estimation:** Default target budgets are `160,000` tokens for Claude Code, Antigravity, and OpenCode, and `220,000` tokens for Codex, leaving 20% headroom below standard 200k and 272k windows. Explicit `[1m]` model suffixes on Claude and OpenCode and `gemini-` models on OpenCode uplift automatically to `800,000` tokens; Antigravity remains at `160,000` by default because users can resume with either 200k or 1M models inside the same workspace, and any caller can override with `--max-tokens`. Token counts come from a zero-dependency content-only offline estimator that scores model-visible text using Byte-Pair Encoding patterns (excluding internal provenance fields) and sizes PNG, JPEG, GIF, and WebP images from raster header pixel dimensions clamped to `[256, 1600]` tokens instead of inflated base64 byte lengths.
-
-| Context-window tier | Condition | How `rehitch` handles it | Archive file written? |
-| --- | --- | --- | --- |
-| Direct pass-through | Total estimated tokens fit `max_tokens` | Transfers the complete canonical timeline verbatim with native compactions intact | No |
-| Tier 1: Native multi-compaction replay (`claude` or `opencode`) | Cumulative file exceeds `max_tokens` (even > 1M total), while active tokens from the latest `CompactionEvent` onward fit `max_tokens` | Passes the entire multi-compaction timeline straight through natively so the target harness slices at its latest compaction boundary | No |
-| Tier 2: Pre-boundary archival (`codex` or `antigravity`) | Total tokens exceed `max_tokens`, while Turn 0 + pinned memories and artifacts + latest native compaction summary + active post-compaction slice fit `max_tokens` | Archives pre-boundary history to local Markdown and preserves Turn 0, pinned memories and artifacts, the source harness's latest LLM compaction summary with the archive path, and the full active slice | Yes |
-| Tier 3: Active-window overflow | Active turns alone (or an uncompacted huge session) exceed `max_tokens` | Archives the complete unfitted transcript to local Markdown, retains Turn 0, pinned memories, latest artifacts per kind, middle state switches, a compaction summary combining any prior LLM summary with the archive path, and newest turns up to 65% of budget | Yes |
-| Single-turn payload bounding | Kept turns still exceed `max_tokens` due to one oversized tool dump or message | Archives the full transcript verbatim and middle-truncates the oversized payload inline proportionally to its estimated characters-per-token density | Yes |
-
-- **Offline cross-machine `.rehitch` bundles (`export` and `import`), workspace remapping, and archive hardening:** Moving sessions across machines or operating systems uses deterministic ZIP archives verified before any local store is modified.
-
-| Bundle scenario | How `rehitch` handles it | Security and workspace guards |
-| --- | --- | --- |
-| Hybrid export (default `rehitch export`) | Writes `manifest.json` (schema `1`, source OS, source workspace, credential-scrubbed `git` remote and branch hints, `includes_opaque_signatures` flag, per-entry SHA-256 digests), `canonical.json`, and raw `native/` files | Scrubs embedded credentials from `git remote` URLs; falls back cleanly to canonical mode when `--exclude-current-turn` trims trailing turns, when a subagent file has a name no bundle can carry, when an Antigravity or OpenCode session has child sessions, or when packing IDE-only Jetski transcripts |
-| Shareable export (`--canonical-only`, optional `--no-memories`) | Omits `native/` completely and packages only `manifest.json` and `canonical.json` | Guarantees zero cryptographic thinking signatures (`includes_opaque_signatures: false`) and zero workspace memory snapshots inside the archive |
-| Bare same-harness import (`A -> bundle -> A`, default `--mode auto` or `--mode native`) | Restores raw `native/` files through `INativeSessionPacker` across all four harnesses, rewriting session IDs (unless `--preserve-id`), workspace paths, Claude project slugs, and Antigravity `file://` URIs while preserving native fidelity (`thinking.signature`, `encrypted_content`, `step_type = 23`, subagents, plans, todos, brain files) | Validates raw ZIP central-directory `orig_filename` and normalized `filename` against Zip-Slip (file and directory entries, Windows backslashes and drive colons, null-byte smuggling), holds every recorded file name to the same rule, refuses a `--preserve-id` outside the harness's own form, refuses symlink entries, caps entry counts (`10,000`) and streaming decompressed bytes, rejects unmanifested files, verifies per-entry SHA-256 digests, and rolls back if read-back or remapped `cwd` parity fails |
-| Cross-harness import (`A -> bundle -> B` or `--mode canonical`) | Passes `canonical.json` straight into `TransferService.transfer_loaded_session` | Strips all cryptographic signatures across vendor boundaries and applies Claude reasoning omission, `--sync-memories`, and window fitting; refuses `--preserve-id`, which needs the raw files |
-| Missing workspace on Machine 2 | Raises `WorkspaceResolutionError` carrying source path, source OS, and sanitized git hints when `source_cwd` is absent or a Windows network path and `--cwd` is omitted, or when an explicit `--cwd` directory does not exist and `--create-cwd` is omitted | Writes zero target files; prompts interactively in a terminal when `--cwd` is omitted; `--create-cwd --dry-run` validates without creating the missing folder |
-
-### 4. Wire Grammar and Terminology
-
-| Term or marker | Meaning and role in `rehitch` |
+| Term | Meaning |
 | --- | --- |
-| Canonical Timeline | Ordered sequence of immutable domain events across ten kinds: `user_message`, `assistant_message`, `tool_exchange`, `reasoning_summary`, `state_switch`, `subagent_run`, `artifact_snapshot`, `memory_snapshot`, `compaction`, and `interrupted_turn` |
-| `<rehitch-origin v="1" meta="...">` | Single Turn-0 header storing the flat base64url JSON `OriginStamp` chain (harnesses, session IDs, models, workspaces, timestamps) plus concise model guidance |
-| `<rehitch-event v="1" kind="..." meta="...">` | Inline wrapper carrying one non-native event at its exact `turn_index`, pairing escaped readable text with canonical base64url JSON metadata for lossless unwrapping |
-| `rehitch__<source>__<tool>` | Deterministic cross-harness tool name preserving the tool's original harness without pairwise translation tables; unwraps cleanly when returning to `<source>` |
-| `[rehitch-tool-meta: <base64url>]` | Optional first-line output header emitted only when a foreign tool name exceeded 64 characters or needed sanitization, preserving the exact original identifier |
-| `[rehitch-attachment ...]` | Step marker linking an Antigravity text step to a decoded binary file stored strictly under `brain/<session_id>/attachments/`, verified against symlinks and path traversal |
-| `<!-- rehitch:begin ... -->` / `<!-- rehitch:end -->` | Managed Markdown memory fence isolating synced cross-harness notes inside `MEMORY.md` so re-syncs replace in place without touching user-authored notes |
-| `<!-- managed-by: rehitch-skill-v1 -->` | Ownership sentinel written inside `/rehitch` `SKILL.md` files by `rehitch init`, guaranteeing installs and uninstalls never overwrite or delete unmanaged user skills |
-| `.rehitch` Portable Bundle | Deterministic SHA-256 verified ZIP archive carrying `manifest.json`, `canonical.json`, and optional `native/` files for offline cross-machine session moves |
-| Bare Native Restore (`--mode native`) | Same-harness cross-machine import (`A -> bundle -> A`) that unpacks raw native files while remapping session IDs, workspace paths, project slugs, and URIs under read-back verification |
-| Workspace Remapping (`--cwd` / `--create-cwd`) | Explicit binding of an imported session to Machine 2's local folder, refusing absent or network source workspaces and absent explicit `--cwd` paths unless created or bound cleanly |
-| Settled Turn Boundary | Last complete user-and-assistant exchange with zero dangling prompts or unclosed `tool_use` calls |
-| Active Window | Estimated model-visible tokens from the latest `CompactionEvent` onward, distinct from total cumulative file tokens across prior compacted epochs |
-| Overflow Archive | Local UTF-8 Markdown file under `<REHITCH_DATA_HOME>/archives/<id>-overflow.md` storing the full un-truncated transcript whenever Tier 2, Tier 3, or oversized-turn fitting fires |
-| `FileTransactionJournal` | Atomic write journal recording exclusive creates, backup-protected replacements, and SQLite row-level cleanup callbacks so any write or read-back failure reverts cleanly |
-| Read-Back Parity | Mandatory post-write pass that reads the written target back through the target adapter and verifies turn, tool, compaction, workspace, and provenance counts before committing |
-| Release-Family Guard | Compatibility check accepting patch releases within tested `major.minor.x` CLI families (`agy` `1.1.x`, `1.4.x`, `1.5.x`, `1.6.x`; `opencode` `2.0.x`) while refusing untested minor or major jumps unless `--allow-untested-cli` is passed |
-| Metadata Catalog | Incremental SQLite index at `<REHITCH_DATA_HOME>/catalog.db` keyed by `(mtime_ns, byte_size)` storing titles, IDs, counts, and paths with zero conversation bodies |
+| Canonical timeline | The neutral form every session passes through, an ordered list of ten kinds of event: `user_message`, `assistant_message`, `tool_exchange`, `reasoning_summary`, `state_switch`, `subagent_run`, `artifact_snapshot`, `memory_snapshot`, `compaction`, and `interrupted_turn` |
+| `<rehitch-origin v="1" meta="...">` | The header on the first turn. It holds the list of hops (harness, session id, model, workspace, time) as base64url JSON and a short note for the target model |
+| `<rehitch-event v="1" kind="..." meta="...">` | A block for one event the target cannot store natively, placed at its exact turn. It pairs readable text with base64url JSON, so a later read restores the event without loss |
+| `rehitch__<source>__<tool>` | A foreign tool's name. It turns back into the native name when the session returns to `<source>` |
+| `[rehitch-tool-meta: <base64url>]` | A first output line with a tool's original name, present only when that name was shortened or cleaned |
+| `[rehitch-attachment ...]` | A marker in an Antigravity step for a file under `brain/<session_id>/attachments/`. Symlinks and paths outside that folder are refused |
+| `<!-- rehitch:begin ... -->` and `<!-- rehitch:end -->` | The fence around synced memories, so syncing again replaces them and leaves your notes alone |
+| `<!-- managed-by: rehitch-skill-v1 -->` | The mark on every `SKILL.md` that `rehitch init` writes. A skill without it is never overwritten or removed |
+| `.rehitch` bundle | A ZIP archive with `manifest.json`, `canonical.json`, and optionally `native/`, in a fixed order with fixed dates and a SHA-256 digest per file. The digests catch damage. They do not prove who made the file |
+| Native import, `--mode native` | An import that puts the original files back into the same harness, with ids, paths, slugs, and `file://` addresses adjusted |
+| Workspace | The project folder a session belongs to, whose path the session records |
+| Settled turn | A user prompt with a finished answer and no tool call left open |
+| Active part | Everything from the latest compaction on, which is what the model reads. The rest of the file is older history |
+| Overflow archive | The full session as Markdown under `<REHITCH_DATA_HOME>/archives/<id>-overflow.md`, written by Tier 2, Tier 3, and oversized turns |
+| `FileTransactionJournal` | The record of every file, backup, and SQLite row a transfer creates, used to undo it |
+| Read-back | The check after every write. The new session is read through the target's own adapter, and its turns, tools, compactions, workspace, and marked events must match |
+| Version family | A tested `major.minor.x` series. Patch updates within it are accepted |
+| Metadata catalog | A local index, `<REHITCH_DATA_HOME>/catalog.db`, of titles, ids, counts, and paths. It holds no conversation text, and an entry changes only when the file's size or modification time does |
 
-### 5. Empirical Findings, Live-Testing Lessons, and Known Limitations
+### Lessons From Live Use
 
-Empirical research on mid-trajectory coding-agent handoffs clarifies both why session history matters and where full replay has trade-offs. KC and Budathoki (*Handoff Debt*, `arXiv:2606.02875`) report that context-bearing handoffs cut median successor agent events by 20% to 59% and prompt tokens by 42% to 63% relative to repository-only takeovers. Ganz et al. (*The Handoff Tax*, AWS Agentic AI, `arXiv:2608.24358`) measure directional asymmetry across 58,000 SWE-bench runs. Preserving full trajectories improves strong-to-weak model downshifts, whereas weak-to-strong rescue escalations can perform better when noisy low-capability traces are compacted.
+Testing with installed harnesses on Windows shaped five of the rules above.
 
-Live cross-harness validation on Windows against real Claude Code (`2.1.x`) and Antigravity (`1.5.x` and `1.6.2`) binaries establishes five runtime safeguards inside this package:
+- **Claude Code refuses another vendor's reasoning.** Reasoning summaries are therefore left out for that target by default ([0012. Omit reasoning summaries by default when targeting Claude](docs/decisions/0012-omit-reasoning-summaries-by-default-when-targeting-claude.md)).
+- **Antigravity keeps its databases open.** Its summary row is therefore written in a WAL transaction with the `raw_summary` protobuf that `agy` expects, and images go into its brain folder ([0011. Support agy 1.5.31 schema, WAL-safe summary upsert, and brain attachments](docs/decisions/0011-support-agy-1-5-31-wal-upsert-and-brain-attachments.md)).
+- **Antigravity marks a compaction as a step of its own.** That step, `step_type = 23`, is read and written natively, while the `/compact` prompt before it is filtered ([0013. Map native Antigravity CHECKPOINT protobuf steps](docs/decisions/0013-map-native-antigravity-checkpoint-steps.md)).
+- **Harnesses update themselves overnight.** Versions are therefore matched by family, and asking for a version never triggers an update ([0014. Match Antigravity CLI compatibility by tested minor release families](docs/decisions/0014-match-antigravity-cli-by-minor-release-family.md)).
+- **Bundles are refused at the smallest damage.** One changed byte, a path that leaves its folder, or a `--cwd` that does not exist stops an import before it writes ([0016. Package cross-machine sessions in hybrid portable bundles](docs/decisions/0016-package-cross-machine-sessions-in-hybrid-portable-bundles.md)). Moves from Claude Code to Claude Code, from Antigravity to Antigravity, and between the two passed on Windows without leaking a signature.
 
-- **Default Claude reasoning omission:** Strips third-party reasoning summaries by default on Claude targets so resumed sessions do not trip Anthropic's `[reasoning_extraction]` safeguard (see [0012. Omit reasoning summaries by default when targeting Claude](docs/decisions/0012-omit-reasoning-summaries-by-default-when-targeting-claude.md)).
-- **Concurrent Antigravity WAL upserts and brain attachments:** Replaces whole-file summary swaps with in-place SQLite WAL transactions, populated `raw_summary` protobuf metadata, and confined brain binary attachments (see [0011. Support agy 1.5.31 schema, WAL-safe summary upsert, and brain attachments](docs/decisions/0011-support-agy-1-5-31-wal-upsert-and-brain-attachments.md)).
-- **Native Antigravity compaction mapping:** Reads and writes `step_type = 23` `CHECKPOINT` protobuf rows and filters `/compact` trigger steps (see [0013. Map native Antigravity CHECKPOINT protobuf steps](docs/decisions/0013-map-native-antigravity-checkpoint-steps.md)).
-- **Minor release-family CLI guards and auto-update suppression:** Accepts patch updates within tested minor series (`agy` `1.1.x`, `1.4.x`, `1.5.x`, `1.6.x`; `opencode` `2.0.x`) and sets `AGY_CLI_DISABLE_AUTO_UPDATE=true` during version probes so routine CLI auto-updates do not break transfers while untested minor or major jumps still fail safely (see [0014. Match Antigravity CLI compatibility by tested minor release families](docs/decisions/0014-match-antigravity-cli-by-minor-release-family.md)).
-- **Hardened offline `.rehitch` cross-machine bundles:** Verified live on Windows across bare same-harness workspace remaps (`claude -> claude` and `agy 1.6.2 -> agy 1.6.2`), zero-leak cross-harness imports (`claude <-> agy 1.6.2`), 1-byte SHA-256 tamper rejection, raw ZIP central-directory `orig_filename` traversal validation, and explicit missing-`--cwd` refusal unless `--create-cwd` is supplied (see [0016. Package cross-machine sessions in hybrid portable bundles](docs/decisions/0016-package-cross-machine-sessions-in-hybrid-portable-bundles.md)).
-
-Known limitations remain explicit so users and contributors know exact boundaries:
-
-- **Offline-only verification for Codex and OpenCode so far:** Claude Code and Antigravity adapters are live-validated against installed binaries, whereas Codex and OpenCode adapters rest on offline synthetic fixtures and documented schemas until live CLI testing runs on a machine with those binaries installed.
-- **Codex sidebar registration (`state_5.sqlite`):** `rehitch` writes standard Codex rollout JSONL files resumable via `codex resume <id>`, and does not yet register rows into Codex's `state_5.sqlite` or `session_index.jsonl` sidebar indexes used by newer Codex desktop and CLI pickers.
-- **Antigravity synthesized-checkpoint prompt slicing:** Native `step_type = 23` `CHECKPOINT` steps read and write cleanly, while oversized multi-compacted sessions targeting Antigravity remain on Tier 2 archival until live `agy` prompt-token slicing at synthesized checkpoints is measured.
-- **Antigravity Desktop IDE `.pb` files:** Encrypted Desktop IDE trajectory files cannot be read offline from disk; Antigravity support covers Antigravity CLI SQLite databases and sibling Jetski `transcript.jsonl` stores.
-- **Offline token estimation variance:** Whole-session estimates for English prose, code, and JSON sit within `-3.3%` to `+6.2%` of OpenAI `o200k_base` and `cl100k_base` tokenizers (see [0010. Estimate context tokens with a content-only offline heuristic](docs/decisions/0010-estimate-tokens-with-content-only-offline-heuristic.md)), whereas non-Latin scripts vary more widely across vendor vocabularies and non-raster binary attachments use a fixed 512-token fallback.
-- **Offline local-only scope and open community extensions:** Hosted cloud sync stays outside scope; offline cross-machine moves run via self-contained `.rehitch` archives (`rehitch export` and `rehitch import`) with explicit workspace remapping. Optional capabilities such as direction-aware compact escalation modes, direct SSH transport on top of `.rehitch` archives, turn-level branching, incremental delta handoffs, MCP server exposure, ATIF export, and automated secret redaction remain open future extensions.
+Two studies explain why a full history is worth moving, and when it is not. KC and Budathoki (*Handoff Debt*, `arXiv:2606.02875`) report that a handoff with context cuts the median number of events the next agent needs by 20% to 59%, and its prompt tokens by 42% to 63%, against starting from the repository alone. Ganz et al. (*The Handoff Tax*, `arXiv:2608.24358`) compare 58,000 SWE-bench runs and find that a full history helps a weaker model continue a stronger one's work, while a stronger model rescuing a weaker one can do better with a compacted history.
 
 ---
 
 ## Core Architectural Pillars
 
-`rehitch` keeps Keel's Dependency Rule, inner layers never depending on outer ones, and four load-bearing decisions shape the package; [the map](docs/ARCHITECTURE.md) has the detail.
+`rehitch` keeps Keel's Dependency Rule, inner layers never depending on outer ones, and four decisions carry the rest. [The map](docs/ARCHITECTURE.md) has the detail.
 
-1. **One canonical XML provenance grammar.** Non-native events travel inline under `<rehitch-origin>` and `<rehitch-event>` envelopes while foreign tools adopt deterministic `rehitch__<source_harness>__<tool>` identifiers, preventing wrapper nesting and prefix stacking across multi-hop chains (see [0002. Preserve non-portable events inline under one XML grammar](docs/decisions/0002-preserve-non-portable-events-inline-under-one-xml-grammar.md)).
-2. **Settled turn-boundary normalization.** Unfinished trailing tool calls, dangling user prompts, and active `/rehitch` turns trim back to the last settled conversational pair with an explicit `InterruptedTurnEvent` notice (see [0003. Cut transfers at the last settled turn boundary](docs/decisions/0003-cut-transfers-at-the-last-settled-turn-boundary.md)).
-3. **Three-tier active-window compaction fitting.** Multi-compacted sessions whose active slice fits a compaction-aware target pass through natively with zero archive dump, non-replay targets keep the source harness's latest LLM compaction summary, and true active-window overflows archive verbatim to local Markdown offline (see [0008. Fit active compaction windows and bound OpenCode reads per session](docs/decisions/0008-fit-active-compaction-windows-and-bound-opencode-per-session.md) and [0009. Default Antigravity context budget to 160k tokens](docs/decisions/0009-default-antigravity-budget-to-160k-safe-window.md)).
-4. **Transactional writes with read-back parity and safe CLI boundaries.** Every local transfer and cross-machine `.rehitch` import writes through `FileTransactionJournal`, reads OpenCode databases strictly read-only while importing via the public CLI, updates Antigravity summaries via WAL-safe transactions, verifies per-entry SHA-256 digests on portable archives, and rolls back every created file, backup, and row on verification mismatch (see [0005. Import OpenCode bundles via public CLI and never write private SQLite tables](docs/decisions/0005-import-opencode-via-public-cli-not-direct-sqlite.md) and [0016. Package cross-machine sessions in hybrid portable bundles](docs/decisions/0016-package-cross-machine-sessions-in-hybrid-portable-bundles.md)).
+1. **One neutral timeline.** Every session becomes the same ten kinds of event, and one marking and naming rule covers all pairs of harnesses, so no table of tool names exists for any pair (see [0002. Preserve non-portable events inline under one XML grammar](docs/decisions/0002-preserve-non-portable-events-inline-under-one-xml-grammar.md)).
+2. **A clean end.** Every transfer ends on a settled turn and says what it trimmed (see [0003. Cut transfers at the last settled turn boundary](docs/decisions/0003-cut-transfers-at-the-last-settled-turn-boundary.md)).
+3. **Fitting without a model.** A long session is fitted by three fixed tiers offline, and nothing is dropped without an archive (see [0008. Fit active compaction windows and bound OpenCode reads per session](docs/decisions/0008-fit-active-compaction-windows-and-bound-opencode-per-session.md) and [0009. Default Antigravity context budget to 160k tokens](docs/decisions/0009-default-antigravity-budget-to-160k-safe-window.md)).
+4. **Write, read back, undo.** Every write goes through a journal that can take it back, and OpenCode's database is only ever read (see [0005. Import OpenCode bundles via public CLI and never write private SQLite tables](docs/decisions/0005-import-opencode-via-public-cli-not-direct-sqlite.md)).
 
 ---
 
@@ -173,96 +194,128 @@ rehitch/
 
 ## Key Features
 
-- **Sixteen local conversion routes:** Bidirectional local transfer across `claude`, `codex`, `antigravity`, and `opencode` with cryptographic reasoning signatures stripped on every route and foreign reasoning summaries omitted by default on Claude targets.
-- **Offline cross-machine `.rehitch` bundles (`export`, `inspect`, and `import`):** Packages any session into a SHA-256 verified hybrid ZIP archive carrying both `canonical.json` (for cross-harness imports on Machine 2) and raw native files (for bare same-harness moves with workspace path, Claude project slug, and `file://` URI remapping), credential-scrubbed git hints, missing-workspace and missing-`--cwd` refusal with interactive terminal recovery, and Zip-Slip, symlink, and Zip-Bomb guards.
-- **Idempotent multi-hop chains:** Full unwrap and re-emit across every two-hop chain and four-harness ring with zero wrapper nesting, zero double-prefixed tools, and zero duplicate memories or artifacts.
-- **Native Antigravity `1.5.x` / `1.6.x` and OpenCode `2.0.x` fidelity:** Concurrent SQLite WAL summary upserts with `raw_summary` protobuf metadata, native `step_type = 23` `CHECKPOINT` compactions, confined brain PNG round-trips, and read-only OpenCode SQLite parsing paired with validated v2 `SessionTransfer.Data` bundles.
-- **Cross-platform path and URI codecs:** Deterministic Linux, macOS, and Windows store resolution, forward Claude project slugging, and RFC `file://` URI round-tripping with zero Unix-only standard-library imports.
-- **Offline active-window fitting and content-only token sizing:** Three-tier compaction handling, local Markdown overflow archival, giant single-turn output bounding, and vision raster-header token estimation with zero external dependencies or network traffic.
-- **Incremental SQLite session catalog:** Indexes session metadata by `(mtime_ns, byte_size)` without storing conversation bodies, supporting unordered multi-token search across titles, IDs, and workspace paths.
-- **Managed `/rehitch` skill installer:** Installs and removes sentinel-guarded `SKILL.md` commands across all four harness configuration directories via `rehitch init` without altering unmanaged user files.
-- **Guarded SDK and interactive CLI:** Synchronous `RehitchEngineBuilder` and `RehitchEngine` library surface paired with an interactive terminal session picker (`rehitch`) and scriptable `--json` subcommands.
+- **Sixteen routes:** Every harness to every other, and to itself, in both directions.
+- **Native sessions:** The target resumes with its own command, tool calls replay, and compactions and images stay what they were.
+- **Return trips:** A session can go through several harnesses and come home without nested marks, renamed tools, or repeated memories.
+- **Portable bundles:** One checked `.rehitch` file moves a session to another machine, into the same harness or a different one.
+- **Long sessions that fit:** Oversized histories are fitted offline, and the full text stays in a local archive.
+- **Safe by default:** Signatures never cross vendors, reasoning that would trip Claude Code's safeguard stays out, and a failed write is undone.
+- **Memories on request:** Synced memories live in a marked block of `MEMORY.md`, and your own notes are never edited.
+- **A searchable catalog:** Titles, ids, and paths of local sessions, without their text, found by words in any order.
+- **Three ways in:** An interactive picker and scriptable commands with `--json`, a `/rehitch` command inside each harness, and a typed Python library.
 
 ---
 
 ## Getting Started
 
-### 1. Local Development (Python)
+### 1. Install
 
-Ensure you have Python 3.14+ installed. From this arrow's directory:
+You need Python 3.14 or later. From this folder:
 
 ```bash
-# Create and activate a virtual environment
+# For everyday use, install the command with pipx
+pipx install .
+
+# Or work in a virtual environment
 python -m venv .venv
 source .venv/bin/activate  # On Windows use: .venv\Scripts\activate
-
-# Install the package in editable mode with its development tooling
 pip install -e .
-pip install --group dev
 
-# Run the test, lint, import-contract, and type-check suite
-pytest
-ruff check . && lint-imports
-mypy src tests
+# See which harnesses it finds
+rehitch providers
 ```
 
-### 2. Command-Line Usage
+### 2. Move a Session to Another Harness
+
+List your sessions first. The newest ones from the current folder come at the top, and each line starts with the harness and the session id.
+
+```console
+$ rehitch list
+[claude     ] 7c0f3b52-5d0e-4b  2026-12-20T10:00:06.000Z  claude-opus-5-5       Fix the failing discount test  (/home/me/shop-api)
+```
+
+Then name the session and where it should go. The first characters of the id are enough, from six up. Add `--dry-run` to see the counts without writing anything.
+
+```console
+$ rehitch transfer 7c0f3b52 --to codex
+Verified transfer: claude (7c0f3b52-5d0) -> codex (a1a75f8d-f14)
+Counts: user=1, assistant=1, tools=2, reasoning=0, switches=0, subagents=0, artifacts=0, memories=0, compactions=0, trimmed=0, stripped_sigs=0
+Resume:  codex resume a1a75f8d-f142-41ab-b405-1e7068e6a578
+```
+
+`Verified` means the new session was read back and matched. Run the `Resume` line in your project folder, and the conversation continues in the new harness. The old session is still where it was.
+
+Running `rehitch` with nothing after it opens a picker that asks for the session and the target instead.
+
+### 3. Move a Session to Another Machine
+
+On the first machine, pack the session into a file:
 
 ```bash
-# Launch the interactive session picker (prioritizes the current working directory)
-rehitch
-
-# Inspect detected harnesses, CLI versions, and resolved OS store paths
-rehitch providers --json
-
-# List recent local sessions and inspect structure without printing raw bodies
-rehitch list --limit 25
-rehitch inspect <session-id-or-path>
-
-# Transfer a session with boundary trimming, memory sync, and read-back verification
-rehitch transfer <session-id-or-path> --to codex --exclude-current-turn --sync-memories
-
-# Export a portable cross-machine .rehitch archive (hybrid by default, or --canonical-only)
-rehitch export <session-id-or-path> -o session.rehitch
-rehitch export --latest --canonical-only --no-memories -o shareable.rehitch
-
-# Inspect and import a .rehitch archive on another machine (same harness bare or --to another harness)
-rehitch inspect session.rehitch
-rehitch import session.rehitch --inspect --json
-rehitch import session.rehitch --cwd /path/to/repo-on-machine-2 --sync-memories
-rehitch import session.rehitch --cwd /path/to/new-folder --create-cwd
-rehitch import session.rehitch --to antigravity --cwd /path/to/repo-on-machine-2
-
-# Common transfer overrides (dry-run, token budget, reasoning policy, CLI guard, OpenCode bundle, source caps)
-rehitch transfer <id> --to claude --dry-run --json
-rehitch transfer <id> --to antigravity --max-tokens 800000 --allow-untested-cli
-rehitch transfer <id> --to claude --include-reasoning
-rehitch transfer <id> --to codex --omit-reasoning
-rehitch transfer <id> --to opencode --output-bundle ./session-bundle.json
-rehitch transfer <id> --to claude --max-source-bytes 536870912 --max-records 200000
-
-# Refresh and query the local SQLite metadata catalog
-rehitch catalog refresh
-rehitch catalog search "auth lock" --include-paths
-
-# Install or uninstall managed /rehitch SKILL.md commands across all four harnesses
-rehitch init
-rehitch init --uninstall
+rehitch export 7c0f3b52 -o session.rehitch
 ```
 
-Environment variable overrides for local stores:
+Copy `session.rehitch` over by any means, then open it on the second machine with the folder that holds the project there:
 
-| Variable | Overrides |
+```bash
+rehitch inspect session.rehitch                                       # look inside first
+rehitch import session.rehitch --cwd /path/to/repo                    # same harness
+rehitch import session.rehitch --cwd /path/to/repo --to antigravity   # or another one
+```
+
+`import` prints a `Resume` line like `transfer` does. A default bundle can hold your reasoning signatures and workspace memories, so use the shareable form when the file goes to somebody else:
+
+```bash
+rehitch export 7c0f3b52 --canonical-only --no-memories -o shareable.rehitch
+```
+
+### 4. Hand Off From Inside a Harness
+
+`rehitch init` adds a `/rehitch` command to all four harnesses. After that, typing `/rehitch codex` in a Claude Code session moves that session to Codex and replies with the command that resumes it. The harness runs `rehitch` itself, so the command has to be on your `PATH`, which the `pipx` install above takes care of. `rehitch init --uninstall` removes only what it added.
+
+### 5. Options and Settings
+
+`rehitch <command> --help` lists every option. These are the ones most people need:
+
+| To | Use |
 | --- | --- |
-| `REHITCH_DATA_HOME` | SQLite catalog, overflow archives, and staged OpenCode bundles |
-| `CLAUDE_CONFIG_DIR` | Claude Code configuration root (`~/.claude` default) |
-| `CODEX_HOME` | OpenAI Codex rollout and memory root (`~/.codex` default) |
-| `ANTIGRAVITY_CLI_HOME` | Google Antigravity CLI SQLite conversations directory |
-| `ANTIGRAVITY_HOME` | Google Antigravity brain and knowledge directory |
-| `OPENCODE_DB_PATH` | OpenCode local SQLite database file |
-| `OPENCODE_CONFIG_DIR` | OpenCode configuration and skills directory |
+| Take the newest session of this folder instead of naming one | `--latest --cwd .` |
+| Leave out the prompt you are typing right now | `--exclude-current-turn` |
+| Also write the memories into the target's `MEMORY.md` | `--sync-memories` |
+| Start the target right away | `--launch` |
+| Keep more or less of a long session | `--max-tokens 800000` |
+| Keep reasoning summaries for Claude Code, or drop them for another target | `--include-reasoning`, `--omit-reasoning` |
+| Write for a harness version that has not been tested | `--allow-untested-cli` |
+| Write an OpenCode bundle to a file instead of importing it | `--output-bundle ./session-bundle.json` |
+| Read a session above the default limits of 256 MB or 100,000 records | `--max-source-bytes 536870912`, `--max-records 200000` |
+| Create the folder named by `--cwd` while importing | `--create-cwd` |
+| Read the result from a script | `--json` |
 
-### 3. Programmatic Usage
+Four commands help you look around. `rehitch providers` shows what is installed and where its files are, and `rehitch inspect <session-id>` counts what a session holds without printing its text. `rehitch catalog refresh` builds an index of your sessions, and `rehitch catalog search "auth lock" --include-paths` searches it.
+
+| If you see | It means |
+| --- | --- |
+| `No session found matching ...` | The id is wrong, or shorter than six characters. `rehitch list` shows the ids |
+| `... is outside tested ...` | The target harness has a version nobody has tried. Update `rehitch`, or accept the risk with `--allow-untested-cli` |
+| `Source workspace ... does not exist on this machine` | The bundle came from a folder this machine does not have. Name the right one with `--cwd` |
+| `Archive entry ... is damaged ...` | The file changed on the way. Copy the bundle again |
+| `... is not UTF-8 text ...` | Your `MEMORY.md` is in another encoding. Save it as UTF-8, or leave out `--sync-memories` |
+| `Zero settled user and assistant exchanges remain ...` | The session has no finished answer yet, so there is nothing to continue |
+| `... read-back parity verification failed` | The written session did not match and was removed again. For a bundle, try `--mode canonical`. Please report it with the counts it prints |
+
+The folders below are found automatically. Set a variable only if yours are somewhere else.
+
+| Variable | Points to |
+| --- | --- |
+| `REHITCH_DATA_HOME` | The catalog, overflow archives, and staged OpenCode bundles |
+| `CLAUDE_CONFIG_DIR` | Claude Code's folder (`~/.claude` by default) |
+| `CODEX_HOME` | Codex's sessions and memories (`~/.codex` by default) |
+| `ANTIGRAVITY_CLI_HOME` | The conversations of the Antigravity command-line tool |
+| `ANTIGRAVITY_HOME` | Antigravity's brain and knowledge folder |
+| `OPENCODE_DB_PATH` | OpenCode's database file |
+| `OPENCODE_CONFIG_DIR` | OpenCode's settings and skills folder |
+
+### 6. Use It From Python
 
 ```python
 from rehitch import RehitchEngineBuilder
@@ -280,7 +333,7 @@ imported = engine.import_bundle(exported.bundle_path, cwd_override="/path/to/rep
 print(manifest.mode, imported.applied_mode, imported.resume_command)
 ```
 
-### 4. Replacing a Built-In Harness Adapter
+### 7. Replace a Built-In Harness Adapter
 
 A plugin replaces the built-in adapter of one supported harness. Expose an `IHarnessAdapter` implementation (class or zero-argument factory) whose `harness_id()` returns `claude`, `codex`, `antigravity`, or `opencode` under the `rehitch.harnesses` entry-point group:
 
@@ -291,16 +344,22 @@ codex = "my_package.adapters:MyCodexAdapter"
 
 A plugin with any other id is skipped with a logged warning, because the domain schemas, the `rehitch__<source>__<tool>` names, and the CLI options accept those four ids alone.
 
-### 5. Testing and Live Validation Components
+### 8. Work on the Package
 
-Verification runs across four complementary layers so offline determinism and real-world harness compatibility are checked separately (full workshop documentation-audit commands live in [the agent guide](AGENTS.md)).
+```bash
+# Add the development tools, then run the tests, lint, import contracts, and type check
+pip install --group dev
+pytest
+ruff check . && lint-imports
+mypy src tests
+```
 
-| Testing component | What it verifies | How to run it |
+| Component | What it checks | How to run it |
 | --- | --- | --- |
-| Offline unit, adapter, and multi-hop suites (`tests/src/rehitch/` and `tests/fixtures/`) | All sixteen single-hop routes, all 64 two-hop chains, four-harness ring, portable `.rehitch` export/import across all four harnesses, Zip-Slip/symlink/Zip-Bomb/SHA-256 tamper rejection, credential-scrubbed git hints, missing-workspace and missing-`--cwd` refusal, signature redaction, WAL upserts, `step_type = 23` checkpoints, brain attachments, memory fences, rollback drills, and zero Unix-only standard-library imports; runs under `pytest-socket` blocking non-loopback traffic with hand-written port fakes and zero module patching | `pytest` |
-| Derandomized Hypothesis property suites | Provenance XML round-trips without nesting, tool-prefix stability, settled turn boundaries, Linux, macOS, and Windows `file://` URI round-trips, provenance-invariant token estimation, unsafe ZIP archive path rejection (including raw central-directory backslashes and null-byte smuggling), and lossless transfer and bundle facade translation (see [0035. Test stated invariants with derandomized properties](docs/inherited/0035-test-stated-invariants-with-derandomized-properties.md)) | Included in `pytest` |
-| Static, architecture, documentation, and packaging gates | Ruff lint and credential advisory (`S105`, `S106`), `import-linter` Dependency Rule enforcement, strict `mypy`, wheel and sdist build check, documentation and docstring audit plus planted-defect selftests, and cross-OS Continuous Integration on Linux, macOS, and Windows | `ruff check . && ruff check --select S105,S106 . && lint-imports && mypy src tests` (plus audit commands in [the agent guide](AGENTS.md)) |
-| Live host validation prompt suite | Four harness-agnostic, OS-adaptive prompts for real installed CLIs on Windows, macOS, and Linux: Prompt 1 full end-to-end scorecard, Prompt 2 read-only schema-drift and compaction capture probe, Prompt 3 controlled A/B refusal ablation, and Prompt 4 two-stage scoped sandbox cleanup | Paste the target prompt from [the live validation prompt suite](docs/LIVE-VALIDATION.md) into any installed coding harness inside an empty throwaway folder |
+| Unit, adapter, and chain suites (`tests/src/rehitch/`, `tests/fixtures/`) | All sixteen routes, all 64 two-hop chains, and a ring of four harnesses. Bundles across all four, with changed bytes, unsafe paths, symlinks, and oversized contents refused. Credentials removed from git hints, a missing workspace or `--cwd` refused, signatures stripped, WAL updates, `step_type = 23` checkpoints, brain attachments, memory fences, rollback, and no Unix-only imports. `pytest-socket` blocks the network, ports are replaced by hand-written fakes, and no module is patched | `pytest` |
+| Property suites, with Hypothesis and no randomness between runs | Marks survive a round trip without nesting, tool prefixes stay stable, every timeline ends on a settled turn, `file://` paths of the three operating systems survive a round trip, metadata never changes a token estimate, unsafe names in a bundle are refused, and reports lose nothing (see [0035. Test stated invariants with derandomized properties](docs/inherited/0035-test-stated-invariants-with-derandomized-properties.md)) | Included in `pytest` |
+| Static, documentation, and packaging gates | Lint and a credential advisory (`S105`, `S106`), the Dependency Rule, strict types, a wheel and sdist build, and a documentation audit with its own self-test, on Linux, macOS, and Windows | `ruff check . && ruff check --select S105,S106 . && lint-imports && mypy src tests`, and the audit commands in [the agent guide](AGENTS.md) |
+| Live validation prompts | Four prompts that adapt to the operating system and run in any installed harness. A full scorecard, a read-only probe for changed formats, an A/B test that isolates a refusal, and a two-stage cleanup | Paste one from [the live validation prompt suite](docs/LIVE-VALIDATION.md) into a harness inside an empty folder |
 
 ---
 
