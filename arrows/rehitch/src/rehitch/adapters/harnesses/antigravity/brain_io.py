@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from rehitch.adapters.filesystem import read_bounded_bytes
+from rehitch.adapters.filesystem import is_safe_file_name, read_bounded_bytes
 from rehitch.domain.exceptions import CorruptSessionError
 from rehitch.domain.interfaces import ITransactionJournal
 from rehitch.domain.schemas.artifacts import ArtifactKind, ArtifactSnapshotEvent, TodoItem
@@ -290,7 +290,7 @@ def read_brain_artifacts(antigravity_home: Path, session_id: str) -> list[Artifa
     antigravity_home : Path
         Antigravity app root (`~/.gemini/antigravity`).
     session_id : str
-        Session or brain directory identifier.
+        Session or brain directory identifier; one that is no plain file name has no brain folder.
 
 
     Returns
@@ -305,6 +305,8 @@ def read_brain_artifacts(antigravity_home: Path, session_id: str) -> list[Artifa
 
     """
 
+    if not is_safe_file_name(session_id):
+        return []
     brain_dir = antigravity_home / "brain" / session_id
     if not brain_dir.is_dir() or brain_dir.is_symlink():
         return []

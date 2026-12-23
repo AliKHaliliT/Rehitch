@@ -5,7 +5,7 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 
-from rehitch.adapters.filesystem import parse_jsonl_records, read_bounded_bytes
+from rehitch.adapters.filesystem import is_safe_file_name, parse_jsonl_records, read_bounded_bytes
 from rehitch.adapters.harnesses.codex.memory_io import sync_codex_memory_file
 from rehitch.adapters.harnesses.codex.subagent_reader import _peek_matches_parent
 from rehitch.core.config import RehitchConfig
@@ -20,12 +20,9 @@ from rehitch.domain.schemas.memories import MemorySnapshotEvent
 from rehitch.domain.schemas.provenance import HarnessId
 from rehitch.domain.schemas.sessions import CanonicalSession
 from rehitch.domain.schemas.transfers import WrittenTarget
+from rehitch.services.bundles import choose_target_session_id
 
 _ROLLOUT_STAMP_RE = re.compile(r"^(rollout-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2})-")
-
-
-def _is_safe_name(name: str) -> bool:
-    return bool(name) and "/" not in name and "\\" not in name and ".." not in name and "\x00" not in name
 
 
 def _rollout_target_path(codex_home: Path, orig_name: str, session_id: str) -> Path:
@@ -203,7 +200,8 @@ class CodexNativePacker(INativeSessionPacker):
         Returns
         -------
         package : NativeSessionPackage | None
-            Captured native Codex rollout package.
+            Captured native Codex rollout package, or `None` when a subagent rollout has a name no bundle
+            can carry, since an import missing that run would fail read-back.
 
 
         Raises
@@ -224,17 +222,19 @@ class CodexNativePacker(INativeSessionPacker):
                 arcname="native/codex/primary.jsonl",
                 role="native_primary",
                 sidecar_kind="primary",
-                relpath=primary_path.name,
+                relpath=primary_path.name if is_safe_file_name(primary_path.name) else None,
                 data=raw_primary,
             )
         ]
         parent_dir = primary_path.parent
         if parent_dir.is_dir():
             for candidate in sorted(parent_dir.glob("rollout-*.jsonl")):
-                if candidate == primary_path or candidate.is_symlink() or not _is_safe_name(candidate.name):
+                if candidate == primary_path or candidate.is_symlink():
                     continue
                 if not _peek_matches_parent(candidate, session.session_id):
                     continue
+                if not is_safe_file_name(candidate.name):
+                    return None
                 try:
                     sub_bytes, _ = read_bounded_bytes(
                         candidate,
@@ -296,7 +296,7 @@ class CodexNativePacker(INativeSessionPacker):
         Raises
         ------
         CorruptSessionError
-            When the primary rollout is missing or malformed.
+            When the primary rollout is missing or malformed, or the session ID cannot be preserved.
 
         """
 
@@ -304,7 +304,9 @@ class CodexNativePacker(INativeSessionPacker):
         if primary_item is None:
             raise CorruptSessionError("Native Codex bundle is missing its primary rollout JSONL.")
 
-        target_session_id = package.session_id if options.preserve_session_id else str(uuid.uuid4())
+        target_session_id = choose_target_session_id(
+            "codex", package.session_id, preserve=options.preserve_session_id
+        )
         orig_name = primary_item.relpath or f"rollout-{target_session_id}.jsonl"
         target_path = _rollout_target_path(self._codex_home, orig_name, target_session_id)
         rewritten = _rewrite_codex_jsonl(

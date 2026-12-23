@@ -7,7 +7,12 @@ from collections.abc import Callable, Mapping
 from contextlib import closing
 from pathlib import Path
 
-from rehitch.adapters.filesystem import path_to_file_uri, read_bounded_bytes
+from rehitch.adapters.filesystem import (
+    is_safe_file_name,
+    is_safe_relpath,
+    path_to_file_uri,
+    read_bounded_bytes,
+)
 from rehitch.adapters.harnesses.antigravity.adapter import (
     SUPPORTED_AGY_VERSIONS,
     _probe_agy_binary,
@@ -42,18 +47,11 @@ from rehitch.domain.schemas.bundles import (
 from rehitch.domain.schemas.memories import MemorySnapshotEvent
 from rehitch.domain.schemas.provenance import HarnessId
 from rehitch.domain.schemas.sessions import CanonicalSession
+from rehitch.domain.schemas.text import replace_lone_surrogate_escapes
 from rehitch.domain.schemas.transfers import WrittenTarget
+from rehitch.services.bundles import choose_target_session_id
 
 _MAX_BRAIN_FILE_BYTES = 16_777_216
-
-
-def _safe_relpath(raw: str) -> Path | None:
-    if not raw or "\x00" in raw or "\\" in raw or raw.startswith("/"):
-        return None
-    parts = raw.split("/")
-    if any(not p or p in {".", ".."} or ":" in p for p in parts):
-        return None
-    return Path(*parts)
 
 
 def _read_summary_meta(
@@ -100,6 +98,8 @@ def _collect_brain_files(
     session_id: str,
     max_total_bytes: int,
 ) -> list[NativePayloadFile]:
+    if not is_safe_file_name(session_id):
+        return []
     brain_dir = app_home / "brain" / session_id
     if not brain_dir.is_dir() or brain_dir.is_symlink():
         return []
@@ -112,7 +112,7 @@ def _collect_brain_files(
         if ".system_generated" in rel_parts:
             continue
         rel_posix = "/".join(rel_parts)
-        if _safe_relpath(rel_posix) is None:
+        if not is_safe_relpath(rel_posix):
             continue
         try:
             data, _ = read_bounded_bytes(
@@ -220,7 +220,7 @@ def _parse_summary_meta_file(package: NativeSessionPackage) -> Mapping[str, obje
     if meta_item is None:
         return {}
     try:
-        loaded = json.loads(meta_item.data.decode("utf-8"))
+        loaded = json.loads(replace_lone_surrogate_escapes(meta_item.data.decode("utf-8")))
         return loaded if isinstance(loaded, Mapping) else {}
     except (UnicodeDecodeError, json.JSONDecodeError):
         return {}
@@ -372,7 +372,7 @@ class AntigravityNativePacker(INativeSessionPacker):
                 arcname="native/antigravity/session.db",
                 role="native_primary",
                 sidecar_kind="primary",
-                relpath=db_path.name,
+                relpath=db_path.name if is_safe_file_name(db_path.name) else None,
                 data=db_bytes,
             ),
             NativePayloadFile(
@@ -430,7 +430,8 @@ class AntigravityNativePacker(INativeSessionPacker):
         UnsupportedVersionError
             When a detected `agy` CLI version sits outside tested minor release families.
         CorruptSessionError
-            When the bundled SQLite DB is missing or invalid.
+            When the bundled SQLite DB is missing or invalid, a brain path is unsafe, or the session
+            ID cannot be preserved.
 
         """
 
@@ -445,7 +446,9 @@ class AntigravityNativePacker(INativeSessionPacker):
         if primary_item is None:
             raise CorruptSessionError("Native Antigravity bundle is missing its primary session.db.")
 
-        target_session_id = package.session_id if options.preserve_session_id else str(uuid.uuid4())
+        target_session_id = choose_target_session_id(
+            "antigravity", package.session_id, preserve=options.preserve_session_id
+        )
         target_trajectory_id = str(uuid.uuid4())
         meta_json = _parse_summary_meta_file(package)
         git_branch = (
@@ -488,10 +491,9 @@ class AntigravityNativePacker(INativeSessionPacker):
         for item in package.files:
             if item.sidecar_kind != "brain_file" or not item.relpath:
                 continue
-            rel = _safe_relpath(item.relpath)
-            if rel is None:
+            if not is_safe_relpath(item.relpath):
                 raise CorruptSessionError(f"Unsafe Antigravity brain path in bundle: {item.relpath!r}")
-            dest = brain_root / rel
+            dest = brain_root / item.relpath
             journal.write_bytes_exclusive(str(dest), item.data)
             sidecars.append(str(dest))
 

@@ -115,6 +115,22 @@ def test_claude_reads_branched_session_and_transfers_bidirectionally_with_codex(
     assert any(Path(p).suffix == ".json" and json.loads(Path(p).read_text(encoding="utf-8")) for p in back_to_claude.sidecar_paths if p.endswith(".json"))
 
 
+def test_claude_transcript_session_id_cannot_send_the_subagent_lookup_outside_its_project(tmp_path: Path) -> None:
+    claude_home, _ = _copy_fixtures(tmp_path)
+    session_id = "11111111-1111-4111-8111-111111111111"
+    project = claude_home / "projects" / "-workspace-demo"
+    planted = tmp_path / "outside" / "subagents"
+    planted.mkdir(parents=True)
+    shutil.copy(project / session_id / "subagents" / "agent-sub01.jsonl", planted / "agent-sub01.jsonl")
+    transcript = project / f"{session_id}.jsonl"
+    with transcript.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps({"type": "custom-title", "customTitle": "T", "sessionId": "../../../outside"}) + "\n")
+
+    parsed = ClaudeAdapter(claude_home=claude_home).read_session(str(transcript))
+    assert parsed.session_id == "../../../outside"
+    assert not any(isinstance(ev, SubagentRunEvent) for ev in parsed.events)
+
+
 def test_claude_sync_memory_bounds_long_entries(tmp_path: Path) -> None:
     claude_home, _ = _copy_fixtures(tmp_path)
     archives = tmp_path / "archives"

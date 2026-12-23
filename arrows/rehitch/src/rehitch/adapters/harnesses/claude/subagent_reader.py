@@ -2,7 +2,7 @@ import json
 from collections.abc import Mapping
 from pathlib import Path
 
-from rehitch.adapters.filesystem import read_bounded_jsonl
+from rehitch.adapters.filesystem import is_safe_file_name, read_bounded_jsonl
 from rehitch.adapters.harnesses.claude.graph_walker import extract_active_records
 from rehitch.domain.exceptions import CorruptSessionError
 from rehitch.domain.schemas.events import SubagentRunEvent, SubagentStepSummary
@@ -173,7 +173,7 @@ def read_claude_subagents(
     session_path : Path
         Path to the parent Claude JSONL transcript file.
     session_id : str
-        Canonical parent Claude session identifier.
+        Canonical parent Claude session identifier; one that is no plain file name has no subagent folder.
     max_source_bytes : int
         Maximum bytes allowed per subagent JSONL file.
     max_record_bytes : int
@@ -194,6 +194,8 @@ def read_claude_subagents(
 
     """
 
+    if not is_safe_file_name(session_id):
+        return {}
     subagents_dir = session_path.parent / session_id / "subagents"
     if not subagents_dir.is_dir():
         return {}

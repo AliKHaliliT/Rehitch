@@ -148,7 +148,8 @@ class WorkspaceResolutionError(RehitchError):
 
     """
 
-    Raised when an imported bundle's source workspace does not exist locally and no `--cwd` override was supplied.
+    Raised when an import has no workspace to bind, because the bundle's own is absent or a network path
+    and no `--cwd` override was supplied, or because the supplied one does not exist.
 
 
     Attributes

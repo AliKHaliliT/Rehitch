@@ -1,12 +1,12 @@
 import io
-import re
 import zipfile
+from collections.abc import Sequence
 from hashlib import sha256
 from pathlib import Path
 
 from pydantic import ValidationError
 
-from rehitch.adapters.filesystem import read_bounded_bytes
+from rehitch.adapters.filesystem import is_safe_relpath, read_bounded_bytes
 from rehitch.core.config import RehitchConfig
 from rehitch.domain.exceptions import CorruptSessionError
 from rehitch.domain.interfaces import IBundleArchiveStore, ITransactionJournal
@@ -26,19 +26,20 @@ _MAX_ARCHIVE_ENTRIES = 10_000
 _MAX_MANIFEST_BYTES = 16_777_216
 _UNIX_MODE_MASK = 0o170000
 _UNIX_SYMLINK_MODE = 0o120000
-_DRIVE_SEG_RE = re.compile(r"^[A-Za-z]:")
 
 
-def _validate_arcname(arcname: str) -> str:
-    if not arcname or "\x00" in arcname or "\\" in arcname or arcname.startswith("/"):
-        raise CorruptSessionError(f"Unsafe archive entry path: {arcname!r}")
-    parts = arcname.split("/")
-    if _DRIVE_SEG_RE.match(parts[0]):
-        raise CorruptSessionError(f"Drive-prefixed archive entry path refused: {arcname!r}")
-    for part in parts:
-        if not part or part in {".", ".."}:
-            raise CorruptSessionError(f"Path traversal segment in archive entry: {arcname!r}")
-    return arcname
+def _validate_arcname(arcname: str) -> None:
+    if not is_safe_relpath(arcname):
+        raise CorruptSessionError(f"Unsafe archive entry path, refused as path traversal: {arcname!r}")
+
+
+def _validate_entry_paths(entries: Sequence[BundleEntryDigest]) -> None:
+    for entry in entries:
+        _validate_arcname(entry.arcname)
+        if entry.relpath is not None and not is_safe_relpath(entry.relpath):
+            raise CorruptSessionError(
+                f"Unsafe relpath for bundle entry '{entry.arcname}', refused as path traversal: {entry.relpath!r}"
+            )
 
 
 def _is_zip_symlink(info: zipfile.ZipInfo) -> bool:
@@ -130,8 +131,7 @@ def _parse_manifest_from_zip(
         manifest = BundleManifest.model_validate_json(raw_manifest.decode("utf-8"))
     except (UnicodeDecodeError, ValidationError) as exc:
         raise CorruptSessionError(f"Invalid bundle manifest: {exc}") from exc
-    for entry in manifest.entries:
-        _validate_arcname(entry.arcname)
+    _validate_entry_paths(manifest.entries)
     return manifest
 
 
@@ -256,11 +256,11 @@ class ZipBundleArchiveStore(IBundleArchiveStore):
 
         """
 
+        _validate_entry_paths(manifest.entries)
         canonical_bytes = serialize_canonical_session(canonical_session)
         payload_map: dict[str, bytes] = {CANONICAL_ENTRY_NAME: canonical_bytes}
         if native_package is not None:
             for item in native_package.files:
-                _validate_arcname(item.arcname)
                 if item.arcname in payload_map or item.arcname == MANIFEST_ENTRY_NAME:
                     raise CorruptSessionError(f"Duplicate or reserved archive entry: {item.arcname}")
                 payload_map[item.arcname] = item.data

@@ -4,6 +4,7 @@ import pytest
 
 from rehitch.core.config import RehitchConfig
 from rehitch.domain.exceptions import (
+    CorruptSessionError,
     RehitchError,
     VerificationFailedError,
     WorkspaceResolutionError,
@@ -247,6 +248,45 @@ class _FakeWorkspaceResolver(IWorkspaceResolver):
         return left.rstrip("/\\") == right.rstrip("/\\")
 
 
+class _RecordingWorkspaceResolver(_FakeWorkspaceResolver):
+    def __init__(self, *, existing_dirs: set[str], os_id: SourceOsId) -> None:
+        super().__init__(existing_dirs=existing_dirs, os_id=os_id)
+        self.opened: list[str] = []
+
+    def directory_exists(self, path: str) -> bool:
+        self.opened.append(path)
+        return super().directory_exists(path)
+
+    def ensure_directory(self, path: str) -> str:
+        self.opened.append(path)
+        return super().ensure_directory(path)
+
+
+def _bundle_service(
+    session: CanonicalSession,
+    resolver: IWorkspaceResolver,
+    journals: list[_FakeJournal],
+) -> BundleService:
+    def _mk_journal() -> ITransactionJournal:
+        journal = _FakeJournal()
+        journals.append(journal)
+        return journal
+
+    claude = _FakeAdapter("claude", session)
+    svc = BundleService(
+        adapters={"claude": claude},
+        transfer_service=TransferService({"claude": claude}, RehitchConfig(), _mk_journal),
+        bundle_store=_InMemoryBundleStore(),
+        native_packers={"claude": _FakePacker("claude")},
+        workspace_resolver=resolver,
+        config=RehitchConfig(),
+        journal_factory=_mk_journal,
+    )
+    svc.export_session(session.source_path, "claude", ExportOptions(output_path="/bundles/b.rehitch"))
+    journals.clear()
+    return svc
+
+
 def _make_session(*, cwd: str = r"D:\Work\proj", dangling: bool = False) -> CanonicalSession:
     prov = ProvenanceRef(
         source_harness="claude",
@@ -378,6 +418,58 @@ def test_import_bundle_refuses_missing_workspace_with_git_hints_and_zero_writes(
     )
     assert dry_res.dry_run is True
     assert machine2_resolver.directory_exists("/Users/ali/missing-dir") is False
+
+
+@pytest.mark.parametrize(
+    "share",
+    [r"\\localhost\share\proj", "//localhost/share/proj", r"\/localhost/share/proj", r"\??\UNC\localhost\share\proj"],
+)
+def test_import_opens_a_network_workspace_only_when_the_user_names_it(share: str) -> None:
+    resolver = _RecordingWorkspaceResolver(existing_dirs={share}, os_id="nt")
+    journals: list[_FakeJournal] = []
+    svc = _bundle_service(_make_session(cwd=share), resolver, journals)
+
+    with pytest.raises(WorkspaceResolutionError) as refused:
+        svc.import_bundle(ImportOptions(bundle_path="/bundles/b.rehitch"))
+    assert resolver.opened == []
+    assert journals == []
+    assert refused.value.source_cwd == share
+    message = str(refused.value)
+    assert "is a network path" in message
+    assert "--cwd" in message
+    assert "does not exist" not in message
+
+    bound = svc.import_bundle(ImportOptions(bundle_path="/bundles/b.rehitch", cwd_override=share))
+    assert resolver.opened == [share]
+    assert bound.effective_cwd == share
+    assert bound.cwd_remapped is False
+
+
+def test_import_under_a_local_cwd_never_opens_the_network_workspace_of_the_bundle() -> None:
+    resolver = _RecordingWorkspaceResolver(existing_dirs={r"D:\Work\proj"}, os_id="nt")
+    session = _make_session(cwd="//localhost/share/proj")
+    svc = _bundle_service(session, resolver, [])
+    preview = svc.import_bundle(
+        ImportOptions(bundle_path="/bundles/b.rehitch", cwd_override=r"D:\Work\proj", dry_run=True)
+    )
+    assert resolver.opened == [r"D:\Work\proj"]
+    assert preview.cwd_remapped is True
+
+
+def test_posix_import_still_binds_a_workspace_spelled_with_a_doubled_slash() -> None:
+    resolver = _RecordingWorkspaceResolver(existing_dirs={"//workspace/proj"}, os_id="linux")
+    svc = _bundle_service(_make_session(cwd="//workspace/proj"), resolver, [])
+    bound = svc.import_bundle(ImportOptions(bundle_path="/bundles/b.rehitch"))
+    assert bound.effective_cwd == "//workspace/proj"
+
+
+def test_dry_run_does_not_promise_an_id_the_import_would_refuse() -> None:
+    resolver = _FakeWorkspaceResolver(existing_dirs={r"D:\Work\proj"})
+    session = _make_session().model_copy(update={"session_id": "../../../escape"})
+    svc = _bundle_service(session, resolver, [])
+    with pytest.raises(CorruptSessionError, match="Drop --preserve-id"):
+        svc.import_bundle(ImportOptions(bundle_path="/bundles/b.rehitch", dry_run=True, preserve_session_id=True))
+    assert svc.import_bundle(ImportOptions(bundle_path="/bundles/b.rehitch", dry_run=True)).dry_run is True
 
 
 def test_export_canonical_only_and_exclude_current_turn_strip_native_and_signatures() -> None:

@@ -80,7 +80,7 @@ def prompt_import_workspace(
 
     """
 
-    Prompt interactively for a local workspace directory when an imported bundle's original path is absent.
+    Prompt interactively for a local workspace directory when an imported bundle's own path is not usable here.
 
 
     Parameters
@@ -109,7 +109,7 @@ def prompt_import_workspace(
 
     """
 
-    hint_parts = [f"Source workspace '{source_cwd or '(unset)'}' ({source_os}) not found locally."]
+    hint_parts = [f"Source workspace '{source_cwd or '(unset)'}' ({source_os}) cannot be used on this machine as recorded."]
     if git_remote:
         branch_note = f" [{git_branch}]" if git_branch else ""
         hint_parts.append(f"Repo: {git_remote}{branch_note}")

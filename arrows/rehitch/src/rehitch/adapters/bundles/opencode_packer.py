@@ -1,9 +1,8 @@
 import json
-import uuid
 from collections.abc import Mapping
 from pathlib import Path
 
-from rehitch.adapters.filesystem import read_bounded_bytes, resolve_paths
+from rehitch.adapters.filesystem import is_safe_file_name, read_bounded_bytes, resolve_paths
 from rehitch.adapters.harnesses.opencode.adapter import _OPENCODE_2_0_RE, _quote_shell_arg
 from rehitch.adapters.harnesses.opencode.cli_bridge import (
     IOpenCodeCliBridge,
@@ -26,6 +25,7 @@ from rehitch.domain.schemas.bundles import (
 from rehitch.domain.schemas.provenance import HarnessId
 from rehitch.domain.schemas.sessions import CanonicalSession
 from rehitch.domain.schemas.transfers import WrittenTarget
+from rehitch.services.bundles import choose_target_session_id
 
 
 def _rewrite_opencode_bundle_json(
@@ -206,7 +206,7 @@ class OpenCodeNativePacker(INativeSessionPacker):
                 max_source_bytes=self._config.max_source_bytes,
                 reject_symlink=True,
             )
-            relpath = candidate.name
+            file_name = candidate.name
         elif "#" in source_path:
             db_part, sid = source_path.rsplit("#", 1)
             bundle, _ = read_opencode_db_bundle(
@@ -216,7 +216,7 @@ class OpenCodeNativePacker(INativeSessionPacker):
                 max_source_bytes=self._config.max_source_bytes,
             )
             raw_bytes = (json.dumps(bundle, ensure_ascii=False, indent=2) + "\n").encode("utf-8", "backslashreplace")
-            relpath = f"{sid}.opencode.json"
+            file_name = f"{sid}.opencode.json"
         else:
             return None
 
@@ -229,7 +229,7 @@ class OpenCodeNativePacker(INativeSessionPacker):
                     arcname="native/opencode/bundle.json",
                     role="native_primary",
                     sidecar_kind="opencode_bundle",
-                    relpath=relpath,
+                    relpath=file_name if is_safe_file_name(file_name) else None,
                     data=raw_bytes,
                 ),
             ),
@@ -298,7 +298,8 @@ class OpenCodeNativePacker(INativeSessionPacker):
         Raises
         ------
         CorruptSessionError
-            When the primary OpenCode JSON payload is missing or malformed.
+            When the primary OpenCode JSON payload is missing or malformed, or the session ID
+            cannot be preserved.
         UnsupportedVersionError
             When a detected OpenCode CLI sits outside tested `2.0.x` without override or `--output-bundle`.
 
@@ -309,10 +310,8 @@ class OpenCodeNativePacker(INativeSessionPacker):
         if primary_item is None:
             raise CorruptSessionError("Native OpenCode bundle is missing its primary bundle.json.")
 
-        target_session_id = (
-            package.session_id
-            if (options.preserve_session_id and package.session_id.startswith("ses_"))
-            else f"ses_{uuid.uuid4().hex[:24]}"
+        target_session_id = choose_target_session_id(
+            "opencode", package.session_id, preserve=options.preserve_session_id
         )
         bundle_path = (
             Path(options.output_bundle_path)

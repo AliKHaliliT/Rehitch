@@ -1,9 +1,13 @@
 import glob
 import json
-import uuid
 from pathlib import Path
 
-from rehitch.adapters.filesystem import claude_project_slug, parse_jsonl_records, read_bounded_bytes
+from rehitch.adapters.filesystem import (
+    claude_project_slug,
+    is_safe_file_name,
+    parse_jsonl_records,
+    read_bounded_bytes,
+)
 from rehitch.adapters.harnesses.claude.memory_io import sync_claude_memory_file
 from rehitch.core.config import RehitchConfig
 from rehitch.domain.exceptions import CorruptSessionError
@@ -18,18 +22,7 @@ from rehitch.domain.schemas.memories import MemorySnapshotEvent
 from rehitch.domain.schemas.provenance import HarnessId
 from rehitch.domain.schemas.sessions import CanonicalSession
 from rehitch.domain.schemas.transfers import WrittenTarget
-
-
-def _is_safe_name(name: str) -> bool:
-    return bool(name) and "/" not in name and "\\" not in name and ".." not in name and "\x00" not in name
-
-
-def _is_uuid4(value: str) -> bool:
-    try:
-        parsed = uuid.UUID(value)
-    except ValueError:
-        return False
-    return parsed.version == 4 and str(parsed) == value.lower()
+from rehitch.services.bundles import choose_target_session_id
 
 
 def _rewrite_claude_jsonl(
@@ -52,14 +45,18 @@ def _collect_claude_subagents(
     primary_path: Path,
     session_id: str,
     max_source_bytes: int,
-) -> list[NativePayloadFile]:
+) -> list[NativePayloadFile] | None:
     out: list[NativePayloadFile] = []
+    if not is_safe_file_name(session_id):
+        return out
     sub_dir = primary_path.parent / session_id / "subagents"
     if not sub_dir.is_dir() or sub_dir.is_symlink():
         return out
     for candidate in sorted(sub_dir.glob("agent-*.jsonl")):
-        if candidate.is_symlink() or not _is_safe_name(candidate.name):
+        if candidate.is_symlink():
             continue
+        if not is_safe_file_name(candidate.name):
+            return None
         try:
             data, _ = read_bounded_bytes(candidate, max_source_bytes=max_source_bytes, reject_symlink=True)
         except CorruptSessionError:
@@ -82,10 +79,10 @@ def _collect_claude_todos(
 ) -> list[NativePayloadFile]:
     out: list[NativePayloadFile] = []
     todos_dir = claude_home / "todos"
-    if not todos_dir.is_dir() or todos_dir.is_symlink() or not _is_safe_name(session_id):
+    if not todos_dir.is_dir() or todos_dir.is_symlink() or not is_safe_file_name(session_id):
         return out
     for candidate in sorted(todos_dir.glob(f"{glob.escape(session_id)}*.json")):
-        if candidate.is_symlink() or not _is_safe_name(candidate.name):
+        if candidate.is_symlink() or not is_safe_file_name(candidate.name):
             continue
         try:
             data, _ = read_bounded_bytes(candidate, max_source_bytes=4_194_304, reject_symlink=True)
@@ -116,7 +113,7 @@ def _collect_claude_plans(
         if not isinstance(ev, ArtifactSnapshotEvent) or not ev.source_relpath.startswith("plans/"):
             continue
         name = Path(ev.source_relpath).name
-        if not _is_safe_name(name) or name in seen:
+        if not is_safe_file_name(name) or name in seen:
             continue
         candidate = plans_dir / name
         if not candidate.is_file() or candidate.is_symlink():
@@ -150,7 +147,7 @@ def _collect_claude_memories(
         return []
     out: list[NativePayloadFile] = []
     for candidate in sorted(mem_dir.glob("*.md")):
-        if candidate.is_symlink() or not _is_safe_name(candidate.name):
+        if candidate.is_symlink() or not is_safe_file_name(candidate.name):
             continue
         try:
             data, _ = read_bounded_bytes(candidate, max_source_bytes=1_048_576, reject_symlink=True)
@@ -180,7 +177,7 @@ def _restore_claude_memories(
     need_merge = False
     for item in memory_files:
         name = item.relpath or Path(item.arcname).name
-        if not _is_safe_name(name) or not name.endswith(".md"):
+        if not name.endswith(".md"):
             continue
         target = mem_dir / name
         normalized = item.data.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
@@ -305,7 +302,8 @@ class ClaudeNativePacker(INativeSessionPacker):
         Returns
         -------
         package : NativeSessionPackage | None
-            Captured native Claude files ready for hybrid `.rehitch` bundling.
+            Captured native Claude files ready for hybrid `.rehitch` bundling, or `None` when a subagent
+            file has a name no bundle can carry, since an import missing that run would fail read-back.
 
 
         Raises
@@ -325,11 +323,14 @@ class ClaudeNativePacker(INativeSessionPacker):
                 arcname="native/claude/primary.jsonl",
                 role="native_primary",
                 sidecar_kind="primary",
-                relpath=primary_path.name,
+                relpath=primary_path.name if is_safe_file_name(primary_path.name) else None,
                 data=raw_primary,
             )
         ]
-        files.extend(_collect_claude_subagents(primary_path, session.session_id, self._config.max_source_bytes))
+        subagents = _collect_claude_subagents(primary_path, session.session_id, self._config.max_source_bytes)
+        if subagents is None:
+            return None
+        files.extend(subagents)
         files.extend(_collect_claude_todos(self._claude_home, session.session_id))
         files.extend(_collect_claude_plans(self._claude_home, session))
         if include_memories:
@@ -353,8 +354,8 @@ class ClaudeNativePacker(INativeSessionPacker):
         memory_files: list[NativePayloadFile],
     ) -> None:
         name = item.relpath or Path(item.arcname).name
-        if not _is_safe_name(name):
-            return
+        if not is_safe_file_name(name):
+            raise CorruptSessionError(f"Unsafe Claude sidecar name in bundle: {name!r}")
         if item.sidecar_kind == "subagent":
             sub_path = project_dir / target_session_id / "subagents" / name
             rewritten_sub = _rewrite_claude_jsonl(
@@ -412,7 +413,8 @@ class ClaudeNativePacker(INativeSessionPacker):
         Raises
         ------
         CorruptSessionError
-            When the native package is missing its primary transcript or contains malformed JSONL.
+            When the native package is missing its primary transcript or contains malformed JSONL,
+            names an unsafe sidecar, or carries a session ID that cannot be preserved.
 
         """
 
@@ -420,10 +422,8 @@ class ClaudeNativePacker(INativeSessionPacker):
         if primary_item is None:
             raise CorruptSessionError("Native Claude bundle is missing its primary JSONL transcript.")
 
-        target_session_id = (
-            package.session_id
-            if (options.preserve_session_id and _is_uuid4(package.session_id))
-            else str(uuid.uuid4())
+        target_session_id = choose_target_session_id(
+            "claude", package.session_id, preserve=options.preserve_session_id
         )
         project_dir = self._claude_home / "projects" / claude_project_slug(effective_cwd)
         target_path = project_dir / f"{target_session_id}.jsonl"

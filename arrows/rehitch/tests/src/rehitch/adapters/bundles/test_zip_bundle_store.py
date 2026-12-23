@@ -107,6 +107,93 @@ def _build_manifest(
     )
 
 
+def _package_with_plan(session: CanonicalSession, arcname: str, relpath: str | None) -> NativeSessionPackage:
+    return NativeSessionPackage(
+        harness="claude",
+        session_id=session.session_id,
+        source_cwd=session.cwd,
+        files=(
+            NativePayloadFile(
+                arcname="native/claude/primary.jsonl",
+                role="native_primary",
+                sidecar_kind="primary",
+                data=b'{"type":"user"}\n',
+            ),
+            NativePayloadFile(
+                arcname=arcname,
+                role="artifact",
+                sidecar_kind="plan",
+                relpath=relpath,
+                data=b"# Plan",
+            ),
+        ),
+    )
+
+
+def _write_unchecked(path: Path, session: CanonicalSession, package: NativeSessionPackage) -> None:
+    # The archive an attacker writes, with every digest right and no check on any name.
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr(MANIFEST_ENTRY_NAME, _build_manifest(session, package).model_dump_json())
+        zf.writestr(CANONICAL_ENTRY_NAME, serialize_canonical_session(session))
+        for item in package.files:
+            info = zipfile.ZipInfo("placeholder")
+            info.filename = item.arcname
+            zf.writestr(info, item.data)
+
+
+_HOSTILE_NAMES = (
+    ("native/claude/plans/plan.md", "../plan.md"),
+    ("native/claude/plans/plan.md", "sub/../../plan.md"),
+    ("native/claude/plans/plan.md", "/plan.md"),
+    ("native/claude/plans/plan.md", "sub\\plan.md"),
+    ("native/claude/plans/plan.md", "D:plan.md"),
+    ("native/claude/plans/plan.md", "sub/plan.md:stream"),
+    ("native/claude/plans/plan.md", "plan\x00.md"),
+    ("native/claude/plans/plan.md", ""),
+    # With no relpath the Claude packer takes the last segment of the arcname as the file name.
+    ("native/claude/plans/D:plan.md", None),
+    ("native/claude/D:plans/plan.md", None),
+)
+
+
+@pytest.mark.parametrize(("arcname", "relpath"), _HOSTILE_NAMES)
+def test_file_name_that_could_leave_its_folder_is_refused_on_read_and_on_write(
+    tmp_path: Path, arcname: str, relpath: str | None
+) -> None:
+    store = ZipBundleArchiveStore(RehitchConfig())
+    session = _sample_session()
+    package = _package_with_plan(session, arcname, relpath)
+    received = tmp_path / "received.rehitch"
+    _write_unchecked(received, session, package)
+    with pytest.raises(CorruptSessionError, match="path traversal"):
+        store.read_manifest(str(received))
+    with pytest.raises(CorruptSessionError, match="path traversal"):
+        store.read_bundle(str(received))
+
+    exported = tmp_path / "exported.rehitch"
+    with pytest.raises(CorruptSessionError, match="path traversal"):
+        store.write_bundle(
+            str(exported), _build_manifest(session, package), session, package, FileTransactionJournal(tmp_path / "archives")
+        )
+    assert not exported.exists()
+
+
+def test_plain_name_and_absent_relpath_survive_the_name_check(tmp_path: Path) -> None:
+    store = ZipBundleArchiveStore(RehitchConfig())
+    session = _sample_session()
+    package = _package_with_plan(session, "native/claude/plans/notes..old é.md", "attachments/notes..old é.md")
+    bundle = tmp_path / "plain.rehitch"
+    journal = FileTransactionJournal(tmp_path / "archives")
+    store.write_bundle(str(bundle), _build_manifest(session, package), session, package, journal)
+    journal.commit()
+    _, _, loaded = store.read_bundle(str(bundle))
+    assert loaded is not None
+    assert {item.sidecar_kind: item.relpath for item in loaded.files} == {
+        "primary": None,
+        "plan": "attachments/notes..old é.md",
+    }
+
+
 def test_zip_bundle_store_round_trips_hybrid_and_canonical_archives(tmp_path: Path) -> None:
     store = ZipBundleArchiveStore(RehitchConfig())
     session = _sample_session()
@@ -224,7 +311,7 @@ def test_zip_bundle_store_refuses_zip_slip_traversal_symlinks_and_zip_bombs(tmp_
         store.read_manifest(str(bomb))
 
 
-@settings(derandomize=True, database=None, max_examples=60)
+@settings(derandomize=True, database=None, max_examples=90)
 @given(
     bad_name=st.one_of(
         st.text(min_size=1, max_size=16).map(lambda s: f"../{s}"),
@@ -233,6 +320,9 @@ def test_zip_bundle_store_refuses_zip_slip_traversal_symlinks_and_zip_bombs(tmp_
         st.text(min_size=1, max_size=16).map(lambda s: f"native\\{s}"),
         st.text(min_size=1, max_size=16).map(lambda s: f"native/sub/../{s}"),
         st.text(min_size=1, max_size=16).map(lambda s: f"native/ok\x00{s}"),
+        st.tuples(st.text(max_size=8), st.text(max_size=8)).map(lambda p: f"{p[0]}:{p[1]}/ok"),
+        st.tuples(st.text(max_size=8), st.text(max_size=8)).map(lambda p: f"native/{p[0]}:{p[1]}/ok"),
+        st.tuples(st.text(max_size=8), st.text(max_size=8)).map(lambda p: f"native/ok/{p[0]}:{p[1]}"),
     )
 )
 def test_property_zip_bundle_store_rejects_any_unsafe_arcname(bad_name: str) -> None:

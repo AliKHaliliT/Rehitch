@@ -1,9 +1,13 @@
 import base64
 import json
+import os
+import re
 import shutil
 import sqlite3
 import struct
+import zipfile
 import zlib
+from collections.abc import Callable
 from contextlib import closing
 from hashlib import sha256
 from pathlib import Path
@@ -15,6 +19,7 @@ from rehitch.adapters.bundles import (
     ClaudeNativePacker,
     CodexNativePacker,
     OpenCodeNativePacker,
+    ZipBundleArchiveStore,
 )
 from rehitch.adapters.filesystem import FileTransactionJournal, claude_project_slug, resolve_paths
 from rehitch.adapters.harnesses.antigravity import AntigravityAdapter
@@ -23,18 +28,54 @@ from rehitch.adapters.harnesses.antigravity.proto_wire import decode_fields, fir
 from rehitch.adapters.harnesses.opencode import IOpenCodeCliBridge, OpenCodeAdapter
 from rehitch.core.config import RehitchConfig
 from rehitch.domain.exceptions import CorruptSessionError, TargetConflictError, UnsupportedVersionError
-from rehitch.domain.schemas.bundles import ImportOptions, NativePayloadFile, NativeSessionPackage
+from rehitch.domain.interfaces import INativeSessionPacker, ITransactionJournal
+from rehitch.domain.schemas.bundles import (
+    MANIFEST_ENTRY_NAME,
+    ImportOptions,
+    NativePayloadFile,
+    NativeSessionPackage,
+)
 from rehitch.domain.schemas.events import (
     AssistantMessageEvent,
     CompactionEvent,
     MediaAttachment,
     UserMessageEvent,
 )
-from rehitch.domain.schemas.provenance import OriginStamp, ProvenanceRef
+from rehitch.domain.schemas.provenance import HARNESS_IDS, HarnessId, OriginStamp, ProvenanceRef
 from rehitch.domain.schemas.sessions import CanonicalSession
 from rehitch.facade.engine import RehitchEngine, RehitchEngineBuilder
 
 FIXTURES_ROOT = Path(__file__).resolve().parents[4] / "fixtures"
+CLAUDE_ID = "11111111-1111-4111-8111-111111111111"
+CODEX_ID = "22222222-2222-4222-8222-222222222222"
+OPENCODE_ID = "ses_88888888888848888888888888888888"
+# File names that Linux, macOS, or Windows can store and no bundle can carry to every OS.
+ODD_NAMES = ("odd:name", "odd\\name", "odd\udcffname")
+
+
+class _RecordingJournal(ITransactionJournal):
+    def __init__(self) -> None:
+        self.written: list[str] = []
+
+    def write_bytes_exclusive(self, path: str, data: bytes) -> None:
+        _ = data
+        self.written.append(path)
+
+    def replace_bytes_with_backup(self, path: str, data: bytes) -> None:
+        self.write_bytes_exclusive(path, data)
+
+    def write_archive(self, archive_name: str, content: str) -> str:
+        _ = content
+        return archive_name
+
+    def register_cleanup(self, callback: Callable[[], None]) -> None:
+        _ = callback
+
+    def commit(self) -> None:
+        return
+
+    def rollback(self) -> None:
+        return
 
 
 class _SilentOpenCodeBridge(IOpenCodeCliBridge):
@@ -129,6 +170,276 @@ def _build_machine_engine(
         .build()
     )
     return engine, claude_home, codex_home, agy_cli, agy_app, data_dir
+
+
+def _workspace(tmp_path: Path) -> str:
+    folder = tmp_path / "workspace"
+    folder.mkdir(exist_ok=True)
+    return str(folder)
+
+
+def _export_bundle(tmp_path: Path, harness: HarnessId) -> tuple[Path, str]:
+    engine, *_ = _build_machine_engine(tmp_path / "m1", seed_fixtures=True)
+    if harness == "antigravity":
+        moved = engine.transfer(CLAUDE_ID, "antigravity", cwd_override=_workspace(tmp_path))
+        session_id = moved.target_session_id
+    else:
+        session_id = {"claude": CLAUDE_ID, "codex": CODEX_ID, "opencode": OPENCODE_ID}[harness]
+    bundle = tmp_path / f"{harness}.rehitch"
+    assert engine.export_session(session_id, str(bundle), source_harness=harness).includes_native is True
+    return bundle, session_id
+
+
+def _forge_bundle(tmp_path: Path, harness: HarnessId, session_id: str) -> Path:
+    # Whoever holds the file can rename the session throughout and recompute every digest.
+    bundle, original_id = _export_bundle(tmp_path, harness)
+    with zipfile.ZipFile(bundle) as original:
+        members = {name: original.read(name) for name in original.namelist()}
+    manifest = json.loads(members.pop(MANIFEST_ENTRY_NAME))
+    manifest["source_session_id"] = session_id
+    for entry in manifest["entries"]:
+        name = entry["arcname"]
+        if name.endswith((".json", ".jsonl")):
+            members[name] = members[name].replace(original_id.encode(), session_id.encode())
+        entry.update(sha256=sha256(members[name]).hexdigest(), byte_size=len(members[name]))
+    forged = tmp_path / "forged.rehitch"
+    with zipfile.ZipFile(forged, "w") as target:
+        target.writestr(MANIFEST_ENTRY_NAME, json.dumps(manifest))
+        for name, data in members.items():
+            target.writestr(name, data)
+    return forged
+
+
+def _everything_under(root: Path) -> list[str]:
+    return sorted(str(path.relative_to(root)) for path in root.rglob("*"))
+
+
+def _store_or_skip(folder: Path, name: str, data: bytes) -> Path:
+    try:
+        (folder / name).write_bytes(data)
+    except OSError:
+        pytest.skip("this filesystem cannot store such a name")
+    if name not in os.listdir(folder):
+        pytest.skip("this filesystem stores such a name as another one")
+    return folder / name
+
+
+@pytest.mark.parametrize("harness", HARNESS_IDS)
+def test_preserved_id_names_the_restored_session_and_its_resume_command(tmp_path: Path, harness: HarnessId) -> None:
+    bundle, session_id = _export_bundle(tmp_path, harness)
+    engine, *_ = _build_machine_engine(tmp_path / "m2", seed_fixtures=False)
+    imported = engine.import_bundle(str(bundle), cwd_override=_workspace(tmp_path), preserve_session_id=True)
+    assert imported.applied_mode == "native"
+    assert imported.target_session_id == session_id
+    assert session_id in Path(imported.target_path).name
+    assert imported.resume_command.endswith(f" {session_id}")
+
+
+@pytest.mark.parametrize(
+    ("harness", "session_id"),
+    [
+        ("claude", "../../../escape"),
+        ("claude", "x && echo INJECTED"),
+        ("codex", "../../../escape"),
+        ("codex", "x && echo INJECTED"),
+        ("antigravity", "../../../escape"),
+        ("antigravity", "x && echo INJECTED"),
+        ("opencode", "ses_/../../../escape"),
+        ("opencode", "ses_x && echo INJECTED"),
+    ],
+)
+def test_preserved_id_that_is_a_path_or_a_command_is_refused_with_nothing_written(
+    tmp_path: Path, harness: HarnessId, session_id: str
+) -> None:
+    bundle = _forge_bundle(tmp_path, harness, session_id)
+    engine, *_ = _build_machine_engine(tmp_path / "m2", seed_fixtures=False)
+    workspace = _workspace(tmp_path)
+    before = _everything_under(tmp_path)
+    with pytest.raises(CorruptSessionError, match="Drop --preserve-id"):
+        engine.import_bundle(str(bundle), cwd_override=workspace, preserve_session_id=True)
+    assert _everything_under(tmp_path) == before
+
+
+@pytest.mark.parametrize("harness", HARNESS_IDS)
+def test_unusual_id_is_only_provenance_without_the_flag(tmp_path: Path, harness: HarnessId) -> None:
+    bundle = _forge_bundle(tmp_path, harness, "team/alpha:7")
+    engine, *_ = _build_machine_engine(tmp_path / "m2", seed_fixtures=False)
+    imported = engine.import_bundle(str(bundle), cwd_override=_workspace(tmp_path))
+    assert imported.applied_mode == "native"
+    assert imported.source_session_id == "team/alpha:7"
+    assert re.fullmatch(r"(ses_)?[0-9a-f-]+", imported.target_session_id)
+
+
+def test_local_transcript_with_an_unusual_id_still_exports_its_native_files(tmp_path: Path) -> None:
+    source, claude_home, *_ = _build_machine_engine(tmp_path / "m1", seed_fixtures=False)
+    project = claude_home / "projects" / "-workspace-demo"
+    project.mkdir(parents=True)
+    transcript = project / f"{CLAUDE_ID}.jsonl"
+    shared = {"sessionId": "team/alpha:7", "cwd": "/workspace/demo", "timestamp": "2026-12-20T10:00:00.000Z"}
+    records = [
+        {**shared, "type": "user", "uuid": "u1", "parentUuid": None, "message": {"role": "user", "content": "Hi"}},
+        {**shared, "type": "assistant", "uuid": "a1", "parentUuid": "u1", "message": {"role": "assistant", "content": "Hello"}},
+    ]
+    transcript.write_text("\n".join(json.dumps(rec) for rec in records) + "\n", encoding="utf-8")
+    bundle = tmp_path / "unusual.rehitch"
+    exported = source.export_session(str(transcript), str(bundle), source_harness="claude")
+    assert exported.mode == "hybrid"
+    assert exported.source_session_id == "team/alpha:7"
+
+
+@pytest.mark.parametrize("odd", ODD_NAMES)
+@pytest.mark.parametrize("harness", ["claude", "codex"])
+def test_subagent_file_no_bundle_can_name_leaves_the_bundle_importable(
+    tmp_path: Path, harness: HarnessId, odd: str
+) -> None:
+    source, claude_home, codex_home, *_ = _build_machine_engine(tmp_path / "m1", seed_fixtures=True)
+    if harness == "claude":
+        session_id, name = CLAUDE_ID, f"agent-{odd}.jsonl"
+        subagent = claude_home / "projects" / "-workspace-demo" / CLAUDE_ID / "subagents" / "agent-sub01.jsonl"
+    else:
+        session_id, name = CODEX_ID, f"rollout-{odd}.jsonl"
+        subagent = next((codex_home / "sessions").rglob("rollout-*33333333-3333-4333-8333-333333333333.jsonl"))
+    content = subagent.read_bytes()
+    subagent.unlink()
+    _store_or_skip(subagent.parent, name, content)
+
+    bundle = tmp_path / "odd.rehitch"
+    exported = source.export_session(session_id, str(bundle), source_harness=harness)
+    assert exported.counts.subagent_runs_inlined == 1
+    target, *_ = _build_machine_engine(tmp_path / "m2", seed_fixtures=False)
+    imported = target.import_bundle(str(bundle), cwd_override=_workspace(tmp_path))
+    assert imported.counts.subagent_runs_inlined == 1
+
+
+@pytest.mark.parametrize("odd", ODD_NAMES)
+def test_brain_file_no_bundle_can_name_is_left_behind_and_the_rest_moves(tmp_path: Path, odd: str) -> None:
+    source, _, _, _, agy_app, _ = _build_machine_engine(tmp_path / "m1", seed_fixtures=True)
+    session_id = source.transfer(CLAUDE_ID, "antigravity", cwd_override=_workspace(tmp_path)).target_session_id
+    _store_or_skip(agy_app / "brain" / session_id, f"{odd}.txt", b"odd")
+    (agy_app / "brain" / session_id / "plain.txt").write_bytes(b"plain")
+
+    bundle = tmp_path / "odd.rehitch"
+    assert source.export_session(session_id, str(bundle), source_harness="antigravity").mode == "hybrid"
+    target, _, _, _, target_app, _ = _build_machine_engine(tmp_path / "m2", seed_fixtures=False)
+    imported = target.import_bundle(str(bundle), cwd_override=_workspace(tmp_path))
+    assert imported.applied_mode == "native"
+    restored = {path.name for path in (target_app / "brain" / imported.target_session_id).iterdir()}
+    assert "plain.txt" in restored
+    assert f"{odd}.txt" not in restored
+
+
+@pytest.mark.parametrize("odd", ["odd:name", "odd\\name"])
+def test_memory_file_no_bundle_can_name_is_left_behind_and_the_rest_moves(tmp_path: Path, odd: str) -> None:
+    source, claude_home, *_ = _build_machine_engine(tmp_path / "m1", seed_fixtures=True)
+    _store_or_skip(claude_home / "projects" / "-workspace-demo" / "memory", f"{odd}.md", b"Odd note.\n")
+    bundle = tmp_path / "odd.rehitch"
+    assert source.export_session(CLAUDE_ID, str(bundle), source_harness="claude").mode == "hybrid"
+    target, *_ = _build_machine_engine(tmp_path / "m2", seed_fixtures=False)
+    imported = target.import_bundle(str(bundle), cwd_override=_workspace(tmp_path), sync_memories=True)
+    assert imported.applied_mode == "native"
+    restored = {Path(path).name for path in imported.sidecar_paths}
+    assert "MEMORY.md" in restored
+    assert f"{odd}.md" not in restored
+
+
+@pytest.mark.parametrize(
+    ("harness", "suffix", "odd"),
+    [
+        *((harness, ".jsonl", odd) for harness in ("claude", "codex") for odd in ODD_NAMES),
+        *(("opencode", ".opencode.json", odd) for odd in ODD_NAMES),
+        *(("antigravity", ".db", odd) for odd in ("odd:name", "odd\\name")),
+    ],
+)
+def test_primary_file_no_bundle_can_name_travels_without_its_name(
+    tmp_path: Path, harness: HarnessId, suffix: str, odd: str
+) -> None:
+    packers: dict[HarnessId, INativeSessionPacker] = {
+        "claude": ClaudeNativePacker(tmp_path / "claude"),
+        "codex": CodexNativePacker(tmp_path / "codex"),
+        "antigravity": AntigravityNativePacker(tmp_path / "agy-cli", tmp_path / "agy"),
+        "opencode": OpenCodeNativePacker(tmp_path / "bundles", cli_bridge=_SilentOpenCodeBridge()),
+    }
+    plain = tmp_path / "plain.db"
+    with closing(sqlite3.connect(plain)) as conn:
+        conn.execute("CREATE TABLE steps (idx INTEGER)")
+    primary = _store_or_skip(tmp_path, f"{odd}{suffix}", plain.read_bytes())
+    session = CanonicalSession(
+        session_id="seed", source_harness=harness, source_path="seed", source_sha256="d" * 64, events=(), raw_record_count=0
+    )
+    package = packers[harness].pack_native(str(primary), session, include_memories=False)
+    assert package is not None
+    assert [item.relpath for item in package.files if item.role == "native_primary"] == [None]
+
+
+@pytest.mark.parametrize("harness", ["claude", "antigravity"])
+def test_export_collects_nothing_outside_the_store_for_a_session_whose_id_is_a_path(
+    tmp_path: Path, harness: HarnessId
+) -> None:
+    outside = tmp_path / "outside"
+    (outside / "subagents").mkdir(parents=True)
+    (outside / "subagents" / "agent-planted.jsonl").write_bytes(b"{}\n")
+    (outside / "planted.txt").write_bytes(b"planted")
+    project = tmp_path / "claude" / "projects" / "-workspace-demo"
+    project.mkdir(parents=True)
+    (tmp_path / "gemini" / "antigravity" / "brain").mkdir(parents=True)
+    packer: INativeSessionPacker
+    if harness == "claude":
+        packer = ClaudeNativePacker(tmp_path / "claude")
+        primary = project / f"{CLAUDE_ID}.jsonl"
+        primary.write_bytes(b"{}\n")
+    else:
+        packer = AntigravityNativePacker(tmp_path / "gemini" / "cli", tmp_path / "gemini" / "antigravity")
+        primary = tmp_path / "session.db"
+        with closing(sqlite3.connect(primary)) as conn:
+            conn.execute("CREATE TABLE steps (idx INTEGER)")
+    session = CanonicalSession(
+        session_id="../../../outside",
+        source_harness=harness,
+        source_path=str(primary),
+        source_sha256="d" * 64,
+        events=(),
+        raw_record_count=0,
+    )
+    package = packer.pack_native(str(primary), session, include_memories=True)
+    assert package is not None
+    assert [item.arcname for item in package.files if "planted" in item.arcname] == []
+
+
+@pytest.mark.parametrize(
+    ("harness", "kind", "arcname", "relpath"),
+    [
+        ("claude", "plan", "native/claude/plans/plan.md", "D:plan.md"),
+        ("claude", "plan", "native/claude/plans/plan.md", "../plan.md"),
+        ("claude", "plan", "native/claude/plans/D:plan.md", None),
+        ("antigravity", "brain_file", "native/antigravity/brain/plan.md", "../../plan.md"),
+        ("antigravity", "brain_file", "native/antigravity/brain/plan.md", "sub/D:plan.md"),
+    ],
+)
+def test_packer_refuses_a_sidecar_name_that_no_store_has_checked(
+    tmp_path: Path, harness: HarnessId, kind: str, arcname: str, relpath: str | None
+) -> None:
+    _, canonical, package = ZipBundleArchiveStore().read_bundle(str(_export_bundle(tmp_path, harness)[0]))
+    assert package is not None
+    hostile = [
+        item.model_copy(update={"arcname": arcname, "relpath": relpath}) if item.sidecar_kind == kind else item
+        for item in package.files
+    ]
+    packers: dict[HarnessId, INativeSessionPacker] = {
+        "claude": ClaudeNativePacker(tmp_path / "m2" / "claude"),
+        "antigravity": AntigravityNativePacker(
+            tmp_path / "m2" / "agy-cli", tmp_path / "m2" / "agy", cli_version_probe=lambda: None
+        ),
+    }
+    journal = _RecordingJournal()
+    with pytest.raises(CorruptSessionError, match="Unsafe"):
+        packers[harness].unpack_native(
+            package.model_copy(update={"files": tuple(hostile)}),
+            canonical,
+            _workspace(tmp_path),
+            ImportOptions(bundle_path="unused.rehitch"),
+            journal,
+        )
+    assert not any(Path(path).name.endswith("plan.md") for path in journal.written)
 
 
 def test_claude_native_cross_machine_preserves_signatures_sidecars_and_remaps_slug(tmp_path: Path) -> None:
@@ -490,6 +801,30 @@ def test_canonical_import_of_text_cut_inside_a_character_arrives_mended(tmp_path
     inspected = m2_engine.inspect(imported.target_path, verbose=True)
     assert inspected.title == "title \ufffd \U0001f600"
     assert "T0 user: user text \ufffd \U0001f600" in inspected.preview_events
+
+
+def test_antigravity_summary_cut_inside_a_character_does_not_stop_a_native_import(tmp_path: Path) -> None:
+    # rehitch writes this file from clean text, so only a bundle somebody else made can hold half a character.
+    bundle, _ = _export_bundle(tmp_path, "antigravity")
+    store = ZipBundleArchiveStore()
+    manifest, canonical, package = store.read_bundle(str(bundle))
+    assert package is not None
+    half = json.dumps({"title": "Half \ud83d", "preview": "Half \ud83d", "git_branch": "half-\ud83d"}).encode()
+    digest = {"sha256": sha256(half).hexdigest(), "byte_size": len(half)}
+    entries = tuple(e.model_copy(update=digest) if e.sidecar_kind == "summary_meta" else e for e in manifest.entries)
+    files = tuple(f.model_copy(update={"data": half}) if f.sidecar_kind == "summary_meta" else f for f in package.files)
+    journal = FileTransactionJournal(tmp_path / "archives")
+    forged = tmp_path / "half.rehitch"
+    store.write_bundle(
+        str(forged), manifest.model_copy(update={"entries": entries}), canonical, package.model_copy(update={"files": files}), journal
+    )
+    journal.commit()
+    engine, *_ = _build_machine_engine(tmp_path / "half-m2", seed_fixtures=False)
+
+    imported = engine.import_bundle(str(forged), cwd_override=_workspace(tmp_path))
+
+    assert imported.applied_mode == "native"
+    assert [row.title for row in engine.list_sessions(harness="antigravity")] == ["Half \ufffd"]
 
 
 def test_antigravity_native_cross_machine_preserves_checkpoint_brain_wal_and_guards_version(

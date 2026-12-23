@@ -4,7 +4,8 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Literal, cast
 
-from rehitch.adapters.filesystem import read_bounded_bytes
+from rehitch.adapters.filesystem import is_safe_file_name, read_bounded_bytes
+from rehitch.core.paths import names_network_path
 from rehitch.domain.exceptions import CorruptSessionError
 from rehitch.domain.interfaces import ITransactionJournal
 from rehitch.domain.schemas.artifacts import ArtifactSnapshotEvent, TodoItem
@@ -13,12 +14,6 @@ from rehitch.domain.schemas.provenance import ProvenanceRef
 _TODO_STATUSES = frozenset({"pending", "in_progress", "completed", "cancelled"})
 _TODO_PRIORITIES = frozenset({"high", "medium", "low"})
 _PLAN_FILE_TOOLS = frozenset({"Write", "Edit", "Read", "MultiEdit", "ExitPlanMode"})
-
-
-def _is_safe_name_component(value: str) -> bool:
-    if not value or "/" in value or "\\" in value or ".." in value:
-        return False
-    return "\x00" not in value
 
 
 def _parse_todo_items(raw_items: object) -> tuple[TodoItem, ...]:
@@ -94,6 +89,9 @@ def _extract_transcript_plan_refs(
 
 def _maybe_add_plan_path(raw_path: str, plans_dir: Path, out: list[Path]) -> None:
     cand = Path(raw_path)
+    # The transcript chose this path, and asking whether a network path is a file already connects.
+    if names_network_path(raw_path) and (".." in cand.parts or not cand.is_relative_to(plans_dir)):
+        return
     if cand.suffix == ".md" and cand.is_file() and _path_inside_dir(cand, plans_dir):
         out.append(cand)
 
@@ -128,7 +126,7 @@ def _collect_todo_artifacts(
 ) -> list[ArtifactSnapshotEvent]:
     artifacts: list[ArtifactSnapshotEvent] = []
     todos_dir = claude_home / "todos"
-    if not todos_dir.is_dir() or not _is_safe_name_component(session_id):
+    if not todos_dir.is_dir() or not is_safe_file_name(session_id):
         return artifacts
     escaped_id = glob.escape(session_id)
     for todo_file in sorted(todos_dir.glob(f"{escaped_id}*.json")):
@@ -209,9 +207,9 @@ def _collect_plan_artifacts(
     candidates: list[Path] = list(ref_paths)
     if plans_dir.is_dir():
         slug = _find_plan_slug(records)
-        if slug and _is_safe_name_component(slug):
+        if slug and is_safe_file_name(slug):
             candidates.extend(sorted(plans_dir.glob(f"{glob.escape(slug)}.md")))
-        elif _is_safe_name_component(session_id):
+        elif is_safe_file_name(session_id):
             candidates.extend(sorted(plans_dir.glob(f"*{glob.escape(session_id)}*.md")))
 
     seen_paths: set[Path] = set()

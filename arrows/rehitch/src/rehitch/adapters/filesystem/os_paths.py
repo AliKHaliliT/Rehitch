@@ -7,6 +7,7 @@ from urllib.parse import quote, unquote
 
 from pydantic import BaseModel, ConfigDict
 
+from rehitch.core.paths import names_network_path
 from rehitch.domain.schemas.text import replace_lone_surrogates
 
 _DRIVE_PREFIX_RE = re.compile(r"^[A-Za-z]:(?:[/\\]|$)")
@@ -213,6 +214,8 @@ def normalize_cwd_path(path_str: str) -> str:
 
     Normalize a workspace directory string for consistent cross-OS matching and persistence.
 
+    A network path is normalized as text alone, because resolving one connects to its host.
+
 
     Parameters
     ----------
@@ -234,7 +237,10 @@ def normalize_cwd_path(path_str: str) -> str:
 
     if not path_str:
         return ""
-    if path_str.startswith("\\\\") or (_DRIVE_PREFIX_RE.match(path_str) and os.name != "nt"):
+    is_foreign_windows_path = os.name != "nt" and (
+        path_str.startswith("\\\\") or _DRIVE_PREFIX_RE.match(path_str) is not None
+    )
+    if names_network_path(path_str) or is_foreign_windows_path:
         cleaned = path_str.replace("/", "\\")
         if re.fullmatch(r"[A-Za-z]:\\*", cleaned):
             return cleaned[:2] + "\\"

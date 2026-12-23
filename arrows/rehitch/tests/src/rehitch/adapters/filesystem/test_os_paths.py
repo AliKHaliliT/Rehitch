@@ -1,10 +1,16 @@
+import os
+from pathlib import Path
+
+import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
 from rehitch.adapters.filesystem import (
     claude_project_slug,
     file_uri_to_path,
+    normalize_cwd_path,
     path_to_file_uri,
+    paths_match,
     resolve_path_strings,
 )
 
@@ -83,8 +89,6 @@ def test_property_file_uri_round_trips_posix_and_windows_drives(segments: list[s
 
 
 def test_platform_override_localhost_uri_trailing_slash_and_paths_match() -> None:
-    from rehitch.adapters.filesystem import paths_match
-
     linux_from_platform_only = resolve_path_strings(
         env={"HOME": "/home/bob"},
         platform_name="linux",
@@ -99,3 +103,31 @@ def test_platform_override_localhost_uri_trailing_slash_and_paths_match() -> Non
 
 def test_file_uri_of_an_undecodable_path_shows_the_replacement_character() -> None:
     assert path_to_file_uri("/work-\udce9") == "file:///work-%EF%BF%BD"
+
+
+@pytest.mark.skipif(os.name != "nt", reason="only Windows opens another host for a doubled leading slash")
+def test_windows_network_path_is_normalized_without_asking_the_disk(tmp_path: Path) -> None:
+    folder = tmp_path / "MixedCase"
+    folder.mkdir()
+    # A device path to a local folder stands in for a share, so no host is involved. A call that
+    # asked the disk would come back with the folder's case as the disk holds it.
+    asked = "//?/" + str(folder).replace("\\", "/").replace("MixedCase", "mixedcase")
+    assert normalize_cwd_path(asked) == asked.replace("/", "\\")
+
+
+@pytest.mark.skipif(os.name != "nt", reason="only Windows opens another host for a doubled leading slash")
+def test_windows_share_matches_itself_in_either_slash_style() -> None:
+    assert normalize_cwd_path("//localhost/share/proj/") == r"\\localhost\share\proj"
+    assert paths_match("//localhost/share/proj", r"\\localhost\share\proj")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="Windows reads a doubled leading slash as a share")
+def test_posix_doubled_slash_still_resolves_as_a_local_path(tmp_path: Path) -> None:
+    real = tmp_path / "real"
+    real.mkdir()
+    (tmp_path / "link").symlink_to(real)
+    assert normalize_cwd_path(f"/{tmp_path}/link/") == str(real.resolve())
+
+
+def test_share_recorded_on_windows_keeps_its_spelling_on_every_os() -> None:
+    assert normalize_cwd_path(r"\\localhost\share\proj" + "\\") == r"\\localhost\share\proj"

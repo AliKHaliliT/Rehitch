@@ -9,7 +9,7 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Literal, cast
 
-from rehitch.adapters.filesystem import file_uri_to_path, read_bounded_jsonl
+from rehitch.adapters.filesystem import file_uri_to_path, is_safe_file_name, read_bounded_jsonl
 from rehitch.adapters.harnesses.antigravity.brain_io import (
     extract_antigravity_attachments,
     read_brain_artifacts,
@@ -1150,7 +1150,11 @@ def _read_antigravity_db(
     if not steps:
         raise CorruptSessionError(f"Empty Antigravity step table in {session_path}")
 
-    attachments_dir = antigravity_home / "brain" / session_id / "attachments"
+    attachments_dir = (
+        antigravity_home / "brain" / session_id / "attachments"
+        if is_safe_file_name(session_id)
+        else None
+    )
     state = _AgyParseState(
         session_id=session_id,
         subagents=child_runs,

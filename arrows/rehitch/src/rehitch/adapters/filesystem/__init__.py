@@ -19,3 +19,4 @@ from rehitch.adapters.filesystem.os_paths import (
     resolve_path_strings,
     resolve_paths,
 )
+from rehitch.adapters.filesystem.safe_names import is_safe_file_name, is_safe_relpath

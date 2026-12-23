@@ -4,6 +4,7 @@ from hashlib import sha256
 from typing import Literal
 
 from rehitch.core.config import RehitchConfig
+from rehitch.core.paths import names_network_path
 from rehitch.domain.exceptions import (
     RehitchError,
     SessionNotFoundError,
@@ -49,6 +50,7 @@ from rehitch.domain.schemas.transfers import (
     TransformationCounts,
     VerificationReport,
 )
+from rehitch.services.bundles.session_ids import choose_target_session_id
 from rehitch.services.formatting import extract_embedded_rehitch_items
 from rehitch.services.normalization import estimate_event_tokens, normalize_turn_boundary
 from rehitch.services.transfer import TransferService
@@ -142,15 +144,19 @@ def _build_manifest_entries(
     return tuple(entries)
 
 
-def _missing_workspace_message(manifest: BundleManifest) -> str:
+def _unbound_workspace_message(manifest: BundleManifest, *, is_network: bool) -> str:
+    label = f"Source workspace '{manifest.source_cwd or '(unset)'}' (from {manifest.source_os})"
     parts = [
-        f"Source workspace '{manifest.source_cwd or '(unset)'}' (from {manifest.source_os}) "
-        "does not exist on this machine."
+        f"{label} is a network path, and opening it would offer your credentials to its host, "
+        "so this import did not check whether it exists."
+        if is_network
+        else f"{label} does not exist on this machine."
     ]
     if manifest.git and manifest.git.remote_url:
         branch_note = f" (branch '{manifest.git.branch}')" if manifest.git.branch else ""
         parts.append(f"Git remote hint: {manifest.git.remote_url}{branch_note}.")
-    parts.append("Re-run with --cwd <local-folder> (or --cwd . / --create-cwd) to bind this machine's workspace.")
+    rerun = "Re-run with --cwd <local-folder> (or --cwd . / --create-cwd) to bind this machine's workspace"
+    parts.append(f"{rerun}, or pass that path to --cwd yourself if you trust its host." if is_network else f"{rerun}.")
     return " ".join(parts)
 
 
@@ -545,11 +551,13 @@ class BundleService:
             remapped = not self._workspace_resolver.paths_match(effective, manifest.source_cwd)
             return effective, remapped
 
-        if manifest.source_cwd and self._workspace_resolver.directory_exists(manifest.source_cwd):
-            return manifest.source_cwd, False
+        source_cwd = manifest.source_cwd or ""
+        is_network = names_network_path(source_cwd, self._workspace_resolver.current_os())
+        if source_cwd and not is_network and self._workspace_resolver.directory_exists(source_cwd):
+            return source_cwd, False
 
         raise WorkspaceResolutionError(
-            _missing_workspace_message(manifest),
+            _unbound_workspace_message(manifest, is_network=is_network),
             source_cwd=manifest.source_cwd,
             source_os=manifest.source_os,
             git_remote=manifest.git.remote_url if manifest.git else None,
@@ -597,6 +605,10 @@ class BundleService:
         counts = _count_session_events(canonical_session, canonical_session, 0)
         est_tokens = sum(estimate_event_tokens(ev) for ev in canonical_session.events)
         if options.dry_run:
+            # A dry run never reaches a packer, so it asks here whether the import would keep the ID.
+            choose_target_session_id(
+                target_harness, native_pkg.session_id, preserve=options.preserve_session_id
+            )
             dry_report = VerificationReport(
                 verified=True,
                 expected_user_turns=counts.user_messages,

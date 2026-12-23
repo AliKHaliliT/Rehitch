@@ -55,6 +55,7 @@ rehitch/
 │       ├── core/               # Package-wide infrastructure
 │       │   ├── config/         # Frozen RehitchConfig bounds and default harness token budgets
 │       │   ├── logging/        # Namespaced logger helpers without global handlers
+│       │   ├── paths/          # Text-only test for a path that leaves the local disk
 │       │   └── plugins/        # Fault-isolated entry-point discovery
 │       │
 │       ├── domain/             # Absolute source of truth (no IO frameworks)
@@ -72,7 +73,7 @@ rehitch/
 │       ├── adapters/           # Concrete IO and harness implementations
 │       │   ├── bundles/        # Verified ZIP archive store, git/workspace resolver, and 4 native packers
 │       │   ├── catalog/        # Incremental SQLite metadata store without message bodies
-│       │   ├── filesystem/     # 3-OS path resolution, atomic transaction journal, bounded JSONL IO
+│       │   ├── filesystem/     # 3-OS path resolution, safe file names, atomic transaction journal, bounded JSONL IO
 │       │   ├── harnesses/
 │       │   │   ├── antigravity/ # Protobuf wire codec, SQLite WAL reader/installer, brain and knowledge IO
 │       │   │   ├── claude/     # UUID graph walker, subagent, task-list/plan, memory, reader and writer

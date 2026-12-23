@@ -263,6 +263,25 @@ def test_antigravity_reads_wal_conservative_tools_jetski_and_knowledge(
     assert any(isinstance(ev, SubagentRunEvent) and ev.subagent_id == "jetski-sub-1" for ev in jetski_session.events)
 
 
+def test_antigravity_database_id_cannot_send_brain_reads_outside_the_store(tmp_path: Path) -> None:
+    cli_home, app_home, db_path = _build_native_antigravity_store(tmp_path)
+    planted = tmp_path / "outside" / "attachments"
+    planted.mkdir(parents=True)
+    (planted / "planted.png").write_bytes(b"planted")
+    (planted.parent / "task.md").write_text("- [ ] Planted task\n", encoding="utf-8")
+    prompt = '[rehitch-attachment mime="image/png" file="planted.png" name="planted.png"]'
+    payload = field_varint(1, 14) + field_varint(4, 3) + field_bytes(19, field_text(2, prompt))
+    with closing(sqlite3.connect(str(db_path))) as conn:
+        conn.execute("UPDATE trajectory_meta SET cascade_id = '../../outside'")
+        conn.execute("UPDATE steps SET step_payload = ? WHERE idx = 0", (payload,))
+        conn.commit()
+
+    session = AntigravityAdapter(antigravity_cli_home=cli_home, antigravity_home=app_home).read_session(str(db_path))
+    assert session.session_id == "../../outside"
+    assert not any(isinstance(ev, ArtifactSnapshotEvent) for ev in session.events)
+    assert [ev.attachments for ev in session.events if isinstance(ev, UserMessageEvent)] == [()]
+
+
 def test_antigravity_cli_version_guard_and_summary_rollback(tmp_path: Path) -> None:
     cli_home, app_home, _ = _build_native_antigravity_store(tmp_path)
     claude_home = tmp_path / "claude_home"
