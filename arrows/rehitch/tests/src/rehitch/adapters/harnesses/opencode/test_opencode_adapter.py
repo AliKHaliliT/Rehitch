@@ -5,10 +5,13 @@ from contextlib import closing
 from hashlib import sha256
 from pathlib import Path
 
+import pytest
+
 from rehitch.adapters.filesystem import FileTransactionJournal
 from rehitch.adapters.harnesses.claude import ClaudeAdapter
 from rehitch.adapters.harnesses.opencode import IOpenCodeCliBridge, OpenCodeAdapter
 from rehitch.core.config import RehitchConfig
+from rehitch.domain.exceptions import CorruptSessionError
 from rehitch.domain.schemas.events import (
     CompactionEvent,
     ReasoningSummaryEvent,
@@ -532,3 +535,31 @@ def test_opencode_shared_db_bounds_per_session_not_whole_database(tmp_path: Path
         adapter.read_session(f"{db_path}#ses_bulky_0")
     with pytest.raises(CorruptSessionError):
         adapter.read_session(f"{db_path}#ses_v1_huge")
+
+
+class _ImportTimesOutBridge(_FakeOpenCodeBridge):
+    def import_bundle(self, bundle_path: Path) -> None:
+        super().import_bundle(bundle_path)
+        raise CorruptSessionError("opencode session import failed to execute: timed out")
+
+    def delete_session(self, session_id: str) -> None:
+        self.stored.pop(session_id, None)
+
+
+def test_opencode_import_that_fails_after_storing_the_session_leaves_nothing_behind(tmp_path: Path) -> None:
+    claude_home = tmp_path / "claude_home"
+    shutil.copytree(FIXTURES_ROOT / "claude", claude_home)
+    bundles_dir = tmp_path / "bundles"
+    bridge = _ImportTimesOutBridge()
+    opencode = OpenCodeAdapter(opencode_db_path=tmp_path / "missing.db", bundles_dir=bundles_dir, cli_bridge=bridge)
+    service = TransferService(
+        adapters={"claude": ClaudeAdapter(claude_home=claude_home), "opencode": opencode},
+        config=RehitchConfig(),
+        journal_factory=lambda: FileTransactionJournal(tmp_path / "archives"),
+    )
+
+    with pytest.raises(CorruptSessionError, match="timed out"):
+        service.transfer("11111111-1111-4111-8111-111111111111", "claude", TransferOptions(target_harness="opencode"))
+
+    assert bridge.stored == {}
+    assert list(bundles_dir.iterdir()) == []

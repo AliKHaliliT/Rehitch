@@ -451,6 +451,7 @@ class RehitchEngineBuilder:
             "opencode": OpenCodeNativePacker(
                 bundles_dir=paths.rehitch_data_dir / "bundles",
                 config=config,
+                opencode_db_path=paths.opencode_db_path,
             ),
         }
         packers.update(self._custom_packers)

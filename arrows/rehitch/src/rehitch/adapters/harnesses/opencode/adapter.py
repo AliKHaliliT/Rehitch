@@ -463,8 +463,9 @@ class OpenCodeAdapter(IHarnessAdapter):
                     f"Detected OpenCode CLI version '{cli_version}' is outside tested 2.0.x; "
                     "pass --output-bundle for offline export or --allow-untested-cli to import anyway."
                 )
-            self._cli_bridge.import_bundle(bundle_path)
+            # Registered first, because an import can store the session and still fail or time out.
             self._register_cli_rollback(target_session_id, journal)
+            self._cli_bridge.import_bundle(bundle_path)
             exported_text = self._cli_bridge.export_bundle(target_session_id)
             bundle_path.write_bytes(exported_text.encode("utf-8"))
             resume_cmd = f"opencode -s {target_session_id}"

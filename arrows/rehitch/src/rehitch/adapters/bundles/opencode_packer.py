@@ -3,7 +3,7 @@ import uuid
 from collections.abc import Mapping
 from pathlib import Path
 
-from rehitch.adapters.filesystem import read_bounded_bytes
+from rehitch.adapters.filesystem import read_bounded_bytes, resolve_paths
 from rehitch.adapters.harnesses.opencode.adapter import _OPENCODE_2_0_RE, _quote_shell_arg
 from rehitch.adapters.harnesses.opencode.cli_bridge import (
     IOpenCodeCliBridge,
@@ -11,7 +11,12 @@ from rehitch.adapters.harnesses.opencode.cli_bridge import (
 )
 from rehitch.adapters.harnesses.opencode.db_reader import read_opencode_db_bundle
 from rehitch.core.config import RehitchConfig
-from rehitch.domain.exceptions import CorruptSessionError, UnsupportedVersionError
+from rehitch.domain.exceptions import (
+    CorruptSessionError,
+    SessionNotFoundError,
+    TargetConflictError,
+    UnsupportedVersionError,
+)
 from rehitch.domain.interfaces import INativeSessionPacker, ITransactionJournal
 from rehitch.domain.schemas.bundles import (
     ImportOptions,
@@ -96,11 +101,12 @@ class OpenCodeNativePacker(INativeSessionPacker):
         bundles_dir: Path,
         config: RehitchConfig | None = None,
         cli_bridge: IOpenCodeCliBridge | None = None,
+        opencode_db_path: Path | None = None,
     ) -> None:
 
         """
 
-        Bind OpenCode bundle output directory, bounds, and CLI import/export bridge.
+        Bind OpenCode bundle output directory, bounds, CLI import/export bridge, and session database.
 
 
         Parameters
@@ -111,6 +117,8 @@ class OpenCodeNativePacker(INativeSessionPacker):
             Runtime byte and record bounds.
         cli_bridge : IOpenCodeCliBridge | None
             Optional CLI wrapper used for `opencode session import/export --standalone`.
+        opencode_db_path : Path | None
+            Optional OpenCode database read to find a session a preserved id would collide with; defaults to host resolution.
 
 
         Returns
@@ -127,6 +135,7 @@ class OpenCodeNativePacker(INativeSessionPacker):
         self._bundles_dir = bundles_dir
         self._config = config or RehitchConfig()
         self._cli_bridge = cli_bridge or SubprocessOpenCodeBridge()
+        self._db_path = opencode_db_path
 
     def harness_id(self) -> HarnessId:
 
@@ -226,6 +235,24 @@ class OpenCodeNativePacker(INativeSessionPacker):
             ),
         )
 
+    def _refuse_stored_session(self, session_id: str) -> None:
+        # Rollback deletes the session by id, so an id the store already holds must never get that far.
+        db_path = self._db_path if self._db_path is not None else resolve_paths().opencode_db_path
+        if not db_path.is_file():
+            return
+        try:
+            read_opencode_db_bundle(
+                db_path,
+                session_id,
+                self._config.max_records,
+                max_source_bytes=self._config.max_source_bytes,
+            )
+        except SessionNotFoundError:
+            return
+        raise TargetConflictError(
+            f"OpenCode already holds session '{session_id}'; re-run without --preserve-id to import a copy."
+        )
+
     def _register_cli_rollback(self, target_session_id: str, journal: ITransactionJournal) -> None:
         delete_fn = getattr(self._cli_bridge, "delete_session", None)
         if callable(delete_fn):
@@ -302,8 +329,11 @@ class OpenCodeNativePacker(INativeSessionPacker):
                     f"Detected OpenCode CLI version '{cli_version}' is outside tested 2.0.x; "
                     "pass --output-bundle for offline export or --allow-untested-cli to import anyway."
                 )
-            self._cli_bridge.import_bundle(bundle_path)
+            if target_session_id == package.session_id:
+                self._refuse_stored_session(target_session_id)
+            # Registered first, because an import can store the session and still fail or time out.
             self._register_cli_rollback(target_session_id, journal)
+            self._cli_bridge.import_bundle(bundle_path)
             exported_text = self._cli_bridge.export_bundle(target_session_id)
             bundle_path.write_bytes(exported_text.encode("utf-8"))
             resume_cmd = f"opencode -s {target_session_id}"

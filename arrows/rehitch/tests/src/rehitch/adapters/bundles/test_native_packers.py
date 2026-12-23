@@ -16,13 +16,14 @@ from rehitch.adapters.bundles import (
     CodexNativePacker,
     OpenCodeNativePacker,
 )
-from rehitch.adapters.filesystem import claude_project_slug, resolve_paths
+from rehitch.adapters.filesystem import FileTransactionJournal, claude_project_slug, resolve_paths
 from rehitch.adapters.harnesses.antigravity import AntigravityAdapter
 from rehitch.adapters.harnesses.antigravity.domain_to_native import build_antigravity_db_bytes
 from rehitch.adapters.harnesses.antigravity.proto_wire import decode_fields, first_bytes, first_text
 from rehitch.adapters.harnesses.opencode import IOpenCodeCliBridge, OpenCodeAdapter
 from rehitch.core.config import RehitchConfig
-from rehitch.domain.exceptions import UnsupportedVersionError
+from rehitch.domain.exceptions import CorruptSessionError, TargetConflictError, UnsupportedVersionError
+from rehitch.domain.schemas.bundles import ImportOptions, NativePayloadFile, NativeSessionPackage
 from rehitch.domain.schemas.events import (
     AssistantMessageEvent,
     CompactionEvent,
@@ -403,6 +404,87 @@ def test_antigravity_native_cross_machine_preserves_checkpoint_brain_wal_and_gua
     assert sha256(restored_attachments[0].read_bytes()).hexdigest() == png_sha
     # Keep build_antigravity_db_bytes imported cleanly check avoided if unused.
     assert build_antigravity_db_bytes is not None
+
+
+class _StoringOpenCodeBridge(IOpenCodeCliBridge):
+    def __init__(self, stored: dict[str, str], *, import_fails: bool) -> None:
+        self.stored = dict(stored)
+        self._import_fails = import_fails
+
+    def detect_version(self) -> str | None:
+        return "2.0.23"
+
+    def import_bundle(self, bundle_path: Path) -> None:
+        raw = bundle_path.read_text(encoding="utf-8")
+        self.stored[str(json.loads(raw)["info"]["id"])] = raw
+        if self._import_fails:
+            raise CorruptSessionError("opencode session import failed to execute: timed out")
+
+    def export_bundle(self, session_id: str) -> str:
+        return self.stored[session_id]
+
+    def delete_session(self, session_id: str) -> None:
+        self.stored.pop(session_id, None)
+
+
+def _opencode_package(session_id: str) -> tuple[NativeSessionPackage, CanonicalSession]:
+    raw = {"schemaVersion": "v2", "info": {"id": session_id, "title": "Copied"}, "messages": []}
+    primary = NativePayloadFile(
+        arcname="native/opencode/bundle.json",
+        role="native_primary",
+        sidecar_kind="opencode_bundle",
+        data=json.dumps(raw).encode("utf-8"),
+    )
+    canonical = CanonicalSession(
+        session_id=session_id,
+        source_harness="opencode",
+        source_path="bundle.json",
+        source_sha256="0" * 64,
+        events=(),
+        raw_record_count=0,
+    )
+    return NativeSessionPackage(harness="opencode", session_id=session_id, files=(primary,)), canonical
+
+
+@pytest.mark.parametrize("preserve", [False, True])
+def test_opencode_native_import_that_fails_after_storing_leaves_nothing_behind(tmp_path: Path, preserve: bool) -> None:
+    bridge = _StoringOpenCodeBridge({}, import_fails=True)
+    bundles_dir = tmp_path / "bundles"
+    packer = OpenCodeNativePacker(bundles_dir=bundles_dir, cli_bridge=bridge, opencode_db_path=tmp_path / "missing.db")
+    package, canonical = _opencode_package("ses_1234567890abcdef")
+    options = ImportOptions(bundle_path="x.rehitch", preserve_session_id=preserve)
+    journal = FileTransactionJournal(tmp_path / "archives")
+
+    with pytest.raises(CorruptSessionError, match="timed out"):
+        packer.unpack_native(package, canonical, str(tmp_path), options, journal)
+    assert len(bridge.stored) == 1
+    journal.rollback()
+
+    assert bridge.stored == {}
+    assert list(bundles_dir.iterdir()) == []
+
+
+def test_opencode_preserved_id_already_stored_is_refused_and_the_original_survives_rollback(tmp_path: Path) -> None:
+    kept_id = "ses_1234567890abcdef"
+    db_path = tmp_path / "opencode.db"
+    with closing(sqlite3.connect(db_path)) as conn:
+        conn.execute("CREATE TABLE session_v2 (id TEXT PRIMARY KEY, data TEXT)")
+        conn.execute("CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, data TEXT)")
+        conn.execute("INSERT INTO session_v2 VALUES (?, ?)", (kept_id, json.dumps({"id": kept_id, "title": "Original"})))
+        conn.commit()
+    bridge = _StoringOpenCodeBridge({kept_id: "the original session"}, import_fails=True)
+    bundles_dir = tmp_path / "bundles"
+    packer = OpenCodeNativePacker(bundles_dir=bundles_dir, cli_bridge=bridge, opencode_db_path=db_path)
+    package, canonical = _opencode_package(kept_id)
+    options = ImportOptions(bundle_path="x.rehitch", preserve_session_id=True)
+    journal = FileTransactionJournal(tmp_path / "archives")
+
+    with pytest.raises(TargetConflictError, match="--preserve-id"):
+        packer.unpack_native(package, canonical, str(tmp_path), options, journal)
+    journal.rollback()
+
+    assert bridge.stored == {kept_id: "the original session"}
+    assert list(bundles_dir.iterdir()) == []
 
 
 def test_opencode_native_cross_machine_preserves_parts_and_remaps_directory(tmp_path: Path) -> None:
