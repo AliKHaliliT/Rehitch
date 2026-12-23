@@ -18,7 +18,11 @@ from rehitch.adapters.harnesses.antigravity.adapter import (
     _probe_agy_binary,
     _SUPPORTED_VERSION_RE,
 )
-from rehitch.adapters.harnesses.antigravity.brain_io import write_brain_artifacts
+from rehitch.adapters.harnesses.antigravity.brain_io import (
+    IMPORTED_MEMORIES_FILE,
+    add_missing_memories,
+    write_brain_artifacts,
+)
 from rehitch.adapters.harnesses.antigravity.db_installer import (
     _reencode_raw_field,
     install_antigravity_database,
@@ -499,6 +503,11 @@ class AntigravityNativePacker(INativeSessionPacker):
             created_ts=created_ts,
         )
 
+        memories = (
+            [ev for ev in canonical_session.events if isinstance(ev, MemorySnapshotEvent)]
+            if options.sync_memories
+            else []
+        )
         sidecars: list[str] = []
         brain_root = self._app_home / "brain" / target_session_id
         for item in package.files:
@@ -507,22 +516,23 @@ class AntigravityNativePacker(INativeSessionPacker):
             if not is_safe_relpath(item.relpath):
                 raise CorruptSessionError(f"Unsafe Antigravity brain path in bundle: {item.relpath!r}")
             dest = brain_root / item.relpath
-            journal.write_bytes_exclusive(str(dest), item.data)
+            data = item.data
+            if memories and item.relpath == IMPORTED_MEMORIES_FILE:
+                data, memories = add_missing_memories(data, memories), []
+            journal.write_bytes_exclusive(str(dest), data)
             sidecars.append(str(dest))
 
-        if options.sync_memories:
-            memories = [ev for ev in canonical_session.events if isinstance(ev, MemorySnapshotEvent)]
-            if memories:
-                sidecars.extend(
-                    write_brain_artifacts(
-                        antigravity_home=self._app_home,
-                        target_session_id=target_session_id,
-                        artifacts=[],
-                        memories=memories,
-                        sync_memories=True,
-                        journal=journal,
-                    )
+        if memories:
+            sidecars.extend(
+                write_brain_artifacts(
+                    antigravity_home=self._app_home,
+                    target_session_id=target_session_id,
+                    artifacts=[],
+                    memories=memories,
+                    sync_memories=True,
+                    journal=journal,
                 )
+            )
 
         primary_path, db_sidecars = install_antigravity_database(
             antigravity_cli_home=self._cli_home,

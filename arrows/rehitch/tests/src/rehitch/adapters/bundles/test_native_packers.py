@@ -1005,6 +1005,26 @@ def test_antigravity_native_cross_machine_preserves_checkpoint_brain_wal_and_gua
     assert build_antigravity_db_bytes is not None
 
 
+@pytest.mark.parametrize("kept", [None, "# Imported Memories\n\nKept by hand.\n"])
+def test_synced_memories_join_the_memory_file_an_antigravity_bundle_brings(tmp_path: Path, kept: str | None) -> None:
+    source, _, _, _, agy_app, _ = _build_machine_engine(tmp_path / "m1", seed_fixtures=True)
+    session_id = source.transfer(CLAUDE_ID, "antigravity", cwd_override=_workspace(tmp_path)).target_session_id
+    memory_file = agy_app / "brain" / session_id / "imported_memories.md"
+    complete = memory_file.read_text(encoding="utf-8")
+    if kept is not None:
+        memory_file.write_bytes(kept.encode())
+    bundle = tmp_path / "memories.rehitch"
+    source.export_session(session_id, str(bundle), source_harness="antigravity")
+
+    target, _, _, _, target_app, _ = _build_machine_engine(tmp_path / "m2", seed_fixtures=False)
+    imported = target.import_bundle(str(bundle), cwd_override=_workspace(tmp_path), sync_memories=True)
+    assert imported.applied_mode == "native"
+    restored = (target_app / "brain" / imported.target_session_id / "imported_memories.md").read_text(encoding="utf-8")
+    sections = complete.partition("# Imported Memories\n\n")[2]
+    assert "## [" in sections
+    assert restored == (complete if kept is None else f"{kept}\n{sections}")
+
+
 class _StoringOpenCodeBridge(IOpenCodeCliBridge):
     def __init__(self, stored: dict[str, str], *, import_fails: bool) -> None:
         self.stored = dict(stored)

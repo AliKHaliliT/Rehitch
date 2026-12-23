@@ -34,6 +34,7 @@ _ARTIFACT_FILES: tuple[tuple[str, ArtifactKind], ...] = (
     ("task.md", "task_checklist"),
     ("walkthrough.md", "walkthrough"),
 )
+IMPORTED_MEMORIES_FILE = "imported_memories.md"
 _MAX_BRAIN_ARTIFACT_BYTES = 16_777_216
 
 
@@ -369,6 +370,41 @@ def _render_task_markdown(event: ArtifactSnapshotEvent) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _render_memory_sections(memories: Sequence[MemorySnapshotEvent]) -> list[str]:
+    return [f"## [{m.scope}] {m.title}\n\n{m.content.strip()}" for m in memories]
+
+
+def add_missing_memories(existing: bytes, memories: Sequence[MemorySnapshotEvent]) -> bytes:
+
+    """
+
+    Append the memories an `imported_memories.md` does not hold yet, leaving what it holds as it is.
+
+
+    Parameters
+    ----------
+    existing : bytes
+        Content of the memory file a bundle brings along.
+    memories : Sequence[MemorySnapshotEvent]
+        Memory snapshots carried with the session.
+
+
+    Returns
+    -------
+    content : bytes
+        The same bytes when nothing is missing, otherwise the content followed by the missing sections.
+
+
+    Raises
+    ------
+    None.
+
+    """
+
+    missing = [part for part in (text.encode() for text in _render_memory_sections(memories)) if part not in existing]
+    return b"\n\n".join([existing.rstrip(), *missing]) + b"\n" if missing else existing
+
+
 def write_brain_artifacts(
     antigravity_home: Path,
     target_session_id: str,
@@ -425,8 +461,8 @@ def write_brain_artifacts(
             latest_by_name["walkthrough.md"] = art.content.rstrip() + "\n"
 
     if memories:
-        sections = [f"## [{m.scope}] {m.title}\n\n{m.content.strip()}" for m in memories]
-        latest_by_name["imported_memories.md"] = "# Imported Memories\n\n" + "\n\n".join(sections) + "\n"
+        sections = _render_memory_sections(memories)
+        latest_by_name[IMPORTED_MEMORIES_FILE] = "# Imported Memories\n\n" + "\n\n".join(sections) + "\n"
 
     brain_dir = antigravity_home / "brain" / target_session_id
     sidecars: list[str] = []
