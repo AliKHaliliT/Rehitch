@@ -39,6 +39,7 @@ from rehitch.domain.schemas.events import (
     AssistantMessageEvent,
     CompactionEvent,
     MediaAttachment,
+    SubagentRunEvent,
     UserMessageEvent,
 )
 from rehitch.domain.schemas.provenance import HARNESS_IDS, HarnessId, OriginStamp, ProvenanceRef
@@ -309,6 +310,66 @@ def test_subagent_file_no_bundle_can_name_leaves_the_bundle_importable(
     target, *_ = _build_machine_engine(tmp_path / "m2", seed_fixtures=False)
     imported = target.import_bundle(str(bundle), cwd_override=_workspace(tmp_path))
     assert imported.counts.subagent_runs_inlined == 1
+
+
+def _seed_antigravity_parent_and_child(root: Path, engine: RehitchEngine, workspace: str) -> tuple[str, str]:
+    parent, child = (
+        engine.transfer(source_id, "antigravity", cwd_override=workspace).target_session_id
+        for source_id in (CLAUDE_ID, CODEX_ID)
+    )
+    with closing(sqlite3.connect(root / "gemini" / "antigravity-cli" / "conversation_summaries.db")) as conn:
+        conn.execute(
+            "UPDATE conversation_summaries SET parent_conversation_id = ? WHERE conversation_id = ?", (parent, child)
+        )
+        conn.commit()
+    return parent, child
+
+
+def _seed_opencode_parent_and_child(root: Path, workspace: str) -> tuple[str, str]:
+    db_path = root / "opencode" / "opencode.db"
+    db_path.parent.mkdir(parents=True)
+    with closing(sqlite3.connect(db_path)) as conn:
+        conn.execute("CREATE TABLE session_v2 (id TEXT PRIMARY KEY, parent_id TEXT, directory TEXT, title TEXT, data TEXT)")
+        conn.execute("CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT)")
+        for sid, parent_id in (("ses_parent", None), ("ses_child", "ses_parent")):
+            conn.execute("INSERT INTO session_v2 VALUES (?, ?, ?, ?, '{}')", (sid, parent_id, workspace, sid))
+            messages: tuple[dict[str, object], ...] = (
+                {"type": "user", "text": f"Ask {sid}"},
+                {"type": "assistant", "content": [{"type": "text", "text": f"Answer from {sid}"}]},
+            )
+            for at, message in enumerate(messages, start=1796637600000):
+                record = {"id": f"msg_{sid}_{at}", "time": {"created": at}, **message}
+                conn.execute(
+                    "INSERT INTO session_message VALUES (?, ?, ?, ?)", (record["id"], sid, at, json.dumps(record))
+                )
+        conn.commit()
+    return "ses_parent", "ses_child"
+
+
+@pytest.mark.parametrize("harness", ["antigravity", "opencode"])
+def test_session_with_a_child_session_yields_a_bundle_that_brings_the_run_along(
+    tmp_path: Path, harness: HarnessId
+) -> None:
+    source, *_ = _build_machine_engine(tmp_path / "m1", seed_fixtures=True)
+    workspace = _workspace(tmp_path)
+    if harness == "antigravity":
+        parent, child = _seed_antigravity_parent_and_child(tmp_path / "m1", source, workspace)
+    else:
+        parent, child = _seed_opencode_parent_and_child(tmp_path / "m1", workspace)
+
+    bundle = tmp_path / "family.rehitch"
+    exported = source.export_session(parent, str(bundle), source_harness=harness)
+    assert exported.mode == "canonical"
+    target, *_ = _build_machine_engine(tmp_path / "m2", seed_fixtures=False)
+    imported = target.import_bundle(str(bundle), cwd_override=workspace)
+    assert imported.counts.subagent_runs_inlined == exported.counts.subagent_runs_inlined
+
+    # The run now lives inside the session, so the next bundle carries the native files again.
+    onward = tmp_path / "onward.rehitch"
+    again = target.export_session(imported.target_path, str(onward), source_harness=harness)
+    assert again.mode == "hybrid"
+    _, carried, _ = ZipBundleArchiveStore().read_bundle(str(onward))
+    assert child in {ev.subagent_id for ev in carried.events if isinstance(ev, SubagentRunEvent)}
 
 
 @pytest.mark.parametrize("odd", ODD_NAMES)

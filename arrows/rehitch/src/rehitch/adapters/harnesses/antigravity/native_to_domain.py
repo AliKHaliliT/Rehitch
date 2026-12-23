@@ -48,6 +48,8 @@ STEP_CHECKPOINT = 23
 STEP_GENERIC = 132
 STATUS_DONE = 3
 
+CHILD_CONVERSATION_RECORD = "conversation_summary_child"
+
 CONSERVATIVE_TOOL_STEPS: dict[int, tuple[str, int]] = {
     8: ("view_file", 12),
     9: ("list_directory", 13),
@@ -294,7 +296,7 @@ def _read_summary_metadata(
                     source_harness="antigravity",
                     source_session_id=session_id,
                     record_index=idx,
-                    native_record_type="conversation_summary_child",
+                    native_record_type=CHILD_CONVERSATION_RECORD,
                     native_id=cid,
                 ),
             )

@@ -29,7 +29,10 @@ from rehitch.adapters.harnesses.antigravity.domain_to_native import (
     build_timestamp_proto,
     build_workspace_proto,
 )
-from rehitch.adapters.harnesses.antigravity.native_to_domain import _copy_sqlite_snapshot
+from rehitch.adapters.harnesses.antigravity.native_to_domain import (
+    CHILD_CONVERSATION_RECORD,
+    _copy_sqlite_snapshot,
+)
 from rehitch.adapters.harnesses.antigravity.proto_wire import (
     decode_fields,
     field_bytes,
@@ -44,6 +47,7 @@ from rehitch.domain.schemas.bundles import (
     NativePayloadFile,
     NativeSessionPackage,
 )
+from rehitch.domain.schemas.events import SubagentRunEvent
 from rehitch.domain.schemas.memories import MemorySnapshotEvent
 from rehitch.domain.schemas.provenance import HarnessId
 from rehitch.domain.schemas.sessions import CanonicalSession
@@ -347,7 +351,8 @@ class AntigravityNativePacker(INativeSessionPacker):
         Returns
         -------
         package : NativeSessionPackage | None
-            Captured native Antigravity package, or `None` when source is not a CLI `.db`.
+            Captured native Antigravity package, or `None` when source is not a CLI `.db` or has
+            child conversations.
 
 
         Raises
@@ -359,6 +364,14 @@ class AntigravityNativePacker(INativeSessionPacker):
         del include_memories
         db_path = Path(source_path)
         if db_path.suffix != ".db":
+            return None
+        if any(
+            isinstance(ev, SubagentRunEvent)
+            and ev.provenance.native_record_type == CHILD_CONVERSATION_RECORD
+            and ev.provenance.source_session_id == session.session_id
+            for ev in session.events
+        ):
+            # A child is a conversation of its own, and a native import that restores only its parent fails its read-back.
             return None
         tmp_dir, snapshot_path, _ = _copy_sqlite_snapshot(db_path, self._config.max_source_bytes)
         try:

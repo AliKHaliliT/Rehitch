@@ -604,7 +604,7 @@ def test_failed_native_verification_rolls_back_journal() -> None:
     )
     svc.export_session(session.source_path, "claude", ExportOptions(output_path="/bundles/h.rehitch"))
 
-    with pytest.raises(VerificationFailedError, match="Workspace CWD mismatch"):
+    with pytest.raises(VerificationFailedError, match="Workspace CWD mismatch.*Re-run with --mode canonical"):
         svc.import_bundle(ImportOptions(bundle_path="/bundles/h.rehitch", cwd_override="/Users/ali/proj2"))
 
     assert journals[-1].rolled_back is True

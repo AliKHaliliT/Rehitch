@@ -661,7 +661,9 @@ class BundleService:
             )
             if not report.verified:
                 raise VerificationFailedError(
-                    "Post-import read-back parity verification failed: " + "; ".join(report.warnings)
+                    "Post-import read-back parity verification failed: "
+                    + "; ".join(report.warnings)
+                    + " Re-run with --mode canonical to import the bundle's neutral copy instead."
                 )
             journal.commit()
         except BaseException:

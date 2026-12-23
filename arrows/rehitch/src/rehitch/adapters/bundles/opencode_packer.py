@@ -189,7 +189,7 @@ class OpenCodeNativePacker(INativeSessionPacker):
         Returns
         -------
         package : NativeSessionPackage | None
-            Captured native OpenCode JSON payload.
+            Captured native OpenCode JSON payload, or `None` when the stored session has child sessions.
 
 
         Raises
@@ -209,12 +209,15 @@ class OpenCodeNativePacker(INativeSessionPacker):
             file_name = candidate.name
         elif "#" in source_path:
             db_part, sid = source_path.rsplit("#", 1)
-            bundle, _ = read_opencode_db_bundle(
+            bundle, children = read_opencode_db_bundle(
                 Path(db_part),
                 sid,
                 self._config.max_records,
                 max_source_bytes=self._config.max_source_bytes,
             )
+            if children:
+                # A child is a session of its own, and a native import that restores only its parent fails its read-back.
+                return None
             raw_bytes = (json.dumps(bundle, ensure_ascii=False, indent=2) + "\n").encode("utf-8", "backslashreplace")
             file_name = f"{sid}.opencode.json"
         else:
