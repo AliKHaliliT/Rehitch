@@ -1,6 +1,6 @@
 from datetime import UTC, datetime
 
-from rehitch.adapters.filesystem import paths_match
+from rehitch.adapters.filesystem import normalize_cwd_path, paths_match
 from rehitch.core.config import RehitchConfig
 from rehitch.domain.exceptions import SessionNotFoundError
 from rehitch.domain.interfaces import ICatalogStore, IHarnessAdapter, ISkillInstaller
@@ -341,7 +341,8 @@ class RehitchEngine:
 
         options = TransferOptions(
             target_harness=target_harness,
-            cwd_override=cwd_override,
+            # A harness files a session under its absolute workspace, so "." would belong to no project.
+            cwd_override=normalize_cwd_path(cwd_override) if cwd_override else None,
             dry_run=dry_run,
             exclude_current_turn=exclude_current_turn,
             sync_memories=sync_memories,

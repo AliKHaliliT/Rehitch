@@ -1,7 +1,7 @@
 import io
 import json
 import shutil
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import chdir, redirect_stderr, redirect_stdout
 from pathlib import Path
 
 import pytest
@@ -11,7 +11,7 @@ from rehitch.adapters.harnesses.opencode import IOpenCodeCliBridge, OpenCodeAdap
 from rehitch.core.config import RehitchConfig
 from rehitch.domain.exceptions import TargetConflictError, VerificationFailedError
 from rehitch.domain.interfaces import IHarnessAdapter, ITransactionJournal
-from rehitch.domain.schemas.provenance import HarnessId, OriginStamp
+from rehitch.domain.schemas.provenance import HARNESS_IDS, HarnessId, OriginStamp
 from rehitch.domain.schemas.sessions import CanonicalSession, SessionDescriptor
 from rehitch.domain.schemas.transfers import TransferOptions, WrittenTarget
 from rehitch.facade.cli import main as cli_main
@@ -634,3 +634,25 @@ def test_cli_prints_utf8_when_the_machine_encoding_cannot_hold_the_text(tmp_path
 
     assert title in [row["title"] for row in json.loads(printed.getvalue().decode("utf-8"))]
     assert "missing-\U0001f680" in complained.getvalue().decode("utf-8")
+
+
+@pytest.mark.parametrize("target", HARNESS_IDS)
+def test_cli_transfer_binds_a_relative_cwd_to_the_folder_it_names(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    target: HarnessId,
+) -> None:
+    # Written as given, "." passed verification and left a session no harness lists under its project.
+    engine = _build_cli_engine(tmp_path)
+    workspace = tmp_path / "shop-api"
+    workspace.mkdir()
+    expected = str(workspace.resolve())
+
+    with chdir(workspace):
+        session_id = "11111111-1111-4111-8111-111111111111"
+        assert cli_main(["transfer", session_id, "--to", target, "--cwd", ".", "--json"], engine=engine) == 0
+    report = json.loads(capsys.readouterr().out)
+
+    assert report["effective_cwd"] == expected
+    assert engine.inspect(report["target_path"]).cwd == expected
+    assert report["target_session_id"] in [row.session_id for row in engine.list_sessions(harness=target, cwd=expected)]
