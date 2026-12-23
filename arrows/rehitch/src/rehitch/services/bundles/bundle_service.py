@@ -714,6 +714,8 @@ class BundleService:
         ------
         SessionNotFoundError
             When the target harness is unregistered.
+        RehitchError
+            When a native restore is asked for and impossible, or an ID is to be preserved without one.
 
         """
 
@@ -723,8 +725,13 @@ class BundleService:
         if target_adapter is None:
             raise SessionNotFoundError(f"Target harness not registered: {target_harness}")
 
-        effective_cwd, cwd_remapped = self._resolve_import_workspace(manifest, options)
         applied_mode = self._resolve_import_mode(manifest, target_harness, native_pkg, options)
+        if applied_mode == "canonical" and options.preserve_session_id:
+            raise RehitchError(
+                "--preserve-id keeps an ID only while the bundle's original files are restored, and this import "
+                "rebuilds the session from its neutral copy. Drop --preserve-id to import it under a new ID."
+            )
+        effective_cwd, cwd_remapped = self._resolve_import_workspace(manifest, options)
 
         if applied_mode == "native" and native_pkg is not None:
             return self._import_native(

@@ -472,6 +472,31 @@ def test_dry_run_does_not_promise_an_id_the_import_would_refuse() -> None:
     assert svc.import_bundle(ImportOptions(bundle_path="/bundles/b.rehitch", dry_run=True)).dry_run is True
 
 
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize("rebuilds", [{"mode": "canonical"}, {"max_tokens": 5000}, {"include_reasoning": False}])
+def test_preserved_id_is_refused_with_nothing_created_when_the_session_is_rebuilt(
+    rebuilds: dict[str, object], dry_run: bool
+) -> None:
+    resolver = _FakeWorkspaceResolver(existing_dirs={r"D:\Work\proj"})
+    journals: list[_FakeJournal] = []
+    svc = _bundle_service(_make_session(), resolver, journals)
+    asked = ImportOptions.model_validate(
+        {
+            "bundle_path": "/bundles/b.rehitch",
+            "cwd_override": r"D:\Work\new",
+            "create_cwd": True,
+            "preserve_session_id": True,
+            "dry_run": dry_run,
+            **rebuilds,
+        }
+    )
+    with pytest.raises(RehitchError, match="Drop --preserve-id"):
+        svc.import_bundle(asked)
+    assert resolver.existing_dirs == {r"D:\Work\proj"}
+    assert journals == []
+    assert svc.import_bundle(asked.model_copy(update={"preserve_session_id": False})).applied_mode == "canonical"
+
+
 def test_export_canonical_only_and_exclude_current_turn_strip_native_and_signatures() -> None:
     session = _make_session(dangling=True)
     claude = _FakeAdapter("claude", session)
