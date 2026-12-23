@@ -138,6 +138,13 @@ def _copy_sqlite_snapshot(db_path: Path, max_source_bytes: int) -> tuple[Path, P
         raise
 
 
+def _open_sqlite_snapshot(snapshot: Path) -> sqlite3.Connection:
+    conn = sqlite3.connect(str(snapshot), timeout=5)
+    # Rehitch reads tables alone, so SQLite refuses a view that stands in for one instead of running it.
+    conn.setconfig(sqlite3.SQLITE_DBCONFIG_ENABLE_VIEW, False)
+    return conn
+
+
 def _decode_metadata_cwd(fields: tuple[ProtoField, ...]) -> str | None:
     ws_blob = first_bytes(fields, 1)
     if ws_blob:
@@ -254,7 +261,7 @@ def _read_summary_metadata(
     except CorruptSessionError:
         return None, None, []
     try:
-        with closing(sqlite3.connect(str(clean_summary), timeout=5)) as conn:
+        with closing(_open_sqlite_snapshot(clean_summary)) as conn:
             row = conn.execute(
                 "SELECT title, last_modified_time FROM conversation_summaries WHERE conversation_id = ?",
                 (session_id,),
@@ -304,6 +311,30 @@ def _read_summary_metadata(
     return title, updated_at, children
 
 
+def _read_steps(
+    conn: sqlite3.Connection,
+    db_path: Path,
+    max_source_bytes: int,
+    max_records: int,
+) -> list[tuple[int, int, int, bytes | None, bytes]]:
+    (step_count,) = conn.execute("SELECT COUNT(*) FROM steps").fetchone()
+    if step_count > max_records:
+        raise CorruptSessionError(f"Antigravity DB step count exceeds limit: {db_path}")
+    steps: list[tuple[int, int, int, bytes | None, bytes]] = []
+    used_bytes = 0
+    for idx, step_type, status, metadata, payload in conn.execute(
+        "SELECT idx, step_type, status, metadata, step_payload FROM steps ORDER BY idx ASC"
+    ):
+        if not isinstance(payload, bytes) or not isinstance(metadata, bytes | None):
+            raise CorruptSessionError(f"Antigravity DB step {idx} is not stored as bytes: {db_path}")
+        # The file holds a column default once and returns it for many rows, so its size does not bound theirs.
+        used_bytes += len(payload) + len(metadata or b"")
+        if used_bytes > max_source_bytes:
+            raise CorruptSessionError(f"Antigravity DB steps exceed the size limit: {db_path}")
+        steps.append((int(idx), int(step_type), int(status), metadata, payload))
+    return steps
+
+
 def _read_sqlite_payload(
     db_path: Path,
     antigravity_cli_home: Path,
@@ -323,7 +354,7 @@ def _read_sqlite_payload(
 ]:
     tmp_dir, snapshot_path, digest = _copy_sqlite_snapshot(db_path, max_source_bytes)
     try:
-        with closing(sqlite3.connect(str(snapshot_path), timeout=5)) as conn:
+        with closing(_open_sqlite_snapshot(snapshot_path)) as conn:
             traj_rows = conn.execute(
                 "SELECT trajectory_id, cascade_id, trajectory_type, source FROM trajectory_meta"
             ).fetchall()
@@ -338,11 +369,7 @@ def _read_sqlite_payload(
             meta_blob = meta_row[0] if meta_row else None
             cwd, started_at = _decode_trajectory_metadata(meta_blob)
             git_branch = _decode_trajectory_git_branch(meta_blob)
-            step_rows = conn.execute(
-                "SELECT idx, step_type, status, metadata, step_payload FROM steps ORDER BY idx ASC"
-            ).fetchall()
-            if len(step_rows) > max_records:
-                raise CorruptSessionError(f"Antigravity DB step count exceeds limit: {db_path}")
+            steps = _read_steps(conn, db_path, max_source_bytes, max_records)
     except sqlite3.Error as exc:
         raise CorruptSessionError(f"Invalid Antigravity DB schema in {db_path}") from exc
     finally:
@@ -355,16 +382,6 @@ def _read_sqlite_payload(
         max_records=max_records,
         include_children=include_children,
     )
-    steps = [
-        (
-            int(r[0]),
-            int(r[1]),
-            int(r[2]),
-            bytes(r[3]) if r[3] is not None else None,
-            bytes(r[4]),
-        )
-        for r in step_rows
-    ]
     return session_id, cwd, git_branch, started_at, updated_at, title, steps, child_runs, digest
 
 

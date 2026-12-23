@@ -138,6 +138,7 @@ def _upsert_existing_summary_db(
     previous_cols: list[str] = []
     previous_row: tuple[object, ...] | None = None
     try:
+        # Antigravity owns this database, so its triggers and views have to work for the row written here.
         with closing(sqlite3.connect(str(summary_db), timeout=5.0)) as conn:
             conn.isolation_level = None
             conn.execute("BEGIN IMMEDIATE")

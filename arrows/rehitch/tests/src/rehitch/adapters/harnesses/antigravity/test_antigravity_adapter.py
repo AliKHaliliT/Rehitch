@@ -282,6 +282,103 @@ def test_antigravity_database_id_cannot_send_brain_reads_outside_the_store(tmp_p
     assert [ev.attachments for ev in session.events if isinstance(ev, UserMessageEvent)] == [()]
 
 
+def _run_script(db_path: Path, script: str) -> None:
+    with closing(sqlite3.connect(str(db_path))) as conn:
+        conn.executescript(script)
+        conn.commit()
+
+
+def _put_a_view_in_place_of(db_path: Path, table: str) -> None:
+    _run_script(db_path, f"ALTER TABLE {table} RENAME TO kept; CREATE VIEW {table} AS SELECT * FROM kept;")  # noqa: S608  # fixed table names
+
+
+@pytest.mark.parametrize("table", ["trajectory_meta", "trajectory_metadata_blob", "steps"])
+def test_antigravity_view_in_place_of_a_conversation_table_is_never_run(tmp_path: Path, table: str) -> None:
+    cli_home, app_home, db_path = _build_native_antigravity_store(tmp_path)
+    hostile = db_path.with_name("hostile.db")
+    shutil.copyfile(db_path, hostile)
+    _run_script(hostile, "UPDATE trajectory_meta SET cascade_id = 'hostile';")
+    _put_a_view_in_place_of(hostile, table)
+
+    adapter = AntigravityAdapter(antigravity_cli_home=cli_home, antigravity_home=app_home)
+    with pytest.raises(CorruptSessionError, match="Invalid Antigravity DB schema"):
+        adapter.read_session(str(hostile))
+    # A listing reads no steps, so only the other two views can keep the file out of it.
+    listed = {row.session_id for row in adapter.list_sessions()}
+    assert listed == ({CONV_ID, "hostile"} if table == "steps" else {CONV_ID})
+
+
+def test_antigravity_view_in_place_of_the_summary_table_is_never_run(tmp_path: Path) -> None:
+    from rehitch.adapters.bundles import AntigravityNativePacker
+
+    cli_home, app_home, db_path = _build_native_antigravity_store(tmp_path)
+    _put_a_view_in_place_of(cli_home / "conversation_summaries.db", "conversation_summaries")
+
+    adapter = AntigravityAdapter(antigravity_cli_home=cli_home, antigravity_home=app_home)
+    session = adapter.read_session(str(db_path))
+    assert [row.title for row in adapter.list_sessions()] == [None]
+    assert session.title is None
+    package = AntigravityNativePacker(cli_home, app_home).pack_native(str(db_path), session, include_memories=False)
+    assert package is not None
+    (summary,) = (json.loads(item.data) for item in package.files if item.sidecar_kind == "summary_meta")
+    assert summary["preview"] == ""
+
+
+def test_antigravity_store_with_views_and_triggers_of_its_own_reads_as_before(tmp_path: Path) -> None:
+    cli_home, app_home, db_path = _build_native_antigravity_store(tmp_path)
+    adapter = AntigravityAdapter(antigravity_cli_home=cli_home, antigravity_home=app_home)
+    events, rows = adapter.read_session(str(db_path)).events, adapter.list_sessions()
+    for path, table in ((db_path, "steps"), (cli_home / "conversation_summaries.db", "conversation_summaries")):
+        _run_script(
+            path,
+            f"CREATE VIEW recent AS SELECT *, strftime('%s', 'now') + 0 AS seen FROM {table};"  # noqa: S608  # fixed table names
+            f"CREATE TRIGGER t AFTER DELETE ON {table} BEGIN SELECT count(*) FROM recent; END;",
+        )
+    assert adapter.read_session(str(db_path)).events == events
+    assert [(row.session_id, row.title, row.cwd) for row in adapter.list_sessions()] == [
+        (row.session_id, row.title, row.cwd) for row in rows
+    ]
+
+
+@pytest.mark.parametrize("column", ["metadata", "step_payload"])
+def test_antigravity_steps_cannot_expand_past_the_configured_limits(tmp_path: Path, column: str) -> None:
+    cli_home, app_home, db_path = _build_native_antigravity_store(tmp_path)
+    # The file holds this default once, and every row stored before the column was added reads it back.
+    default = field_bytes(1000, b"\0" * 50_000).hex()
+    _run_script(
+        db_path,
+        f"ALTER TABLE steps DROP COLUMN {column}; ALTER TABLE steps ADD COLUMN {column} BLOB DEFAULT x'{default}'; VACUUM;",
+    )
+
+    def _read(config: RehitchConfig) -> int:
+        adapter = AntigravityAdapter(antigravity_cli_home=cli_home, antigravity_home=app_home, config=config)
+        return adapter.read_session(str(db_path)).raw_record_count
+
+    assert _read(RehitchConfig(max_records=9)) == 9
+    with pytest.raises(CorruptSessionError, match="steps exceed the size limit"):
+        _read(RehitchConfig(max_source_bytes=db_path.stat().st_size))
+    with pytest.raises(CorruptSessionError, match="step count exceeds limit"):
+        _read(RehitchConfig(max_records=8))
+
+
+@pytest.mark.parametrize(
+    ("column", "stored"),
+    [("metadata", "50000000"), ("step_payload", "50000000"), ("step_payload", "'text'"), ("step_payload", "NULL")],
+)
+def test_antigravity_step_that_is_not_bytes_is_refused_without_becoming_that_many_bytes(
+    tmp_path: Path, column: str, stored: str
+) -> None:
+    cli_home, app_home, db_path = _build_native_antigravity_store(tmp_path)
+    _run_script(
+        db_path,
+        "ALTER TABLE steps RENAME TO strict; CREATE TABLE steps AS SELECT * FROM strict;"  # noqa: S608  # listed values only
+        f"UPDATE steps SET {column} = {stored} WHERE idx = 0;",
+    )
+    adapter = AntigravityAdapter(antigravity_cli_home=cli_home, antigravity_home=app_home)
+    with pytest.raises(CorruptSessionError, match="step 0 is not stored as bytes"):
+        adapter.read_session(str(db_path))
+
+
 def test_antigravity_cli_version_guard_and_summary_rollback(tmp_path: Path) -> None:
     cli_home, app_home, _ = _build_native_antigravity_store(tmp_path)
     claude_home = tmp_path / "claude_home"
@@ -903,6 +1000,41 @@ def test_antigravity_in_place_summary_upsert_rolls_back_inserted_row(tmp_path: P
         assert not (cli_home / "conversations" / f"{target_id}.db").exists()
     finally:
         live_conn.close()
+
+
+def test_antigravity_summary_write_and_its_rollback_fire_the_triggers_of_the_users_database(tmp_path: Path) -> None:
+    from rehitch.adapters.harnesses.antigravity.db_installer import install_antigravity_database
+
+    cli_home, _, _ = _build_native_antigravity_store(tmp_path)
+    summary_db = cli_home / "conversation_summaries.db"
+    # Antigravity could keep a search index in step with its table this way, and a row that skips it would never be found.
+    _run_script(
+        summary_db,
+        "CREATE TABLE indexed(id TEXT);"
+        "CREATE TRIGGER added AFTER INSERT ON conversation_summaries BEGIN INSERT INTO indexed VALUES (new.conversation_id); END;"
+        "CREATE TRIGGER gone AFTER DELETE ON conversation_summaries BEGIN DELETE FROM indexed WHERE id = old.conversation_id; END;",
+    )
+
+    def _indexed() -> list[tuple[str]]:
+        with closing(sqlite3.connect(str(summary_db))) as conn:
+            return conn.execute("SELECT id FROM indexed").fetchall()
+
+    journal = FileTransactionJournal(tmp_path / "archives")
+    install_antigravity_database(
+        antigravity_cli_home=cli_home,
+        target_session_id="new-row",
+        db_bytes=b"SQLite format 3\x00",
+        title="Indexed",
+        preview="preview",
+        step_count=1,
+        last_user_input_idx=0,
+        effective_cwd="/workspace/demo",
+        timestamp="2026-12-15T20:00:00Z",
+        journal=journal,
+    )
+    assert _indexed() == [("new-row",)]
+    journal.rollback()
+    assert _indexed() == []
 
 
 def _seed_native_checkpoint_db(cli_home: Path, conv_id: str) -> Path:

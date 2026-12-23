@@ -24,6 +24,7 @@ from rehitch.adapters.harnesses.antigravity.native_to_domain import (
     _decode_trajectory_metadata,
     _jetski_session_root,
     _normalize_iso_timestamp,
+    _open_sqlite_snapshot,
     read_antigravity_session,
 )
 from rehitch.core.config import RehitchConfig
@@ -88,7 +89,7 @@ def _summary_index(cli_home: Path) -> dict[str, tuple[str | None, str | None, st
     except CorruptSessionError:
         return {}
     try:
-        with closing(sqlite3.connect(str(snapshot), timeout=5)) as conn:
+        with closing(_open_sqlite_snapshot(snapshot)) as conn:
             rows = conn.execute(
                 "SELECT conversation_id, title, last_modified_time, parent_conversation_id, workspace_uris "
                 "FROM conversation_summaries"
@@ -117,7 +118,7 @@ def _quick_db_descriptor(
     except CorruptSessionError:
         return None
     try:
-        with closing(sqlite3.connect(str(snapshot), timeout=5)) as conn:
+        with closing(_open_sqlite_snapshot(snapshot)) as conn:
             traj_rows = conn.execute(
                 "SELECT cascade_id, trajectory_type, source FROM trajectory_meta"
             ).fetchall()

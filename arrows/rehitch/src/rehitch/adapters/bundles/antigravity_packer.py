@@ -37,6 +37,7 @@ from rehitch.adapters.harnesses.antigravity.domain_to_native import (
 from rehitch.adapters.harnesses.antigravity.native_to_domain import (
     CHILD_CONVERSATION_RECORD,
     _copy_sqlite_snapshot,
+    _open_sqlite_snapshot,
 )
 from rehitch.adapters.harnesses.antigravity.proto_wire import (
     decode_fields,
@@ -45,6 +46,7 @@ from rehitch.adapters.harnesses.antigravity.proto_wire import (
     field_varint,
 )
 from rehitch.core.config import RehitchConfig
+from rehitch.core.logging import get_package_logger
 from rehitch.domain.exceptions import (
     CorruptSessionError,
     TargetConflictError,
@@ -65,6 +67,10 @@ from rehitch.domain.schemas.transfers import WrittenTarget
 from rehitch.services.bundles import choose_target_session_id
 
 _MAX_BRAIN_FILE_BYTES = 16_777_216
+# SQLite writes these words itself, so the text of every plain table and index in a schema starts with them.
+_PLAIN_STATEMENTS = ("CREATE TABLE ", "CREATE INDEX ", "CREATE UNIQUE INDEX ")
+
+logger = get_package_logger("adapters.bundles")
 
 
 def _read_summary_meta(
@@ -87,7 +93,7 @@ def _read_summary_meta(
     except CorruptSessionError:
         return meta
     try:
-        with closing(sqlite3.connect(str(snapshot), timeout=5)) as conn:
+        with closing(_open_sqlite_snapshot(snapshot)) as conn:
             row = conn.execute(
                 "SELECT title, preview, last_modified_time FROM conversation_summaries WHERE conversation_id = ?",
                 (session_id,),
@@ -177,6 +183,39 @@ def _rewrite_meta_blob(
     return b"".join(kept)
 
 
+def _reason_to_refuse(db_path: Path) -> str | None:
+    try:
+        with closing(_open_sqlite_snapshot(db_path)) as conn:
+            # SQLite runs parts of a schema while it loads it, so nothing beyond one operation on stored values may load.
+            conn.setlimit(sqlite3.SQLITE_LIMIT_FUNCTION_ARG, 0)
+            conn.setlimit(sqlite3.SQLITE_LIMIT_EXPR_DEPTH, 2)
+            conn.setlimit(sqlite3.SQLITE_LIMIT_SQL_LENGTH, 10_000)
+            conn.set_progress_handler(lambda: 1, 10_000)
+            # In this mode SQLite lists even the statements it will not load, so the message can quote one.
+            conn.execute("PRAGMA writable_schema = ON")
+            # A crafted index on the schema table could answer in its place and leave a view out.
+            schema = conn.execute(
+                "SELECT CAST(name AS TEXT), CAST(sql AS TEXT) FROM sqlite_master NOT INDEXED"
+            ).fetchall()
+            for _, sql in schema:
+                if sql and not sql.startswith(_PLAIN_STATEMENTS):
+                    return f"its schema holds {sql[:80]!r}"
+            conn.execute("PRAGMA writable_schema = RESET")
+            conn.execute("SELECT 1 FROM sqlite_master")
+            for name, _ in schema:
+                quoted = name.replace('"', '""')
+                computed = [row[1] for row in conn.execute(f'PRAGMA table_xinfo("{quoted}")') if row[6]]
+                if computed:
+                    column = f"{name}.{computed[0]}"
+                    return f"it computes the column {column!r}"
+            conn.set_progress_handler(None, 0)
+            # A page with two owners lets a write to a table change the schema, and an index can differ from its table.
+            (verdict,) = conn.execute("PRAGMA integrity_check(1)").fetchone()
+    except sqlite3.Error as exc:
+        return f"SQLite does not load it within the limits of a plain schema, {str(exc)!r}"
+    return None if verdict == "ok" else f"SQLite finds it damaged, {verdict.splitlines()[-1]!r}"
+
+
 def _rewrite_antigravity_db(
     raw_db: bytes,
     target_session_id: str,
@@ -189,16 +228,22 @@ def _rewrite_antigravity_db(
     with tempfile.TemporaryDirectory(prefix="rehitch-agy-unpack-") as tmp_dir:
         work_db = Path(tmp_dir) / "session.db"
         work_db.write_bytes(raw_db)
+        reason = _reason_to_refuse(work_db)
+        if reason is not None:
+            raise CorruptSessionError(
+                f"Refusing the Antigravity database in this bundle, because {reason}. Only sound, plain tables and "
+                "indexes are restored, since anything else can run SQL on this machine. Re-run with --mode canonical "
+                "to import the bundle's neutral copy instead, which never opens this database."
+            )
         try:
-            with closing(sqlite3.connect(str(work_db), timeout=5)) as conn:
+            with closing(_open_sqlite_snapshot(work_db)) as conn:
                 conn.execute(f"PRAGMA user_version = {CONVERSATION_DB_USER_VERSION}")
                 conn.execute("PRAGMA journal_mode = WAL")
-                traj_rows = conn.execute(
+                first_row = conn.execute(
                     "SELECT trajectory_id, cascade_id, trajectory_type, source FROM trajectory_meta"
-                ).fetchall()
-                if not traj_rows:
+                ).fetchone()
+                if first_row is None:
                     raise CorruptSessionError("Bundled Antigravity DB has empty trajectory_meta.")
-                first_row = traj_rows[0]
                 conn.execute("DELETE FROM trajectory_meta")
                 conn.execute(
                     "INSERT INTO trajectory_meta (trajectory_id, cascade_id, trajectory_type, source) "
@@ -210,7 +255,9 @@ def _rewrite_antigravity_db(
                 meta_row = conn.execute(
                     "SELECT data FROM trajectory_metadata_blob WHERE id = 'main'"
                 ).fetchone()
-                old_blob = bytes(meta_row[0]) if (meta_row is not None and meta_row[0] is not None) else None
+                old_blob = meta_row[0] if meta_row is not None else None
+                if not isinstance(old_blob, bytes | None):
+                    raise CorruptSessionError("Bundled Antigravity DB metadata is not stored as bytes.")
                 new_blob = _rewrite_meta_blob(
                     old_blob, target_session_id, ws_uri, git_branch, created_ts
                 )
@@ -362,8 +409,8 @@ class AntigravityNativePacker(INativeSessionPacker):
         Returns
         -------
         package : NativeSessionPackage | None
-            Captured native Antigravity package, or `None` when source is not a CLI `.db` or has
-            child conversations.
+            Captured native Antigravity package, or `None` when source is not a CLI `.db`, has
+            child conversations, or is a database that an import refuses.
 
 
         Raises
@@ -386,6 +433,10 @@ class AntigravityNativePacker(INativeSessionPacker):
             return None
         tmp_dir, snapshot_path, _ = _copy_sqlite_snapshot(db_path, self._config.max_source_bytes)
         try:
+            reason = _reason_to_refuse(snapshot_path)
+            if reason is not None:
+                logger.warning("Exporting %s without its native files, because %s", db_path, reason)
+                return None
             db_bytes = snapshot_path.read_bytes()
         finally:
             shutil.rmtree(tmp_dir, ignore_errors=True)
@@ -462,8 +513,8 @@ class AntigravityNativePacker(INativeSessionPacker):
         UnsupportedVersionError
             When a detected `agy` CLI version sits outside tested minor release families.
         CorruptSessionError
-            When the bundled SQLite DB is missing or invalid, a brain path is unsafe, or the session
-            ID cannot be preserved.
+            When the bundled SQLite DB is missing, invalid, or more than plain tables and indexes, a
+            brain path is unsafe, or the session ID cannot be preserved.
 
         """
 

@@ -1317,6 +1317,217 @@ def test_synced_memories_join_the_memory_file_an_antigravity_bundle_brings(tmp_p
     assert restored == (complete if kept is None else f"{kept}\n{sections}")
 
 
+@pytest.fixture(scope="module")
+def antigravity_bundle(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    return _export_bundle(tmp_path_factory.mktemp("exported"), "antigravity")[0]
+
+
+def _bundle_with_database(tmp_path: Path, bundle: Path, script: str) -> tuple[Path, Path]:
+    # Whoever holds the file can put any database in it and recompute the digest.
+    name, database, forged = "native/antigravity/session.db", tmp_path / "forged.db", tmp_path / "forged.rehitch"
+    with zipfile.ZipFile(bundle) as original:
+        members = {member: original.read(member) for member in original.namelist()}
+    database.write_bytes(members[name])
+    with closing(sqlite3.connect(database)) as conn:
+        conn.executescript(script)
+        conn.commit()
+    members[name] = database.read_bytes()
+    manifest = json.loads(members.pop(MANIFEST_ENTRY_NAME))
+    entry = next(entry for entry in manifest["entries"] if entry["arcname"] == name)
+    entry.update(sha256=sha256(members[name]).hexdigest(), byte_size=len(members[name]))
+    with zipfile.ZipFile(forged, "w") as target:
+        target.writestr(MANIFEST_ENTRY_NAME, json.dumps(manifest))
+        for member, data in members.items():
+            target.writestr(member, data)
+    return forged, database
+
+
+def _edit_schema(change: str, after: str = "") -> str:
+    return f"{after} PRAGMA writable_schema = ON; {change}; PRAGMA writable_schema = RESET;"
+
+
+@pytest.mark.parametrize(
+    ("script", "found"),
+    [
+        pytest.param(
+            "ALTER TABLE steps RENAME TO s0; CREATE VIEW steps AS SELECT * FROM s0;", "CREATE VIEW steps", id="view"
+        ),
+        pytest.param(
+            "CREATE VIEW v AS SELECT strftime('%s', 'now') + 0 AS t;", "CREATE VIEW v", id="view-calling-a-function"
+        ),
+        pytest.param(
+            "CREATE TRIGGER t AFTER DELETE ON trajectory_meta BEGIN UPDATE steps SET status = status; END;",
+            "CREATE TRIGGER t",
+            id="trigger",
+        ),
+        pytest.param("CREATE VIRTUAL TABLE v USING fts5(a);", "CREATE VIRTUAL TABLE v", id="virtual-table"),
+        pytest.param("ALTER TABLE steps ADD COLUMN twice AS (idx + idx);", "steps.twice", id="generated-column"),
+        pytest.param(
+            _edit_schema(
+                "UPDATE sqlite_schema SET name = CAST(name AS BLOB), sql = CAST(sql AS BLOB) WHERE name = 'extra'",
+                after="CREATE TABLE extra(a, b AS (a));",
+            ),
+            "extra.b",
+            id="generated-column-in-a-schema-of-blobs",
+        ),
+        pytest.param("CREATE TABLE extra(a CHECK (length(a) < 9));", "function length", id="check-calling-a-function"),
+        pytest.param("CREATE TABLE extra(a CHECK (a || a || a));", "Expression tree", id="check-chaining-operators"),
+        pytest.param("CREATE TABLE extra(a DEFAULT (zeroblob(9)));", "function zeroblob", id="computed-default"),
+        pytest.param("CREATE INDEX i ON steps(length(metadata));", "function length", id="index-on-a-function"),
+        pytest.param("CREATE INDEX i ON steps(idx) WHERE length(metadata);", "function length", id="partial-index-on-a-function"),
+        pytest.param(f"CREATE TABLE extra(a DEFAULT '{'a' * 10_000}');", "too big", id="long-literal"),
+        pytest.param(
+            _edit_schema(
+                "UPDATE sqlite_schema SET sql = 'CREATE TABLE sqlite_stat1(tbl, idx, stat AS (hex(tbl)))' "
+                "WHERE name = 'sqlite_stat1'",
+                after="ANALYZE;",
+            ),
+            "(sqlite_stat1) - too many arguments on function hex",
+            id="computed-statistics",
+        ),
+        pytest.param(
+            _edit_schema(
+                "INSERT INTO sqlite_schema WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2000) "
+                "SELECT 'table', 'x' || i, 'x' || i, 2, 'CREATE TABLE x' || i || '(a)' FROM n"
+            ),
+            "interrupted",
+            id="more-statements-than-any-real-schema",
+        ),
+        pytest.param(
+            _edit_schema(
+                "UPDATE sqlite_schema SET rootpage = (SELECT rootpage FROM sqlite_schema WHERE name = 'gen_metadata') "
+                "WHERE name = 'battle_mode_infos'"
+            ),
+            "2nd reference to page",
+            id="two-tables-on-one-page",
+        ),
+        pytest.param(
+            _edit_schema(
+                "UPDATE sqlite_schema SET tbl_name = 'sqlite_master', sql = 'CREATE INDEX lie ON sqlite_master(name, sql)' "
+                "WHERE name = 'lie'",
+                after="ALTER TABLE steps RENAME TO s0; CREATE VIEW steps AS SELECT * FROM s0;"
+                "CREATE TABLE donor(name, sql); CREATE INDEX lie ON donor(name, sql);"
+                "INSERT INTO donor SELECT name, CASE type WHEN 'view' THEN 'CREATE TABLE steps(a)' ELSE sql END FROM sqlite_master;",
+            ),
+            "CREATE VIEW steps",
+            id="index-hiding-a-view-from-whoever-reads-the-schema",
+        ),
+        pytest.param(
+            _edit_schema(
+                "UPDATE sqlite_schema SET tbl_name = 'steps', sql = 'CREATE INDEX lie ON steps(idx, status)' WHERE name = 'lie'",
+                after="CREATE TABLE donor AS SELECT idx, 99 AS status FROM steps; CREATE INDEX lie ON donor(idx, status);",
+            ),
+            "missing from index lie",
+            id="index-that-differs-from-its-table",
+        ),
+        pytest.param(
+            _edit_schema("UPDATE sqlite_schema SET name = NULL WHERE name = 'trajectory_meta'"),
+            "malformed database schema",
+            id="table-without-a-name",
+        ),
+        pytest.param(
+            _edit_schema("UPDATE sqlite_schema SET sql = 'CREATE TABLE steps(' WHERE name = 'steps'"),
+            "incomplete input",
+            id="text-that-does-not-parse",
+        ),
+    ],
+)
+def test_bundled_antigravity_database_that_is_more_than_plain_data_is_refused_with_nothing_written(
+    tmp_path: Path, antigravity_bundle: Path, script: str, found: str
+) -> None:
+    forged, _ = _bundle_with_database(tmp_path, antigravity_bundle, script)
+    engine, *_ = _build_machine_engine(tmp_path / "m2", seed_fixtures=False)
+    workspace = _workspace(tmp_path)
+    before = _everything_under(tmp_path)
+    with pytest.raises(CorruptSessionError) as refusal:
+        engine.import_bundle(str(forged), cwd_override=workspace)
+    assert found in str(refusal.value)
+    assert "--mode canonical" in str(refusal.value)
+    assert _everything_under(tmp_path) == before
+
+
+def test_canonical_import_never_opens_the_bundled_antigravity_database(tmp_path: Path, antigravity_bundle: Path) -> None:
+    forged, _ = _bundle_with_database(
+        tmp_path, antigravity_bundle, _edit_schema("UPDATE sqlite_schema SET sql = 'CREATE TABLE steps('")
+    )
+    engine, *_ = _build_machine_engine(tmp_path / "m2", seed_fixtures=False)
+    imported = engine.import_bundle(str(forged), cwd_override=_workspace(tmp_path), mode="canonical")
+    assert imported.applied_mode == "canonical"
+    assert imported.verification.verified is True
+
+
+def test_bundled_antigravity_database_of_a_newer_release_is_restored_whole(
+    tmp_path: Path, antigravity_bundle: Path
+) -> None:
+    forged, database = _bundle_with_database(
+        tmp_path,
+        antigravity_bundle,
+        """
+        CREATE TABLE step_notes (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            step_idx INTEGER NOT NULL DEFAULT -1 REFERENCES steps(idx) ON DELETE CASCADE,
+            note TEXT NOT NULL DEFAULT '' CHECK (note <> 'x'),
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            UNIQUE (step_idx, note)
+        );
+        INSERT INTO step_notes (step_idx, note)
+            WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2000) SELECT 0, 'note ' || i FROM n;
+        ALTER TABLE steps ADD COLUMN cost REAL DEFAULT 1.5;
+        UPDATE steps SET cost = 2.5 WHERE idx = 1;
+        CREATE INDEX idx_steps_cost ON steps(cost DESC, status);
+        CREATE UNIQUE INDEX idx_notes ON step_notes(note COLLATE NOCASE) WHERE note IS NOT NULL;
+        CREATE TABLE "odd ""name"(id TEXT PRIMARY KEY) WITHOUT ROWID;
+        ANALYZE;
+        """,
+    )
+    engine, *_ = _build_machine_engine(tmp_path / "m2", seed_fixtures=False)
+    imported = engine.import_bundle(str(forged), cwd_override=_workspace(tmp_path))
+    assert imported.applied_mode == "native"
+    with closing(sqlite3.connect(database)) as sent, closing(sqlite3.connect(imported.target_path)) as restored:
+        for query in (
+            "SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY name",
+            "SELECT * FROM step_notes ORDER BY id",
+            "SELECT * FROM steps ORDER BY idx",
+            "SELECT * FROM sqlite_stat1 ORDER BY idx",
+        ):
+            rows = sent.execute(query).fetchall()
+            assert rows and restored.execute(query).fetchall() == rows
+
+
+@pytest.mark.parametrize(
+    ("script", "complaint"),
+    [
+        # Python would turn this number into fifty million zero bytes.
+        ("UPDATE trajectory_metadata_blob SET data = 50000000;", "metadata is not stored as bytes"),
+        ("DELETE FROM trajectory_meta;", "empty trajectory_meta"),
+    ],
+)
+def test_bundled_antigravity_database_without_usable_metadata_is_refused(
+    tmp_path: Path, antigravity_bundle: Path, script: str, complaint: str
+) -> None:
+    forged, _ = _bundle_with_database(tmp_path, antigravity_bundle, script)
+    engine, *_ = _build_machine_engine(tmp_path / "m2", seed_fixtures=False)
+    with pytest.raises(CorruptSessionError, match=complaint):
+        engine.import_bundle(str(forged), cwd_override=_workspace(tmp_path))
+
+
+def test_session_whose_own_database_holds_a_view_and_a_trigger_yields_a_bundle_that_imports_again(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    source, _, _, agy_cli, *_ = _build_machine_engine(tmp_path / "m1", seed_fixtures=True)
+    session_id = source.transfer(CLAUDE_ID, "antigravity", cwd_override=_workspace(tmp_path)).target_session_id
+    with closing(sqlite3.connect(agy_cli / "conversations" / f"{session_id}.db")) as conn:
+        conn.executescript(
+            "CREATE VIEW recent AS SELECT idx FROM steps WHERE idx + 9 > 9;"
+            "CREATE TRIGGER t AFTER INSERT ON steps BEGIN UPDATE steps SET status = status; END;"
+        )
+    bundle = tmp_path / "own.rehitch"
+    assert source.export_session(session_id, str(bundle), source_harness="antigravity").mode == "canonical"
+    assert "CREATE VIEW recent" in caplog.text
+    target, *_ = _build_machine_engine(tmp_path / "m2", seed_fixtures=False)
+    assert target.import_bundle(str(bundle), cwd_override=_workspace(tmp_path)).verification.verified is True
+
+
 class _StoringOpenCodeBridge(IOpenCodeCliBridge):
     def __init__(self, stored: dict[str, str], *, import_fails: bool) -> None:
         self.stored = dict(stored)
