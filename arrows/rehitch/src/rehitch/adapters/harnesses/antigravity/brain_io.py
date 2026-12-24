@@ -14,7 +14,7 @@ from rehitch.domain.schemas.memories import MemorySnapshotEvent
 from rehitch.domain.schemas.provenance import ProvenanceRef
 from rehitch.domain.schemas.text import replace_lone_surrogates
 
-_CHECKBOX_PATTERN = re.compile(r"^\s*[-*]\s+\[([ xX/-])\]\s+(.+?)\s*$")
+_CHECKBOX_PATTERN = re.compile(r"^\s*[-*]\s+\[([ xX/-])\]\s+(.+)")
 _RESOLVED_SUFFIX_RE = re.compile(r"\.resolved(?:\.(\d+))?$")
 _SAFE_FILENAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,96}$")
 _UNSAFE_FILENAME_CHAR_RE = re.compile(r"[^A-Za-z0-9._-]")

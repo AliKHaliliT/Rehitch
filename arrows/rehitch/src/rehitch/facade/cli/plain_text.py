@@ -1,6 +1,7 @@
 import re
 
-_LINE_BREAK_RE = re.compile(r"\s*[\t-\r\x1c-\x1f\x85\u2028\u2029]\s*")
+# Blanks are looked at from the start of their run alone, since a search from each one takes far too long.
+_LINE_BREAK_RE = re.compile(r"(?<!\s)\s*[\t-\r\x1c-\x1f\x85\u2028\u2029]\s*")
 _HIDING_RE = re.compile(r"[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
 _HIDING_IN_JSON_RE = re.compile(r"[\x7f-\x9f\u2028-\u202e\u2066-\u2069]")
 

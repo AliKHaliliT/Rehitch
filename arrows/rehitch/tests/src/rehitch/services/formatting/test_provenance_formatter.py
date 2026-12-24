@@ -1,3 +1,7 @@
+import re
+import time
+
+import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
@@ -302,3 +306,52 @@ def test_artifact_under_an_undecodable_file_name_still_renders_as_encodable_text
 
     assert 'source="plans/odd-\ufffd.md"' in block
     assert extract_embedded_rehitch_items(block)[1] == [plan.model_copy(update={"source_relpath": "plans/odd-\ufffd.md"})]
+
+
+_HOP = OriginStamp(
+    source_harness="claude",
+    source_session_id="s1",
+    source_path="/p1",
+    transferred_at="2026-12-07T00:00:00.000Z",
+)
+_SWITCH = StateSwitchEvent(switch_type="model", new_value="opus", turn_index=1, provenance=_sample_ref("claude"))
+_ORIGIN_OPENING = format_origin_block(_HOP, "codex").partition("\n")[0]
+_EVENT_OPENING = format_rehitch_event(_SWITCH).partition("\n")[0]
+_ANY_BLOCK = re.compile(
+    f"(?P<origin>{_ORIGIN_OPENING}.*?</rehitch-origin>)|{_EVENT_OPENING}.*?</rehitch-event>",
+    re.DOTALL,
+)
+
+
+@settings(derandomize=True, database=None, max_examples=1_000)
+@given(
+    st.lists(
+        st.sampled_from(
+            [_ORIGIN_OPENING, _EVENT_OPENING, "</rehitch-origin>", "</rehitch-event>", "<rehitch-event", "note"]
+            + [_ORIGIN_OPENING.replace('meta="', 'meta="x'), _EVENT_OPENING.replace("state_switch", "compaction")]
+        ),
+        max_size=10,
+    ).map("".join)
+)
+def test_property_exactly_the_closed_blocks_are_taken_out(text: str) -> None:
+    from_origin = [block["origin"] is not None for block in _ANY_BLOCK.finditer(text)]
+    assert extract_embedded_rehitch_items(text) == (
+        (_HOP,) * from_origin.count(True),
+        [_SWITCH] * from_origin.count(False),
+        _ANY_BLOCK.sub("", text),
+    )
+
+
+@pytest.mark.parametrize(
+    ("openings", "ending"),
+    [
+        pytest.param('<rehitch-origin v="1" meta="W10">' * 200_000, format_rehitch_event(_SWITCH), id="origin"),
+        pytest.param(_EVENT_OPENING * 40_000, format_origin_block(_HOP, "codex"), id="event"),
+        pytest.param('<rehitch-event v="1" kind="x" meta="W10">' * 80_000, "</rehitch-event>", id="unreadable"),
+    ],
+)
+def test_message_full_of_openings_that_start_no_block_is_read_without_a_long_search(openings: str, ending: str) -> None:
+    started = time.perf_counter()
+    _, _, cleaned = extract_embedded_rehitch_items(openings + ending)
+    assert time.perf_counter() - started < 5
+    assert cleaned.startswith(openings)

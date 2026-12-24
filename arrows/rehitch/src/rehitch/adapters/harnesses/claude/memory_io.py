@@ -4,6 +4,7 @@ from pathlib import Path
 
 from rehitch.adapters.filesystem import (
     claude_project_slug,
+    drop_memory_fences,
     paths_match,
     read_bounded_bytes,
     read_text_to_extend,
@@ -13,12 +14,9 @@ from rehitch.domain.interfaces import ITransactionJournal
 from rehitch.domain.schemas.memories import MemoryCategory, MemorySnapshotEvent
 from rehitch.domain.schemas.provenance import HarnessId, ProvenanceRef
 
-_FRONTMATTER_RE = re.compile(r"^---\s*\r?\n(.*?)\r?\n---\s*(?:\r?\n(.*))?$", re.DOTALL)
+# The blank lines after the opening one are never given back, since a header that starts earlier ends nowhere else.
+_FRONTMATTER_RE = re.compile(r"^---(?>\s*\r?\n)(.*?)\r?\n---\s*(?:\r?\n(.*))?$", re.DOTALL)
 _EMPTY_FRONTMATTER_RE = re.compile(r"^---\s*\r?\n---\s*(?:\r?\n(.*))?$", re.DOTALL)
-_FENCED_BLOCK_RE = re.compile(
-    r"<!--\s*rehitch:begin[^>]*-->.*?<!--\s*rehitch:end\s*-->\s*",
-    re.DOTALL,
-)
 _VALID_CATEGORIES = frozenset({"user", "feedback", "project", "reference", "knowledge_item"})
 _TRUNCATION_NOTICE = "... [truncated by rehitch to preserve Claude 200-line memory limit]"
 
@@ -66,7 +64,7 @@ def _parse_memory_file(path: Path, session_id: str) -> MemorySnapshotEvent | Non
     except CorruptSessionError:
         return None
     text = raw.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
-    cleaned = _FENCED_BLOCK_RE.sub("", text).strip()
+    cleaned = drop_memory_fences(text).strip()
     if not cleaned:
         return None
     category, title, body = _parse_frontmatter(cleaned, path.name)
@@ -238,7 +236,7 @@ def sync_claude_memory_file(
         return None
     memory_file = claude_home / "projects" / claude_project_slug(cwd) / "memory" / "MEMORY.md"
     existing = read_text_to_extend(memory_file)
-    stripped = _FENCED_BLOCK_RE.sub("", existing).replace("\r\n", "\n").replace("\r", "\n").strip()
+    stripped = drop_memory_fences(existing).replace("\r\n", "\n").replace("\r", "\n").strip()
     to_sync = [
         mem
         for mem in memories

@@ -8,6 +8,7 @@ from rehitch.adapters.filesystem.jsonl_io import (
     read_bounded_jsonl,
     write_jsonl_atomic,
 )
+from rehitch.adapters.filesystem.memory_fences import drop_memory_fences
 from rehitch.adapters.filesystem.os_paths import (
     RehitchPaths,
     RehitchPathStrings,

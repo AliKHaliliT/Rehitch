@@ -28,8 +28,10 @@ from rehitch.domain.schemas.provenance import OriginStamp, ProvenanceRef
 from rehitch.domain.schemas.sessions import CanonicalSession
 from rehitch.services.formatting import decode_tool_name, extract_embedded_rehitch_items
 
-_LOCAL_COMMAND_BLOCK_RE = re.compile(
-    r"<(?P<tag>command-name|command-message|command-args|local-command-stdout|local-command-caveat)>.*?</(?P=tag)>",
+# No block is given back once it is matched, so the first tag that nothing closes ends the search.
+_LOCAL_COMMAND_BLOCKS_RE = re.compile(
+    r"(?:<(?P<tag>command-name|command-message|command-args|local-command-stdout|local-command-caveat)>"
+    r".*?</(?P=tag)>\s*)++",
     re.DOTALL,
 )
 
@@ -59,10 +61,7 @@ def is_claude_local_command_wrapper(text: str) -> bool:
 
     """
 
-    stripped = text.strip()
-    if not stripped or _LOCAL_COMMAND_BLOCK_RE.search(stripped) is None:
-        return False
-    return not _LOCAL_COMMAND_BLOCK_RE.sub("", stripped).strip()
+    return _LOCAL_COMMAND_BLOCKS_RE.fullmatch(text.strip()) is not None
 
 
 def _string_val(value: object) -> str | None:

@@ -1,3 +1,6 @@
+import re
+import time
+
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
@@ -30,3 +33,19 @@ def test_escape_sequences_become_visible_and_line_breaks_become_spaces() -> None
 def test_json_keeps_its_layout_and_its_values() -> None:
     printed = '{\n  "title": "a\u202eb\x9bm"\n}'
     assert plain_json(printed) == '{\n  "title": "a\\u202eb\\u009bm"\n}'
+
+
+_ANY_BREAK = re.compile(r"\s*[\t-\r\x1c-\x1f\x85\u2028\u2029]\s*")
+
+
+@settings(derandomize=True, database=None, max_examples=300)
+@given(st.text(alphabet=" \u3000\t\r\n\x1f\x85\u2028ab", max_size=12))
+def test_property_a_line_break_takes_the_blanks_around_it_along(text: str) -> None:
+    assert plain_line(text) == _ANY_BREAK.sub(" ", text)
+
+
+def test_text_with_a_long_gap_in_it_is_printed_without_a_long_search() -> None:
+    text = "a" + " " * 200_000 + "b"
+    started = time.perf_counter()
+    assert plain_line(text) == text
+    assert time.perf_counter() - started < 5

@@ -1,6 +1,9 @@
+import time
 from pathlib import Path
 
 import pytest
+from hypothesis import given, settings
+from hypothesis import strategies as st
 
 from rehitch.adapters.filesystem import FileTransactionJournal
 from rehitch.domain.schemas.artifacts import ArtifactSnapshotEvent
@@ -16,7 +19,7 @@ from rehitch.domain.schemas.events import (
 from rehitch.domain.schemas.memories import MemorySnapshotEvent
 from rehitch.domain.schemas.provenance import ProvenanceRef
 from rehitch.domain.schemas.sessions import CanonicalSession
-from rehitch.services.normalization import fit_to_target_window
+from rehitch.services.normalization import fit_to_target_window, render_full_archive_markdown
 
 
 def _ref(idx: int) -> ProvenanceRef:
@@ -465,3 +468,42 @@ def test_archive_under_an_undecodable_name_leaves_every_event_encodable(
 
     assert archive_path == "/archives-\udce9/multi-compact-overflow.md"
     assert "/archives-\ufffd/multi-compact-overflow.md" in "".join(ev.model_dump_json() for ev in fitted.events)
+
+
+def _archive_of_output(output_text: str) -> str:
+    exchange = ToolExchangeEvent(
+        call_id="call_1",
+        tool_name="Read",
+        source_harness="claude",
+        arguments_json="{}",
+        output_text=output_text,
+        turn_index=0,
+        provenance=_ref(0),
+    )
+    return render_full_archive_markdown(
+        CanonicalSession(
+            session_id="fences",
+            source_harness="claude",
+            source_path="/workspace/fences.jsonl",
+            source_sha256="3" * 64,
+            events=(exchange,),
+            raw_record_count=1,
+        )
+    )
+
+
+@settings(derandomize=True, database=None, max_examples=200)
+@given(st.text(alphabet="`a\n", max_size=16))
+def test_property_an_archived_output_stands_in_the_shortest_fence_it_does_not_hold(output_text: str) -> None:
+    fence = "```"
+    while fence in output_text:
+        fence += "`"
+    assert f"\n\n{fence}\n{output_text}\n{fence}\n" in _archive_of_output(output_text)
+
+
+def test_output_with_a_long_run_of_backticks_is_archived_without_a_long_search() -> None:
+    output_text = "a" * 400_000 + "`" * 160_000
+    started = time.perf_counter()
+    archive = _archive_of_output(output_text)
+    assert time.perf_counter() - started < 5
+    assert f"\n{'`' * 160_001}\n{output_text}\n" in archive

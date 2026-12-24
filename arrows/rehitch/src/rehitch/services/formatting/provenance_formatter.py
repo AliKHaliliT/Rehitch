@@ -385,26 +385,24 @@ def _parse_event_token(token: str) -> TimelineEvent | None:
 def _try_consume_block(
     text: str,
     match: re.Match[str],
+    last_closings: dict[str, int],
 ) -> tuple[int, str, tuple[OriginStamp, ...] | TimelineEvent] | None:
     origin_meta = match.group(1)
+    closing = "</rehitch-event>" if origin_meta is None else "</rehitch-origin>"
+    if last_closings[closing] < match.end():
+        return None
     if origin_meta is not None:
         parsed_chain = _parse_origin_token(origin_meta)
         if parsed_chain is None:
             return None
-        close_idx = text.find("</rehitch-origin>", match.end())
-        if close_idx < 0:
-            return None
-        return close_idx + len("</rehitch-origin>"), "origin", parsed_chain
+        return text.index(closing, match.end()) + len(closing), "origin", parsed_chain
 
     ev_kind = match.group(2)
     ev_meta = match.group(3)
     parsed_event = _parse_event_token(ev_meta) if ev_meta is not None else None
     if parsed_event is None or parsed_event.kind != ev_kind:
         return None
-    close_idx = text.find("</rehitch-event>", match.end())
-    if close_idx < 0:
-        return None
-    return close_idx + len("</rehitch-event>"), "event", parsed_event
+    return text.index(closing, match.end()) + len(closing), "event", parsed_event
 
 
 def _collect_valid_spans(
@@ -413,12 +411,14 @@ def _collect_valid_spans(
     spans: list[tuple[int, int]] = []
     origins: list[OriginStamp] = []
     events: list[TimelineEvent] = []
+    # The last closing tags tell which openings have none, without a search to the end of the text for each.
+    last_closings = {closing: text.rfind(closing) for closing in ("</rehitch-origin>", "</rehitch-event>")}
     cursor = 0
     while cursor < len(text):
         match = _OPEN_TAG.search(text, cursor)
         if match is None:
             break
-        consumed = _try_consume_block(text, match)
+        consumed = _try_consume_block(text, match, last_closings)
         if consumed is None:
             cursor = match.end()
             continue

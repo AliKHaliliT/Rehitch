@@ -3,6 +3,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from rehitch.adapters.filesystem import (
+    drop_memory_fences,
     path_verdict,
     paths_match,
     read_bounded_bytes,
@@ -14,10 +15,6 @@ from rehitch.domain.schemas.memories import MemorySnapshotEvent
 from rehitch.domain.schemas.provenance import HarnessId, ProvenanceRef
 from rehitch.domain.schemas.text import replace_lone_surrogates
 
-_FENCED_BLOCK_RE = re.compile(
-    r"<!--\s*rehitch:begin(?P<attrs>[^>]*)-->.*?<!--\s*rehitch:end\s*-->\s*",
-    re.DOTALL,
-)
 _QUOTED_CWD_RE = re.compile(r'\bcwd="([^"]+)"')
 _UNQUOTED_CWD_RE = re.compile(r"\bcwd=([^\s>]+)")
 _HEADING_RE = re.compile(r"^(#{1,3})\s+(.+)$")
@@ -113,7 +110,7 @@ def read_codex_memories(
     except CorruptSessionError:
         return []
     decoded = raw.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
-    text = _FENCED_BLOCK_RE.sub("", decoded).strip()
+    text = drop_memory_fences(decoded).strip()
     if not text:
         return []
     return [
@@ -136,13 +133,11 @@ def read_codex_memories(
 
 
 def _strip_matching_cwd_fences(existing: str, cwd: str) -> str:
-    def _replace(match: re.Match[str]) -> str:
-        fence_cwd = _extract_fence_cwd(match.group("attrs"))
-        if fence_cwd is not None and paths_match(fence_cwd, cwd):
-            return ""
-        return match.group(0)
+    def _is_of_workspace(attrs: str) -> bool:
+        fence_cwd = _extract_fence_cwd(attrs)
+        return fence_cwd is not None and paths_match(fence_cwd, cwd)
 
-    return _FENCED_BLOCK_RE.sub(_replace, existing).strip()
+    return drop_memory_fences(existing, _is_of_workspace).strip()
 
 
 def sync_codex_memory_file(

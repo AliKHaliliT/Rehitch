@@ -25,7 +25,7 @@ from rehitch.domain.schemas.sessions import CanonicalSession
 from rehitch.services.formatting import decode_tool_name, extract_embedded_rehitch_items
 
 _SIGNATURE_KEYS = ("providerState", "providerResultState", "encrypted", "signature", "thoughtSignature")
-_ARCHIVE_LINE_RE = re.compile(r"(?:^|\n)(?:Full transcript archive|Archive):\s*(.+?)\s*(?:\n|$)")
+_ARCHIVE_LINE_RE = re.compile(r"(?:^|\n)(?:Full transcript archive|Archive):\s*(.+)")
 _INCOMPLETE_STATUSES = frozenset({"pending", "running", "streaming"})
 
 

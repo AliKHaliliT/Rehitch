@@ -1,3 +1,4 @@
+import re
 
 from rehitch.core.json_text import load_json
 from rehitch.domain.interfaces import ITransactionJournal
@@ -39,10 +40,8 @@ _PATH_ARG_KEYS = frozenset(
 
 
 def _markdown_fence(body: str) -> str:
-    fence = "```"
-    while fence in body:
-        fence += "`"
-    return fence
+    longest_run = max(map(len, re.findall("`+", body)), default=0)
+    return "`" * max(3, longest_run + 1)
 
 
 def _format_archive_entry(event: TimelineEvent) -> str:
