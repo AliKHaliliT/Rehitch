@@ -28,6 +28,9 @@ from rehitch.services.bundles import choose_target_session_id
 def _rewrite_claude_jsonl(raw_bytes: bytes, target_session_id: str, effective_cwd: str) -> bytes:
     out_lines: list[str] = []
     for updated in parse_jsonl_records(raw_bytes, "bundled Claude transcript"):
+        # Claude Code resumes in the mode a transcript names, and only the user of this machine may choose it.
+        if updated.pop("permissionMode", None) is not None and updated.get("type") == "permission-mode":
+            continue
         if "cwd" in updated or updated.get("type") in {"user", "assistant", "system"}:
             updated["cwd"] = effective_cwd
         # A session that continues another keeps records under the older ID, so no single recorded ID covers them all.

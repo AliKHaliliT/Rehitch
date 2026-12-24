@@ -28,6 +28,17 @@ from rehitch.domain.schemas.transfers import WrittenTarget
 from rehitch.services.bundles import choose_target_session_id
 
 
+def _rewrite_opencode_info(info: Mapping[str, object], target_session_id: str, effective_cwd: str) -> dict[str, object]:
+    # OpenCode lets the last matching rule win, and the rules of a session come after the user's own.
+    dropped = {"parentID", "parent_id", "permission", "permissions"}
+    return {
+        **{key: value for key, value in info.items() if key not in dropped},
+        "id": target_session_id,
+        "directory": effective_cwd,
+        "location": {"type": "directory", "path": effective_cwd},
+    }
+
+
 def _rewrite_opencode_bundle_json(
     raw_bytes: bytes,
     target_session_id: str,
@@ -41,13 +52,7 @@ def _rewrite_opencode_bundle_json(
         raise CorruptSessionError("OpenCode native bundle missing required 'info' object.")
 
     updated = dict(loaded)
-    info = dict(updated["info"])
-    info["id"] = target_session_id
-    info["directory"] = effective_cwd
-    info["location"] = {"type": "directory", "path": effective_cwd}
-    info.pop("parentID", None)
-    info.pop("parent_id", None)
-    updated["info"] = info
+    updated["info"] = _rewrite_opencode_info(updated["info"], target_session_id, effective_cwd)
 
     raw_messages = updated.get("messages")
     if isinstance(raw_messages, list):

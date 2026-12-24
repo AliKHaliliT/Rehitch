@@ -25,6 +25,29 @@ from rehitch.services.bundles import choose_target_session_id
 _ROLLOUT_STAMP_RE = re.compile(r"^(rollout-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2})-")
 
 
+# Codex resumes under the approval and sandbox settings of a rollout, and under its own configuration without them.
+_PERMISSION_KEYS = frozenset(
+    {
+        "approval_policy",
+        "approvals_reviewer",
+        "requested_approvals_reviewer",
+        "sandbox_policy",
+        "file_system_sandbox_policy",
+        "permission_profile",
+        "active_permission_profile",
+        "runtime_workspace_roots",
+    }
+)
+
+
+def _drop_codex_permissions(payload: Mapping[str, object]) -> dict[str, object]:
+    kept = {key: value for key, value in payload.items() if key not in _PERMISSION_KEYS}
+    settings = kept.get("thread_settings")
+    if isinstance(settings, Mapping):
+        kept["thread_settings"] = _drop_codex_permissions(settings)
+    return kept
+
+
 def _rollout_target_path(codex_home: Path, orig_name: str, session_id: str) -> Path:
     match = _ROLLOUT_STAMP_RE.match(orig_name)
     if match is not None:
@@ -105,9 +128,9 @@ def _rewrite_codex_jsonl(
                 parent_session_id=parent_session_id,
             )
         elif rtype == "turn_context" and isinstance(payload, Mapping):
-            tc = dict(payload)
-            tc["cwd"] = effective_cwd
-            updated["payload"] = tc
+            updated["payload"] = {**_drop_codex_permissions(payload), "cwd": effective_cwd}
+        elif rtype == "event_msg" and isinstance(payload, Mapping):
+            updated["payload"] = _drop_codex_permissions(payload)
         out_lines.append(json.dumps(updated, ensure_ascii=False, separators=(",", ":")))
     return ("\n".join(out_lines) + ("\n" if out_lines else "")).encode("utf-8", "backslashreplace")
 

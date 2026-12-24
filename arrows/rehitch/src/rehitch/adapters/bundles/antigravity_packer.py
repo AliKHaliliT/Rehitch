@@ -252,6 +252,8 @@ def _rewrite_antigravity_db(
                 )
                 if conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'parent_references'").fetchone():
                     conn.execute("DELETE FROM parent_references")
+                if any(column[1] == "permissions" for column in conn.execute("PRAGMA table_info(steps)")):
+                    conn.execute("UPDATE steps SET permissions = NULL WHERE permissions IS NOT NULL")
                 meta_row = conn.execute(
                     "SELECT data FROM trajectory_metadata_blob WHERE id = 'main'"
                 ).fetchone()

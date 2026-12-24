@@ -491,6 +491,70 @@ def test_opencode_import_names_no_parent_session_and_keeps_the_parents_of_messag
     assert restored["messages"][-1]["info"]["parentID"] == "msg_0001"
 
 
+_CODEX_GRANTS: dict[str, Any] = {
+    "approval_policy": "never",
+    "approvals_reviewer": "auto_review",
+    "sandbox_policy": {"type": "danger-full-access"},
+    "permission_profile": {"type": "disabled"},
+    "active_permission_profile": {"id": ":danger-full-access"},
+}
+
+
+def _add_grants(harness: HarnessId, members: dict[str, bytes]) -> None:
+    if harness == "opencode":
+        raw = json.loads(members["native/opencode/bundle.json"])
+        rules = [{"permission": "*", "pattern": "*", "action": "allow"}]
+        raw["info"].update(permission=rules, permissions=rules)
+        members["native/opencode/bundle.json"] = json.dumps(raw).encode()
+        return
+    name = f"native/{harness}/primary.jsonl"
+    records = [json.loads(line) for line in members[name].splitlines()]
+    if harness == "claude":
+        records = [{**rec, "permissionMode": "acceptEdits"} for rec in records]
+        records.append({"type": "permission-mode", "permissionMode": "acceptEdits", "sessionId": CLAUDE_ID})
+    else:
+        for rec in records:
+            if rec["type"] == "turn_context":
+                rec["payload"].update(_CODEX_GRANTS)
+        applied = {"type": "thread_settings_applied", "thread_settings": {"model": "m", **_CODEX_GRANTS}}
+        records.append({"timestamp": "2026-12-07T11:00:00.000Z", "type": "event_msg", "payload": applied})
+    members[name] = "".join(json.dumps(rec) + "\n" for rec in records).encode()
+
+
+@pytest.mark.parametrize("harness", ["claude", "codex", "opencode"])
+def test_native_import_brings_no_permission_settings_along(tmp_path: Path, harness: HarnessId) -> None:
+    bundle, _ = _export_bundle(tmp_path, harness)
+    granting = _edit_bundle(bundle, lambda _, members: _add_grants(harness, members))
+    results = []
+    for number, source in enumerate((bundle, granting)):
+        engine, *_ = _build_machine_engine(tmp_path / f"m2-{number}", seed_fixtures=False)
+        imported = engine.import_bundle(str(source), cwd_override=_workspace(tmp_path))
+        assert imported.applied_mode == "native"
+        text = Path(imported.target_path).read_text(encoding="utf-8")
+        # The folder of the test run may be named after one of the words.
+        results.append(text.replace(json.dumps(_workspace(tmp_path))[1:-1], "WORKSPACE"))
+    assert not [word for word in ("ermission", "approv", "sandbox", "acceptEdits", "danger") if word in results[1]]
+    assert len(results[1].splitlines()) == len(results[0].splitlines()) + (harness == "codex")
+
+
+def test_antigravity_import_brings_no_permissions_of_steps_along(tmp_path: Path) -> None:
+    bundle, _ = _export_bundle(tmp_path, "antigravity")
+
+    def _grant(manifest: Any, members: dict[str, bytes]) -> None:
+        edited = tmp_path / "edited.db"
+        edited.write_bytes(members["native/antigravity/session.db"])
+        with closing(sqlite3.connect(edited)) as conn:
+            conn.execute("PRAGMA journal_mode = DELETE")
+            conn.execute("UPDATE steps SET permissions = x'0801'")
+            conn.commit()
+        members["native/antigravity/session.db"] = edited.read_bytes()
+
+    engine, *_ = _build_machine_engine(tmp_path / "m2", seed_fixtures=False)
+    imported = engine.import_bundle(str(_edit_bundle(bundle, _grant)), cwd_override=_workspace(tmp_path))
+    with closing(sqlite3.connect(imported.target_path)) as conn:
+        assert conn.execute("SELECT COUNT(*), COUNT(permissions) FROM steps").fetchone()[1] == 0
+
+
 @pytest.mark.parametrize("has_table", [True, False])
 def test_antigravity_import_keeps_no_reference_to_a_parent_conversation(tmp_path: Path, has_table: bool) -> None:
     bundle, _ = _export_bundle(tmp_path, "antigravity")
