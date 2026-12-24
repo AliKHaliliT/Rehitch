@@ -230,6 +230,66 @@ class ZipBundleArchiveStore(IBundleArchiveStore):
         self._config = config or RehitchConfig()
         self._max_total_bytes = self._config.max_source_bytes * 2
 
+    def pack_bundle(
+        self,
+        manifest: BundleManifest,
+        canonical_session: CanonicalSession,
+        native_package: NativeSessionPackage | None,
+    ) -> bytes:
+
+        """
+
+        Build a `.rehitch` ZIP in memory and hold it to the checks an import makes.
+
+
+        Parameters
+        ----------
+        manifest : BundleManifest
+            Pre-built manifest containing SHA-256 digests for every payload member.
+        canonical_session : CanonicalSession
+            Canonical session written at `canonical.json`.
+        native_package : NativeSessionPackage | None
+            Optional raw native files written under `native/`.
+
+
+        Returns
+        -------
+        archive : bytes
+            Content of the finished archive.
+
+
+        Raises
+        ------
+        CorruptSessionError
+            When payload digests disagree with `manifest.entries` or an entry path is unsafe.
+
+        """
+
+        _validate_entry_paths(manifest.entries)
+        canonical_bytes = serialize_canonical_session(canonical_session)
+        payload_map: dict[str, bytes] = {CANONICAL_ENTRY_NAME: canonical_bytes}
+        if native_package is not None:
+            for item in native_package.files:
+                if item.arcname in payload_map or item.arcname == MANIFEST_ENTRY_NAME:
+                    raise CorruptSessionError(f"Duplicate or reserved archive entry: {item.arcname}")
+                payload_map[item.arcname] = item.data
+
+        manifest_names = {entry.arcname for entry in manifest.entries}
+        if manifest_names != set(payload_map.keys()):
+            raise CorruptSessionError("Manifest entries do not match provided bundle payload files.")
+        for entry in manifest.entries:
+            _verify_entry_digest(entry, payload_map[entry.arcname])
+
+        manifest_bytes = manifest.model_dump_json(indent=2).encode("utf-8")
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+            _write_deterministic_entry(zf, MANIFEST_ENTRY_NAME, manifest_bytes)
+            for arcname in sorted(payload_map.keys()):
+                _write_deterministic_entry(zf, arcname, payload_map[arcname])
+        archive_bytes = buf.getvalue()
+        self._refuse_what_an_import_refuses(archive_bytes)
+        return archive_bytes
+
     def write_bundle(
         self,
         path: str,
@@ -270,35 +330,11 @@ class ZipBundleArchiveStore(IBundleArchiveStore):
 
         Raises
         ------
-        CorruptSessionError
-            When payload digests disagree with `manifest.entries` or an entry path is unsafe.
+        None.
 
         """
 
-        _validate_entry_paths(manifest.entries)
-        canonical_bytes = serialize_canonical_session(canonical_session)
-        payload_map: dict[str, bytes] = {CANONICAL_ENTRY_NAME: canonical_bytes}
-        if native_package is not None:
-            for item in native_package.files:
-                if item.arcname in payload_map or item.arcname == MANIFEST_ENTRY_NAME:
-                    raise CorruptSessionError(f"Duplicate or reserved archive entry: {item.arcname}")
-                payload_map[item.arcname] = item.data
-
-        manifest_names = {entry.arcname for entry in manifest.entries}
-        if manifest_names != set(payload_map.keys()):
-            raise CorruptSessionError("Manifest entries do not match provided bundle payload files.")
-        for entry in manifest.entries:
-            _verify_entry_digest(entry, payload_map[entry.arcname])
-
-        manifest_bytes = manifest.model_dump_json(indent=2).encode("utf-8")
-        buf = io.BytesIO()
-        with zipfile.ZipFile(buf, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
-            _write_deterministic_entry(zf, MANIFEST_ENTRY_NAME, manifest_bytes)
-            for arcname in sorted(payload_map.keys()):
-                _write_deterministic_entry(zf, arcname, payload_map[arcname])
-        archive_bytes = buf.getvalue()
-        self._refuse_what_an_import_refuses(archive_bytes)
-
+        archive_bytes = self.pack_bundle(manifest, canonical_session, native_package)
         if overwrite:
             journal.replace_bytes_with_backup(path, archive_bytes)
         else:

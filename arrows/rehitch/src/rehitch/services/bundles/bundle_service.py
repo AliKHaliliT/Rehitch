@@ -514,7 +514,7 @@ class BundleService:
         counts = _count_session_events(raw_session, working_session, trimmed_count)
         est_tokens = sum(estimate_event_tokens(ev) for ev in working_session.events)
         if options.dry_run:
-            est_size = sum(entry.byte_size for entry in entries)
+            archive = self._bundle_store.pack_bundle(manifest, working_session, native_pkg)
             return ExportOutcome(
                 bundle_path=options.output_path,
                 mode=mode,
@@ -526,7 +526,7 @@ class BundleService:
                 includes_memories=manifest.includes_memories,
                 includes_opaque_signatures=manifest.includes_opaque_signatures,
                 entry_count=len(entries),
-                byte_size=est_size,
+                byte_size=len(archive),
                 bundle_sha256="dry-run",
                 dry_run=True,
                 estimated_tokens=est_tokens,

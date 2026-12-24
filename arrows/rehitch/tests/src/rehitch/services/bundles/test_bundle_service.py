@@ -137,6 +137,15 @@ class _InMemoryBundleStore(IBundleArchiveStore):
     def __init__(self) -> None:
         self.items: dict[str, tuple[BundleManifest, CanonicalSession, NativeSessionPackage | None]] = {}
 
+    def pack_bundle(
+        self,
+        manifest: BundleManifest,
+        canonical_session: CanonicalSession,
+        native_package: NativeSessionPackage | None,
+    ) -> bytes:
+        _ = manifest, canonical_session, native_package
+        return b"zip-bytes"
+
     def write_bundle(
         self,
         path: str,

@@ -29,7 +29,12 @@ from rehitch.adapters.harnesses.antigravity.proto_wire import decode_fields, fir
 from rehitch.adapters.harnesses.claude.todo_plan_io import read_claude_todos_and_plans
 from rehitch.adapters.harnesses.opencode import IOpenCodeCliBridge, OpenCodeAdapter
 from rehitch.core.config import RehitchConfig
-from rehitch.domain.exceptions import CorruptSessionError, TargetConflictError, UnsupportedVersionError
+from rehitch.domain.exceptions import (
+    CorruptSessionError,
+    RehitchError,
+    TargetConflictError,
+    UnsupportedVersionError,
+)
 from rehitch.domain.interfaces import INativeSessionPacker, ITransactionJournal
 from rehitch.domain.schemas.bundles import (
     MANIFEST_ENTRY_NAME,
@@ -107,6 +112,7 @@ def _build_machine_engine(
     *,
     seed_fixtures: bool,
     agy_version: str | None = "1.5.32",
+    config: RehitchConfig | None = None,
 ) -> tuple[RehitchEngine, Path, Path, Path, Path, Path]:
     claude_home = root / "claude"
     codex_home = root / "codex"
@@ -140,7 +146,7 @@ def _build_machine_engine(
     oc_bridge = _SilentOpenCodeBridge()
     engine = (
         RehitchEngineBuilder()
-        .with_config(RehitchConfig())
+        .with_config(config or RehitchConfig())
         .with_paths(paths)
         .with_adapter(
             AntigravityAdapter(
@@ -497,6 +503,28 @@ def _plans_shown(engine: RehitchEngine, claude_home: Path, session_id: str) -> l
     records = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
     found = read_claude_todos_and_plans(claude_home, session_id, records)
     return [event.content for event in found if event.artifact_kind == "plan"]
+
+
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_dry_run_refuses_the_export_that_a_real_one_refuses(tmp_path: Path, dry_run: bool) -> None:
+    bundle = tmp_path / "large.rehitch"
+    # Each file of the session fits this limit, and the bundle with both forms of it does not.
+    engine, *_ = _build_machine_engine(tmp_path / "m1", seed_fixtures=True, config=RehitchConfig(max_source_bytes=6_000))
+    with pytest.raises(RehitchError, match="No import would accept this bundle"):
+        engine.export_session(CLAUDE_ID, str(bundle), source_harness="claude", dry_run=dry_run)
+    assert not bundle.exists()
+    alone = engine.export_session(CLAUDE_ID, str(bundle), source_harness="claude", dry_run=dry_run, include_native=False)
+    assert (alone.mode, bundle.exists()) == ("canonical", not dry_run)
+
+
+def test_dry_run_reports_the_size_of_the_archive(tmp_path: Path) -> None:
+    engine, *_ = _build_machine_engine(tmp_path / "m1", seed_fixtures=True)
+    bundle = str(tmp_path / "sized.rehitch")
+    planned = engine.export_session(CLAUDE_ID, bundle, source_harness="claude", dry_run=True)
+    written = engine.export_session(CLAUDE_ID, bundle, source_harness="claude")
+    # The two differ in the time of the export alone.
+    assert abs(planned.byte_size - written.byte_size) < 20
+    assert planned.entry_count == written.entry_count
 
 
 def _write_claude_session(claude_home: Path, session_id: str, slug: str | None) -> None:

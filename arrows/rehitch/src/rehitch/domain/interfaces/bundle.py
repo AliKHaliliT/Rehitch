@@ -22,6 +22,13 @@ class IBundleArchiveStore(Protocol):
 
     """
 
+    def pack_bundle(
+        self,
+        manifest: BundleManifest,
+        canonical_session: CanonicalSession,
+        native_package: NativeSessionPackage | None,
+    ) -> bytes: ...
+
     def write_bundle(
         self,
         path: str,
