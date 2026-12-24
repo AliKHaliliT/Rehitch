@@ -25,6 +25,7 @@ from rehitch.adapters.harnesses.antigravity.proto_wire import (
     first_varint,
 )
 from rehitch.core.json_text import load_json
+from rehitch.core.logging import get_package_logger
 from rehitch.domain.exceptions import CorruptSessionError
 from rehitch.domain.schemas.artifacts import ArtifactSnapshotEvent
 from rehitch.domain.schemas.events import (
@@ -42,6 +43,8 @@ from rehitch.domain.schemas.memories import MemorySnapshotEvent
 from rehitch.domain.schemas.provenance import HarnessId, OriginStamp, ProvenanceRef
 from rehitch.domain.schemas.sessions import CanonicalSession
 from rehitch.services.formatting import decode_tool_name, extract_embedded_rehitch_items
+
+logger = get_package_logger("adapters.harnesses")
 
 STEP_USER_INPUT = 14
 STEP_PLANNER_RESPONSE = 15
@@ -213,7 +216,8 @@ def _read_child_db_details(
             max_records=max_records,
             include_children=False,
         )
-    except CorruptSessionError:
+    except CorruptSessionError as exc:
+        logger.warning("Kept only the summary of unreadable child conversation %s: %s", child_db, exc)
         return None, (), None
     prompt = next((ev.text for ev in child_session.events if isinstance(ev, UserMessageEvent)), None)
     final_out = next(
@@ -259,7 +263,8 @@ def _read_summary_metadata(
     children: list[SubagentRunEvent] = []
     try:
         tmp_dir, clean_summary, _ = _copy_sqlite_snapshot(summary_db, 67_108_864)
-    except CorruptSessionError:
+    except CorruptSessionError as exc:
+        logger.warning("Left out all child conversations in unreadable %s: %s", summary_db, exc)
         return None, None, []
     try:
         with closing(_open_sqlite_snapshot(clean_summary)) as conn:
@@ -280,7 +285,9 @@ def _read_summary_metadata(
                 "ORDER BY last_modified_time ASC",
                 (session_id,),
             ).fetchall()
-    except sqlite3.Error:
+    except sqlite3.Error as exc:
+        # The message of this error can quote a stored title, so only its kind is logged.
+        logger.warning("Left out all child conversations in %s: %s", summary_db, type(exc).__name__)
         return title, updated_at, []
     finally:
         shutil.rmtree(tmp_dir, ignore_errors=True)

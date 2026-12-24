@@ -1,12 +1,20 @@
 import json
 from collections.abc import Mapping
 from pathlib import Path
+from typing import Literal
 
 from rehitch.adapters.filesystem import is_safe_file_name, read_bounded_jsonl
 from rehitch.adapters.harnesses.claude.graph_walker import extract_active_records
+from rehitch.core.logging import get_package_logger
 from rehitch.domain.exceptions import CorruptSessionError
 from rehitch.domain.schemas.events import SubagentRunEvent, SubagentStepSummary
 from rehitch.domain.schemas.provenance import ProvenanceRef
+
+# Some records carry no stop reason or a null one, which tells nothing about how they ended.
+_TURN_ENDING_REASONS = (None, "end_turn", "stop_sequence")
+_INTERRUPT_MARKER = "[Request interrupted by user"
+
+logger = get_package_logger("adapters.harnesses")
 
 
 def _extract_text_blocks(content: object) -> str:
@@ -56,6 +64,54 @@ def _step_subagent_record(
         _collect_subagent_tool_uses(content, pending)
 
 
+def _message_content(rec: Mapping[str, object]) -> object:
+    msg = rec.get("message")
+    return msg.get("content") if isinstance(msg, Mapping) else None
+
+
+def _block_ids(content: object, block_type: str, id_key: str) -> set[str]:
+    blocks = content if isinstance(content, list) else []
+    return {
+        str(block.get(id_key) or "")
+        for block in blocks
+        if isinstance(block, Mapping) and block.get("type") == block_type
+    }
+
+
+def _has_open_call(conversation: list[Mapping[str, object]]) -> bool:
+    open_calls: set[str] = set()
+    for rec in conversation:
+        content = _message_content(rec)
+        # A new prompt starts a turn, and only the last turn decides whether the run was cut off.
+        if rec.get("type") == "user" and _extract_text_blocks(content):
+            open_calls.clear()
+        open_calls |= _block_ids(content, "tool_use", "id")
+        open_calls -= _block_ids(content, "tool_result", "tool_use_id")
+    return bool(open_calls)
+
+
+def _is_final_answer(rec: Mapping[str, object]) -> bool:
+    msg = rec.get("message")
+    if rec.get("type") != "assistant" or not isinstance(msg, Mapping):
+        return False
+    text = _extract_text_blocks(msg.get("content"))
+    # Claude Code signs text of its own with a placeholder model such as <synthetic>.
+    by_harness = str(msg.get("model")).startswith("<") or text.startswith(_INTERRUPT_MARKER)
+    return bool(text) and not by_harness and msg.get("stop_reason") in _TURN_ENDING_REASONS
+
+
+def _decide_status(records: list[Mapping[str, object]]) -> Literal["completed", "failed", "interrupted"]:
+    conversation = [
+        rec for rec in records if rec.get("type") in ("user", "assistant") and not bool(rec.get("isMeta"))
+    ]
+    if not conversation:
+        return "interrupted"
+    if bool(conversation[-1].get("isApiErrorMessage")):
+        return "failed"
+    settled = _is_final_answer(conversation[-1]) and not _has_open_call(conversation)
+    return "completed" if settled else "interrupted"
+
+
 def _parse_single_subagent_file(
     path: Path,
     parent_session_id: str,
@@ -71,7 +127,8 @@ def _parse_single_subagent_file(
             max_records=max_records,
         )
         records = extract_active_records(raw_records)
-    except CorruptSessionError:
+    except CorruptSessionError as exc:
+        logger.warning("Left out unreadable subagent transcript %s: %s", path, exc)
         return None
     if not records:
         return None
@@ -104,7 +161,7 @@ def _parse_single_subagent_file(
         role_or_name=f"claude-subagent:{agent_id[:8]}",
         model=model,
         prompt=prompt or "(delegated subagent task)",
-        status="completed" if final_output else "interrupted",
+        status=_decide_status(records),
         tool_steps=tuple(steps),
         final_output=final_output or "(no assistant output recorded)",
         timestamp=started_at,

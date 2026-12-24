@@ -2,14 +2,20 @@ import json
 import re
 from collections.abc import Mapping
 from pathlib import Path
+from typing import Literal
 
 from rehitch.adapters.filesystem import read_bounded_jsonl
 from rehitch.core.json_text import load_json
+from rehitch.core.logging import get_package_logger
 from rehitch.domain.exceptions import CorruptSessionError
 from rehitch.domain.schemas.events import SubagentRunEvent, SubagentStepSummary
 from rehitch.domain.schemas.provenance import ProvenanceRef
 
 _UUID_SUFFIX_RE = re.compile(r"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$")
+_EVENT_ROLES = {"user_message": "user", "agent_message": "assistant"}
+_ITEM_ROLES = {"UserMessage": "user", "AgentMessage": "assistant"}
+
+logger = get_package_logger("adapters.harnesses")
 
 
 def _extract_stem_uuid(stem: str) -> str:
@@ -80,6 +86,54 @@ def _extract_msg_text(content: object) -> str:
     return ""
 
 
+def _read_message(rec: Mapping[str, object]) -> tuple[str, str]:
+    payload = rec.get("payload")
+    if not isinstance(payload, Mapping):
+        return "", ""
+    rtype, ptype = rec.get("type"), str(payload.get("type"))
+    if rtype == "response_item" and ptype == "message":
+        return str(payload.get("role")), _extract_msg_text(payload.get("content"))
+    if rtype == "event_msg" and ptype in _EVENT_ROLES:
+        return _EVENT_ROLES[ptype], str(payload.get("message") or "").strip()
+    item = payload.get("item")
+    if rtype == "event_msg" and ptype == "item_completed" and isinstance(item, Mapping):
+        text = _extract_msg_text(item.get("content")) or str(item.get("text") or "").strip()
+        return _ITEM_ROLES.get(str(item.get("type")), ""), text
+    return "", ""
+
+
+def _is_run_step(rec: Mapping[str, object], ptype: str) -> bool:
+    is_step = ptype == "reasoning" or ptype.endswith(("_call", "_call_output"))
+    return rec.get("type") == "response_item" and is_step
+
+
+def _decide_status(records: list[dict[str, object]]) -> Literal["completed", "failed", "interrupted"]:
+    open_calls: set[str] = set()
+    ending: Literal["completed", "failed", "interrupted"] = "interrupted"
+    # A `task_complete` only confirms what the items before it show, and older rollouts have none.
+    for rec in records:
+        payload = rec.get("payload")
+        if not isinstance(payload, Mapping):
+            continue
+        ptype = str(payload.get("type"))
+        call_id = str(payload.get("call_id") or "")
+        role, text = _read_message(rec)
+        if role == "user":
+            open_calls.clear()
+            ending = "interrupted"
+        elif role == "assistant" and text:
+            ending = "completed"
+        elif rec.get("type") == "event_msg" and ptype in ("turn_aborted", "error"):
+            ending = "failed" if ptype == "error" else "interrupted"
+        elif _is_run_step(rec, ptype):
+            ending = "interrupted"
+            if ptype in ("function_call", "custom_tool_call"):
+                open_calls.add(call_id)
+            elif ptype.endswith("_output"):
+                open_calls.discard(call_id)
+    return "interrupted" if ending == "completed" and open_calls else ending
+
+
 def _step_codex_subagent_record(
     rec: Mapping[str, object],
     state: dict[str, str | None],
@@ -96,44 +150,22 @@ def _step_codex_subagent_record(
         return
     if rtype == "turn_context" and isinstance(payload.get("model"), str):
         state["model"] = str(payload["model"])
-    elif rtype == "event_msg":
-        _step_subagent_event_msg(payload, state)
     elif rtype == "response_item":
-        _collect_subagent_response_item(payload, state, pending_calls, steps)
+        _collect_subagent_tool_item(payload, pending_calls, steps)
+    role, text = _read_message(rec)
+    if role == "user":
+        state["prompt"] = state["prompt"] or text
+    elif role == "assistant":
+        state["final_output"] = text or state["final_output"]
 
 
-def _step_subagent_event_msg(payload: Mapping[str, object], state: dict[str, str | None]) -> None:
-    ptype = payload.get("type")
-    msg = str(payload.get("message") or "").strip()
-    if ptype == "user_message" and not state["prompt"] and msg:
-        state["prompt"] = msg
-    elif ptype == "agent_message" and msg:
-        state["final_output"] = msg
-    elif ptype == "item_completed":
-        item = payload.get("item")
-        if isinstance(item, Mapping):
-            text = _extract_msg_text(item.get("content")) or str(item.get("text") or "").strip()
-            if item.get("type") == "UserMessage" and not state["prompt"] and text:
-                state["prompt"] = text
-            elif item.get("type") == "AgentMessage" and text:
-                state["final_output"] = text
-
-
-def _collect_subagent_response_item(
+def _collect_subagent_tool_item(
     payload: Mapping[str, object],
-    state: dict[str, str | None],
     pending_calls: dict[str, tuple[str, str]],
     steps: list[SubagentStepSummary],
 ) -> None:
     ptype = payload.get("type")
-    if ptype == "message":
-        text = _extract_msg_text(payload.get("content"))
-        role = payload.get("role")
-        if role == "user" and not state["prompt"] and text:
-            state["prompt"] = text
-        elif role == "assistant" and text:
-            state["final_output"] = text
-    elif ptype in {"function_call", "custom_tool_call"}:
+    if ptype in {"function_call", "custom_tool_call"}:
         cid = str(payload.get("call_id") or "")
         name = str(payload.get("name") or "tool")
         raw_args = payload.get("arguments") if "arguments" in payload else payload.get("input", "{}")
@@ -189,7 +221,7 @@ def _extract_codex_subagent_body(
         role_or_name=role_name or f"codex-subagent:{sub_id[:8]}",
         model=state["model"],
         prompt=state["prompt"] or "(delegated subagent task)",
-        status="completed" if state["final_output"] else "interrupted",
+        status=_decide_status(records),
         tool_steps=tuple(steps),
         final_output=final_output,
         timestamp=state["started_at"],
@@ -258,9 +290,14 @@ def read_codex_subagents(
                 max_record_bytes=max_record_bytes,
                 max_records=max_records,
             )
-        except (OSError, CorruptSessionError):
+        except (OSError, CorruptSessionError) as exc:
+            logger.warning("Left out unreadable subagent rollout %s: %s", candidate, exc)
             continue
         parsed = _extract_codex_subagent_body(records, parent_session_id, candidate)
-        if parsed is not None:
-            found.append(parsed)
+        if parsed is None:
+            continue
+        if any(run.subagent_id == parsed.subagent_id for run in found):
+            logger.warning("Left out subagent rollout %s: an earlier rollout has the same id", candidate)
+            continue
+        found.append(parsed)
     return found

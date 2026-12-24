@@ -332,6 +332,25 @@ def test_codex_rollouts_and_subagent_cut_off_mid_record_keep_their_complete_reco
     ]
 
 
+def test_unreadable_codex_subagent_is_left_out_with_a_warning_that_never_quotes_it(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    _, codex_home = _copy_fixtures(tmp_path)
+    day = codex_home / "sessions" / "2026" / "12" / "07"
+    subagent = day / "rollout-2026-12-07T10-00-20-33333333-3333-4333-8333-333333333333.jsonl"
+    first, *rest = subagent.read_bytes().splitlines(keepends=True)
+    subagent.write_bytes(b"".join([first, b'{"text":"PRIVATE\n', *rest]))
+
+    parent = CodexAdapter(codex_home=codex_home).read_session("22222222-2222-4222-8222-222222222222")
+    assert not any(isinstance(ev, SubagentRunEvent) for ev in parent.events)
+
+    (warning,) = caplog.records
+    assert (warning.name, warning.levelname) == ("rehitch.adapters.harnesses", "WARNING")
+    assert str(subagent) in warning.getMessage()
+    assert "line 2" in warning.getMessage()
+    assert "PRIVATE" not in caplog.text
+
+
 def test_codex_memory_fence_encodes_for_a_folder_with_an_undecodable_name(tmp_path: Path) -> None:
     from rehitch.adapters.harnesses.codex.memory_io import sync_codex_memory_file
     from rehitch.domain.schemas.provenance import ProvenanceRef

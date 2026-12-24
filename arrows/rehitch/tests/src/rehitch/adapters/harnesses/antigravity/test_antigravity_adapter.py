@@ -324,6 +324,48 @@ def test_antigravity_view_in_place_of_the_summary_table_is_never_run(tmp_path: P
     assert summary["preview"] == ""
 
 
+def test_unreadable_antigravity_child_conversation_is_logged_and_its_summary_kept(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    cli_home, app_home, db_path = _build_native_antigravity_store(tmp_path)
+    adapter = AntigravityAdapter(antigravity_cli_home=cli_home, antigravity_home=app_home)
+
+    def _run_output() -> list[str]:
+        return [ev.final_output for ev in adapter.read_session(str(db_path)).events if isinstance(ev, SubagentRunEvent)]
+
+    # A child that never had a database of its own is no loss, so nothing is logged about it.
+    assert _run_output() == ["Verified 0 deadlocks."]
+    assert caplog.records == []
+
+    child_db = cli_home / "conversations" / f"{SUB_ID}.db"
+    child_db.write_bytes(b"PRIVATE bytes that are no database")
+    assert _run_output() == ["Verified 0 deadlocks."]
+    (warning,) = caplog.records
+    assert (warning.name, warning.levelname) == ("rehitch.adapters.harnesses", "WARNING")
+    assert str(child_db) in warning.getMessage()
+    assert "PRIVATE" not in caplog.text
+
+
+@pytest.mark.parametrize("damage", ["file", "row"])
+def test_unreadable_antigravity_summaries_lose_the_child_runs_with_a_warning_that_never_quotes_them(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, damage: str
+) -> None:
+    cli_home, app_home, db_path = _build_native_antigravity_store(tmp_path)
+    summaries = cli_home / "conversation_summaries.db"
+    if damage == "file":
+        summaries.write_bytes(b"PRIVATE bytes that are no database")
+    else:
+        # SQLite's own error for text that is not UTF-8 quotes the text.
+        _run_script(summaries, "UPDATE conversation_summaries SET agent_name = CAST(x'50524956415445ff' AS TEXT);")
+
+    session = AntigravityAdapter(antigravity_cli_home=cli_home, antigravity_home=app_home).read_session(str(db_path))
+    assert not any(isinstance(ev, SubagentRunEvent) for ev in session.events)
+    (warning,) = caplog.records
+    assert (warning.name, warning.levelname) == ("rehitch.adapters.harnesses", "WARNING")
+    assert str(summaries) in warning.getMessage()
+    assert "PRIVATE" not in caplog.text
+
+
 def test_antigravity_store_with_views_and_triggers_of_its_own_reads_as_before(tmp_path: Path) -> None:
     cli_home, app_home, db_path = _build_native_antigravity_store(tmp_path)
     adapter = AntigravityAdapter(antigravity_cli_home=cli_home, antigravity_home=app_home)

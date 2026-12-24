@@ -587,6 +587,19 @@ def _child_agent_name(child_bundle: Mapping[str, object]) -> str | None:
     return None
 
 
+def _marked_child_status(child_bundle: Mapping[str, object]) -> Literal["failed", "interrupted"] | None:
+    infos = [_as_map(_as_map(msg).get("info")) or _as_map(msg) for msg in _as_list(child_bundle.get("messages"))]
+    answers = [info for info in infos if "assistant" in (info.get("role"), info.get("type"))]
+    if not answers:
+        return None
+    error = answers[-1].get("error")
+    if error:
+        kind = str(_as_map(error).get("name") or _as_map(error).get("type"))
+        return "interrupted" if "abort" in kind.lower() else "failed"
+    time = _as_map(answers[-1].get("time"))
+    return "interrupted" if time.get("created") and not time.get("completed") else None
+
+
 def _child_to_subagent_run(
     parent_session_id: str,
     child_id: str,
@@ -618,14 +631,14 @@ def _child_to_subagent_run(
         for ev in child_session.events
         if isinstance(ev, ToolExchangeEvent)
     )
-    status: Literal["completed", "failed"] = "failed" if any(s.is_error for s in steps) and not final_output else "completed"
+    only_errors = any(step.is_error for step in steps) and not final_output
     role = child_session.title or _child_agent_name(child_bundle) or "opencode-subagent"
     return SubagentRunEvent(
         subagent_id=child_id,
         role_or_name=role,
         model=child_session.primary_model,
         prompt=prompt,
-        status=status,
+        status=_marked_child_status(child_bundle) or ("failed" if only_errors else "completed"),
         tool_steps=steps,
         final_output=final_output,
         timestamp=child_session.started_at,
