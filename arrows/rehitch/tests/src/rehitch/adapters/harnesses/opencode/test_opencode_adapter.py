@@ -563,3 +563,11 @@ def test_opencode_import_that_fails_after_storing_the_session_leaves_nothing_beh
 
     assert bridge.stored == {}
     assert list(bundles_dir.iterdir()) == []
+
+
+@pytest.mark.parametrize("value", [1e300, 10**400, 1e18])
+def test_opencode_time_that_no_calendar_has_is_left_out(value: float) -> None:
+    from rehitch.adapters.harnesses.opencode.timestamps import epoch_ms_to_iso
+
+    assert epoch_ms_to_iso(value) is None
+    assert epoch_ms_to_iso(1_796_637_600_000) == "2026-12-07T10:00:00.000Z"

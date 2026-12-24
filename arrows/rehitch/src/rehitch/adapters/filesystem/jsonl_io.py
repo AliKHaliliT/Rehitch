@@ -5,6 +5,7 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import cast
 
+from rehitch.core.json_text import load_json
 from rehitch.core.logging import get_package_logger
 from rehitch.domain.exceptions import CorruptSessionError
 from rehitch.domain.interfaces import ITransactionJournal
@@ -132,7 +133,7 @@ def parse_jsonl_records(
             text = line.decode("utf-8").strip()
             if not text:
                 continue
-            loaded = json.loads(text)
+            loaded = load_json(text)
         except ValueError as exc:
             if line_no < len(lines):
                 raise CorruptSessionError(

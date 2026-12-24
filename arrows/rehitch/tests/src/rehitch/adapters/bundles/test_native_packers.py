@@ -1817,3 +1817,36 @@ def test_opencode_native_cross_machine_preserves_parts_and_remaps_directory(tmp_
     # Confirm packer classes satisfy INativeSessionPacker directly.
     assert isinstance(ClaudeNativePacker(tmp_path), ClaudeNativePacker)
     assert isinstance(CodexNativePacker(tmp_path), CodexNativePacker)
+
+
+@pytest.mark.parametrize(
+    "change", ["trajectory_meta SET trajectory_type = 'x'", "trajectory_meta SET source = 'x'", "steps SET status = 'x'", "steps SET step_type = 'x'"]
+)
+def test_bundled_antigravity_database_with_text_for_a_number_is_refused(tmp_path: Path, change: str) -> None:
+    bundle, _ = _export_bundle(tmp_path, "antigravity")
+
+    def _put_text(manifest: Any, members: dict[str, bytes]) -> None:
+        edited = tmp_path / "edited.db"
+        edited.write_bytes(members["native/antigravity/session.db"])
+        with closing(sqlite3.connect(edited)) as conn:
+            conn.execute("PRAGMA journal_mode = DELETE")
+            conn.execute(f"UPDATE {change}")
+            conn.commit()
+        members["native/antigravity/session.db"] = edited.read_bytes()
+
+    engine, *_ = _build_machine_engine(tmp_path / "m2", seed_fixtures=False)
+    with pytest.raises(CorruptSessionError, match="numeric"):
+        engine.import_bundle(str(_edit_bundle(bundle, _put_text)), cwd_override=_workspace(tmp_path))
+
+
+@pytest.mark.parametrize("odd", ["[" * 1_000 + "]" * 1_000, "9" * 5_000], ids=["deep", "long number"])
+def test_one_session_with_an_odd_value_never_stops_the_others(tmp_path: Path, odd: str) -> None:
+    engine, claude_home, codex_home, *_ = _build_machine_engine(tmp_path / "m1", seed_fixtures=True)
+    expected = {row.session_id for row in engine.list_sessions()}
+    for home, session_id in ((claude_home, CLAUDE_ID), (codex_home, CODEX_ID)):
+        source = next(home.rglob(f"*{session_id}.jsonl"))
+        other_id = "77777777-7777-4777-8777-777777777777"
+        text = source.read_text(encoding="utf-8").replace(session_id, other_id)
+        source.with_name(source.name.replace(session_id, other_id)).write_text(f'{{"odd":{odd}}}\n{text}', encoding="utf-8")
+    assert expected <= {row.session_id for row in engine.list_sessions()}
+    assert engine.transfer(CLAUDE_ID, "codex", dry_run=True, cwd_override=_workspace(tmp_path)).dry_run is True

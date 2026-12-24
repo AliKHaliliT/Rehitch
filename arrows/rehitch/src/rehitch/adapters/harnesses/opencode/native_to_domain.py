@@ -1,11 +1,12 @@
 import json
 import re
 from collections.abc import Mapping, Sequence
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
 from rehitch.adapters.filesystem import read_bounded_bytes
+from rehitch.adapters.harnesses.opencode.timestamps import epoch_ms_to_iso
+from rehitch.core.json_text import load_json
 from rehitch.domain.exceptions import CorruptSessionError
 from rehitch.domain.schemas.events import (
     AssistantMessageEvent,
@@ -34,15 +35,6 @@ def _as_map(value: object) -> Mapping[str, object]:
 
 def _as_list(value: object) -> list[object]:
     return value if isinstance(value, list) else []
-
-
-def _ms_to_iso(value: object) -> str | None:
-    if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
-        seconds = float(value) / 1000.0 if value > 10_000_000_000 else float(value)
-        return datetime.fromtimestamp(seconds, tz=UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
-    if isinstance(value, str) and value.strip():
-        return value.strip()
-    return None
 
 
 def _location_path(loc: object) -> str | None:
@@ -79,7 +71,7 @@ def _canonical_args(raw: object) -> str:
         return json.dumps(raw, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
     if isinstance(raw, str):
         try:
-            loaded = json.loads(raw)
+            loaded = load_json(raw)
             if isinstance(loaded, dict):
                 return json.dumps(loaded, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
         except json.JSONDecodeError:
@@ -134,7 +126,7 @@ class _OpenCodeParser:
         return cleaned
 
     def handle_v2_user(self, rec_idx: int, msg: Mapping[str, object]) -> None:
-        ts = _ms_to_iso(_as_map(msg.get("time")).get("created"))
+        ts = epoch_ms_to_iso(_as_map(msg.get("time")).get("created"))
         next_turn = max(0, self.turn_index + 1)
         cleaned = self._absorb_embedded(str(msg.get("text") or ""), next_turn)
         self.turn_index = next_turn
@@ -214,8 +206,8 @@ class _OpenCodeParser:
                 output_text=clean_out,
                 output_attachments=attachments,
                 is_error=is_err or is_incomplete,
-                timestamp=_ms_to_iso(t_map.get("created")) or ts,
-                completed_at=_ms_to_iso(t_map.get("completed")),
+                timestamp=epoch_ms_to_iso(t_map.get("created")) or ts,
+                completed_at=epoch_ms_to_iso(t_map.get("completed")),
                 turn_index=max(0, self.turn_index),
                 provenance=ProvenanceRef(
                     source_harness="opencode",
@@ -314,7 +306,7 @@ class _OpenCodeParser:
                 )
 
     def handle_v2_assistant(self, rec_idx: int, msg: Mapping[str, object]) -> None:
-        ts = _ms_to_iso(_as_map(msg.get("time")).get("created"))
+        ts = epoch_ms_to_iso(_as_map(msg.get("time")).get("created"))
         model_id, provider_id = self._record_assistant_model(rec_idx, msg, ts)
         if _has_opaque_state(msg):
             self.events.append(
@@ -366,7 +358,7 @@ class _OpenCodeParser:
         )
 
     def handle_v2_control_or_shell(self, rec_idx: int, mtype: str, msg: Mapping[str, object]) -> None:
-        ts = _ms_to_iso(_as_map(msg.get("time")).get("created"))
+        ts = epoch_ms_to_iso(_as_map(msg.get("time")).get("created"))
         if mtype == "compaction":
             summary_text = str(msg.get("summary") or "")
             self.events.append(
@@ -527,7 +519,7 @@ class _OpenCodeParser:
         info = _as_map(msg.get("info"))
         parts = _as_list(msg.get("parts"))
         role = str(info.get("role") or "")
-        ts = _ms_to_iso(_as_map(info.get("time")).get("created"))
+        ts = epoch_ms_to_iso(_as_map(info.get("time")).get("created"))
         if role == "user":
             texts = [str(p.get("text") or "") for p in parts if isinstance(p, Mapping) and p.get("type") == "text"]
             attachments = tuple(
@@ -718,8 +710,8 @@ def parse_opencode_bundle(
     title_raw = info.get("title")
     title = str(title_raw).strip() if isinstance(title_raw, str) and title_raw.strip() else None
     t_info = _as_map(info.get("time"))
-    started_at = _ms_to_iso(t_info.get("created"))
-    updated_at = _ms_to_iso(t_info.get("updated")) or started_at
+    started_at = epoch_ms_to_iso(t_info.get("created"))
+    updated_at = epoch_ms_to_iso(t_info.get("updated")) or started_at
 
     parser = _OpenCodeParser(session_id=session_id)
     parser.current_cwd = cwd
@@ -797,7 +789,7 @@ def read_opencode_bundle_file(path: Path, max_source_bytes: int) -> CanonicalSes
 
     raw, sha_hex = read_bounded_bytes(path, max_source_bytes=max_source_bytes)
     try:
-        loaded = json.loads(raw.decode("utf-8"))
+        loaded = load_json(raw.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise CorruptSessionError(f"Invalid OpenCode bundle JSON in {path}: {exc}") from exc
     if not isinstance(loaded, Mapping):

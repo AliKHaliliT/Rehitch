@@ -28,6 +28,7 @@ from rehitch.adapters.harnesses.antigravity.native_to_domain import (
     read_antigravity_session,
 )
 from rehitch.core.config import RehitchConfig
+from rehitch.core.json_text import load_json
 from rehitch.domain.exceptions import (
     CorruptSessionError,
     SessionNotFoundError,
@@ -69,7 +70,7 @@ def _parse_first_workspace_uri(raw: object) -> str | None:
     if not isinstance(raw, str) or not raw.strip():
         return None
     try:
-        parsed = json.loads(raw)
+        parsed = load_json(raw)
     except json.JSONDecodeError:
         return None
     if isinstance(parsed, list):
@@ -171,7 +172,7 @@ def _scan_jetski_meta(head_raw: bytes) -> dict[str, str | None]:
         if not stripped:
             continue
         try:
-            rec = json.loads(stripped)
+            rec = load_json(stripped)
         except json.JSONDecodeError:
             continue
         if not isinstance(rec, dict):

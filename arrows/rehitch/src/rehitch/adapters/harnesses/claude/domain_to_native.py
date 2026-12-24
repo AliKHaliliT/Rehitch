@@ -8,6 +8,7 @@ from pathlib import Path
 from rehitch.adapters.filesystem import claude_project_slug, write_jsonl_atomic
 from rehitch.adapters.harnesses.claude.memory_io import sync_claude_memory_file
 from rehitch.adapters.harnesses.claude.todo_plan_io import write_claude_todo_sidecar
+from rehitch.core.json_text import load_json
 from rehitch.domain.interfaces import ITransactionJournal
 from rehitch.domain.schemas.artifacts import ArtifactSnapshotEvent
 from rehitch.domain.schemas.events import (
@@ -47,7 +48,7 @@ def _image_block(att: MediaAttachment) -> dict[str, object]:
 
 def _parse_json_dict(arguments_json: str) -> dict[str, object]:
     try:
-        loaded = json.loads(arguments_json)
+        loaded = load_json(arguments_json)
         return loaded if isinstance(loaded, dict) else {"raw_input": arguments_json}
     except json.JSONDecodeError:
         return {"raw_input": arguments_json}

@@ -46,6 +46,7 @@ from rehitch.adapters.harnesses.antigravity.proto_wire import (
     field_varint,
 )
 from rehitch.core.config import RehitchConfig
+from rehitch.core.json_text import load_json
 from rehitch.core.logging import get_package_logger
 from rehitch.domain.exceptions import (
     CorruptSessionError,
@@ -244,11 +245,14 @@ def _rewrite_antigravity_db(
                 ).fetchone()
                 if first_row is None:
                     raise CorruptSessionError("Bundled Antigravity DB has empty trajectory_meta.")
+                trajectory_type, source = first_row[2], first_row[3]
+                if not isinstance(trajectory_type, int) or not isinstance(source, int):
+                    raise CorruptSessionError("Bundled Antigravity DB has no numeric trajectory type and source.")
                 conn.execute("DELETE FROM trajectory_meta")
                 conn.execute(
                     "INSERT INTO trajectory_meta (trajectory_id, cascade_id, trajectory_type, source) "
                     "VALUES (?, ?, ?, ?)",
-                    (target_trajectory_id, target_session_id, int(first_row[2]), int(first_row[3])),
+                    (target_trajectory_id, target_session_id, trajectory_type, source),
                 )
                 if conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'parent_references'").fetchone():
                     conn.execute("DELETE FROM parent_references")
@@ -284,7 +288,7 @@ def _parse_summary_meta_file(package: NativeSessionPackage) -> Mapping[str, obje
     if meta_item is None:
         return {}
     try:
-        loaded = json.loads(replace_lone_surrogate_escapes(meta_item.data.decode("utf-8")))
+        loaded = load_json(replace_lone_surrogate_escapes(meta_item.data.decode("utf-8")))
         return loaded if isinstance(loaded, Mapping) else {}
     except (UnicodeDecodeError, json.JSONDecodeError):
         return {}

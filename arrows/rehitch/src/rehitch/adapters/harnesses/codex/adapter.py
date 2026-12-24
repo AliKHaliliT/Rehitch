@@ -15,6 +15,7 @@ from rehitch.adapters.filesystem import (
 from rehitch.adapters.harnesses.codex.domain_to_native import write_codex_session
 from rehitch.adapters.harnesses.codex.native_to_domain import read_codex_session
 from rehitch.core.config import RehitchConfig
+from rehitch.core.json_text import load_json
 from rehitch.domain.exceptions import SessionNotFoundError
 from rehitch.domain.interfaces import IHarnessAdapter, ITransactionJournal
 from rehitch.domain.schemas.provenance import HarnessId, OriginStamp
@@ -111,7 +112,7 @@ def _quick_codex_descriptor(path: Path, max_source_bytes: int = MAX_SOURCE_BYTES
                 if not text_line.strip():
                     continue
                 try:
-                    rec = json.loads(text_line.lstrip("\ufeff"))
+                    rec = load_json(text_line.lstrip("\ufeff"))
                 except json.JSONDecodeError:
                     continue
                 if isinstance(rec, Mapping):
@@ -151,7 +152,7 @@ def _first_line_is_codex_meta(candidate: Path) -> bool:
         if not line:
             continue
         try:
-            obj = json.loads(line)
+            obj = load_json(line)
         except json.JSONDecodeError:
             return False
         return isinstance(obj, Mapping) and obj.get("type") == "session_meta"

@@ -10,6 +10,7 @@ from rehitch.adapters.harnesses.opencode.cli_bridge import (
 )
 from rehitch.adapters.harnesses.opencode.db_reader import read_opencode_db_bundle
 from rehitch.core.config import RehitchConfig
+from rehitch.core.json_text import load_json
 from rehitch.domain.exceptions import (
     CorruptSessionError,
     SessionNotFoundError,
@@ -45,7 +46,7 @@ def _rewrite_opencode_bundle_json(
     effective_cwd: str,
 ) -> bytes:
     try:
-        loaded = json.loads(raw_bytes.decode("utf-8"))
+        loaded = load_json(raw_bytes.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise CorruptSessionError(f"Malformed OpenCode native bundle JSON: {exc}") from exc
     if not isinstance(loaded, Mapping) or not isinstance(loaded.get("info"), Mapping):

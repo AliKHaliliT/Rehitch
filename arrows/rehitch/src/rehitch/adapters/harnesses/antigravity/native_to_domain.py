@@ -24,6 +24,7 @@ from rehitch.adapters.harnesses.antigravity.proto_wire import (
     first_text,
     first_varint,
 )
+from rehitch.core.json_text import load_json
 from rehitch.domain.exceptions import CorruptSessionError
 from rehitch.domain.schemas.artifacts import ArtifactSnapshotEvent
 from rehitch.domain.schemas.events import (
@@ -327,11 +328,13 @@ def _read_steps(
     ):
         if not isinstance(payload, bytes) or not isinstance(metadata, bytes | None):
             raise CorruptSessionError(f"Antigravity DB step {idx} is not stored as bytes: {db_path}")
+        if not isinstance(step_type, int) or not isinstance(status, int):
+            raise CorruptSessionError(f"Antigravity DB step {idx} has no numeric type and status: {db_path}")
         # The file holds a column default once and returns it for many rows, so its size does not bound theirs.
         used_bytes += len(payload) + len(metadata or b"")
         if used_bytes > max_source_bytes:
             raise CorruptSessionError(f"Antigravity DB steps exceed the size limit: {db_path}")
-        steps.append((int(idx), int(step_type), int(status), metadata, payload))
+        steps.append((int(idx), step_type, status, metadata, payload))
     return steps
 
 
@@ -702,7 +705,7 @@ class _AgyParseState:
             v = first_text(kv_fields, 2)
             if k is not None and v is not None:
                 try:
-                    args_dict[k] = json.loads(v)
+                    args_dict[k] = load_json(v)
                 except json.JSONDecodeError:
                     args_dict[k] = v
         if args_dict and args_json == "{}":
@@ -833,7 +836,7 @@ class _AgyParseState:
 def _canonical_jetski_args(raw: object) -> str:
     if isinstance(raw, str):
         try:
-            loaded = json.loads(raw)
+            loaded = load_json(raw)
             if isinstance(loaded, dict):
                 return json.dumps(loaded, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
         except json.JSONDecodeError:

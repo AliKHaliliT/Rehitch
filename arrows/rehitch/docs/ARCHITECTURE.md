@@ -54,6 +54,7 @@ rehitch/
 │       │
 │       ├── core/               # Package-wide infrastructure
 │       │   ├── config/         # Frozen RehitchConfig bounds and default harness token budgets
+│       │   ├── json_text/      # The one reader of JSON that Rehitch did not write
 │       │   ├── logging/        # Namespaced logger helpers without global handlers
 │       │   ├── paths/          # Text-only tests for a path that is absolute or leaves the local disk
 │       │   └── plugins/        # Fault-isolated entry-point discovery

@@ -17,6 +17,7 @@ from rehitch.adapters.harnesses.claude.native_to_domain import (
     read_claude_session,
 )
 from rehitch.core.config import RehitchConfig
+from rehitch.core.json_text import load_json
 from rehitch.domain.exceptions import SessionNotFoundError
 from rehitch.domain.interfaces import IHarnessAdapter, ITransactionJournal
 from rehitch.domain.schemas.provenance import HarnessId, OriginStamp
@@ -144,7 +145,7 @@ def _quick_descriptor(path: Path, max_source_bytes: int = MAX_SOURCE_BYTES) -> S
                 if not text_line.strip():
                     continue
                 try:
-                    rec = json.loads(text_line.lstrip("\ufeff"))
+                    rec = load_json(text_line.lstrip("\ufeff"))
                 except json.JSONDecodeError:
                     continue
                 if isinstance(rec, dict):
@@ -188,7 +189,7 @@ def _head_matches_claude(candidate: Path) -> bool:
             continue
         checked += 1
         try:
-            obj = json.loads(line)
+            obj = load_json(line)
         except json.JSONDecodeError:
             if checked >= 5:
                 break

@@ -5,6 +5,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from rehitch.core.json_text import load_json
 from rehitch.domain.schemas.events import (
     AssistantMessageEvent,
     CompactionEvent,
@@ -64,7 +65,7 @@ def _to_epoch_ms(timestamp: str | None, fallback_ms: int) -> int:
 
 def _parse_args_dict(arguments_json: str) -> dict[str, object]:
     try:
-        loaded = json.loads(arguments_json)
+        loaded = load_json(arguments_json)
         return loaded if isinstance(loaded, dict) else {"raw_input": arguments_json}
     except json.JSONDecodeError:
         return {"raw_input": arguments_json}

@@ -18,6 +18,7 @@ from rehitch.adapters.harnesses.antigravity.proto_wire import (
     first_bytes,
     first_text,
 )
+from rehitch.core.json_text import load_json
 from rehitch.domain.schemas.artifacts import ArtifactSnapshotEvent
 from rehitch.domain.schemas.events import (
     AssistantMessageEvent,
@@ -244,7 +245,7 @@ def _step_reference_meta(trajectory_id: str, idx: int, conversation_id: str) -> 
 
 def _parse_args_dict(arguments_json: str) -> dict[str, object]:
     try:
-        parsed = json.loads(arguments_json)
+        parsed = load_json(arguments_json)
         return parsed if isinstance(parsed, dict) else {"raw_input": arguments_json}
     except json.JSONDecodeError:
         return {"raw_input": arguments_json}

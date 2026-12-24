@@ -1,5 +1,5 @@
-import json
 
+from rehitch.core.json_text import load_json
 from rehitch.domain.interfaces import ITransactionJournal
 from rehitch.domain.schemas.artifacts import ArtifactSnapshotEvent
 from rehitch.domain.schemas.events import (
@@ -110,7 +110,7 @@ def _extract_touched_paths(events: list[TimelineEvent]) -> list[str]:
         if not isinstance(ev, ToolExchangeEvent):
             continue
         try:
-            loaded = json.loads(ev.arguments_json)
+            loaded = load_json(ev.arguments_json)
         except ValueError:
             continue
         if not isinstance(loaded, dict):

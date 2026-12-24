@@ -10,6 +10,7 @@ from rehitch.adapters.filesystem import (
     normalize_cwd_path,
     read_bounded_bytes,
 )
+from rehitch.core.json_text import load_json
 from rehitch.domain.exceptions import CorruptSessionError
 from rehitch.domain.schemas.memories import MemorySnapshotEvent
 from rehitch.domain.schemas.provenance import ProvenanceRef
@@ -74,7 +75,7 @@ def _read_knowledge_entry(
         return None
     try:
         raw_bytes, _ = read_bounded_bytes(meta_path, max_source_bytes=_MAX_KNOWLEDGE_BYTES, reject_symlink=True)
-        raw_meta = json.loads(raw_bytes.decode("utf-8", errors="replace"))
+        raw_meta = load_json(raw_bytes.decode("utf-8", errors="replace"))
     except (CorruptSessionError, json.JSONDecodeError):
         return None
     if not isinstance(raw_meta, Mapping) or not _reference_matches_cwd(raw_meta, cwd):

@@ -12,7 +12,9 @@ from rehitch.adapters.harnesses.opencode.cli_bridge import IOpenCodeCliBridge, S
 from rehitch.adapters.harnesses.opencode.db_reader import list_opencode_db_sessions, read_opencode_db_bundle
 from rehitch.adapters.harnesses.opencode.domain_to_native import serialize_opencode_bundle
 from rehitch.adapters.harnesses.opencode.native_to_domain import parse_opencode_bundle, read_opencode_bundle_file
+from rehitch.adapters.harnesses.opencode.timestamps import epoch_ms_to_iso
 from rehitch.core.config import RehitchConfig
+from rehitch.core.json_text import load_json
 from rehitch.domain.exceptions import (
     CorruptSessionError,
     SessionNotFoundError,
@@ -51,7 +53,7 @@ def _quick_bundle_descriptor(
 ) -> SessionDescriptor | None:
     try:
         raw_bytes, _ = read_bounded_bytes(bundle_file, max_source_bytes=max_source_bytes)
-        loaded = json.loads(raw_bytes.decode("utf-8"))
+        loaded = load_json(raw_bytes.decode("utf-8"))
     except (CorruptSessionError, UnicodeDecodeError, json.JSONDecodeError):
         return None
     if not isinstance(loaded, dict):
@@ -70,8 +72,8 @@ def _quick_bundle_descriptor(
     t_info = raw_time if isinstance(raw_time, dict) else {}
     created = t_info.get("created")
     updated = t_info.get("updated") or created
-    started_at = _ms_to_iso_opt(created)
-    updated_at = _ms_to_iso_opt(updated) or started_at
+    started_at = epoch_ms_to_iso(created)
+    updated_at = epoch_ms_to_iso(updated) or started_at
     try:
         size = bundle_file.stat().st_size
     except OSError:
@@ -87,15 +89,6 @@ def _quick_bundle_descriptor(
         byte_size=size,
         is_subagent=False,
     )
-
-
-def _ms_to_iso_opt(val: object) -> str | None:
-    if isinstance(val, (int, float)) and not isinstance(val, bool) and val > 0:
-        seconds = float(val) / 1000.0 if val > 10_000_000_000 else float(val)
-        return datetime.fromtimestamp(seconds, tz=UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
-    if isinstance(val, str) and val.strip():
-        return val.strip()
-    return None
 
 
 class OpenCodeAdapter(IHarnessAdapter):

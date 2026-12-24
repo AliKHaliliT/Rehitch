@@ -8,6 +8,7 @@ from typing import Literal, cast
 from rehitch.adapters.filesystem import read_bounded_jsonl
 from rehitch.adapters.harnesses.codex.memory_io import read_codex_memories
 from rehitch.adapters.harnesses.codex.subagent_reader import read_codex_subagents
+from rehitch.core.json_text import load_json
 from rehitch.domain.exceptions import CorruptSessionError
 from rehitch.domain.schemas.artifacts import ArtifactSnapshotEvent, TodoItem
 from rehitch.domain.schemas.events import (
@@ -121,7 +122,7 @@ def _canonical_codex_args(raw_args: object) -> str:
         stripped = raw_args.strip()
         if stripped:
             try:
-                json.loads(stripped)
+                load_json(stripped)
             except ValueError:
                 return json.dumps({"raw_input": raw_args}, ensure_ascii=False, separators=(",", ":"))
             return raw_args
@@ -188,7 +189,7 @@ def _parse_update_plan(
     ts: str | None,
 ) -> ArtifactSnapshotEvent | None:
     try:
-        loaded = json.loads(args_json)
+        loaded = load_json(args_json)
     except ValueError:
         return None
     if not isinstance(loaded, Mapping):
@@ -246,7 +247,7 @@ def _extract_effort_from_turn_context(payload: Mapping[str, object]) -> str | No
 
 def _extract_spawn_agent_id(raw_out: str) -> str | None:
     try:
-        loaded = json.loads(raw_out)
+        loaded = load_json(raw_out)
     except ValueError:
         loaded = None
     if isinstance(loaded, Mapping):
@@ -552,7 +553,7 @@ class _CodexParserState:
             aid = _extract_spawn_agent_id(out_str)
             if aid:
                 try:
-                    args_map = json.loads(args_str)
+                    args_map = load_json(args_str)
                 except ValueError:
                     args_map = {}
                 prompt = str(args_map.get("message") or args_map.get("prompt") or "") if isinstance(args_map, Mapping) else ""

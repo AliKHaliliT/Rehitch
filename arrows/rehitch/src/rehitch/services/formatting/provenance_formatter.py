@@ -7,6 +7,7 @@ from typing import Any, cast
 
 from pydantic import TypeAdapter, ValidationError
 
+from rehitch.core.json_text import load_json
 from rehitch.domain.schemas.artifacts import ArtifactSnapshotEvent
 from rehitch.domain.schemas.events import (
     CompactionEvent,
@@ -51,7 +52,7 @@ def _decode_json_b64(token: str) -> object | None:
     padded = token + ("=" * (-len(token) % 4))
     try:
         raw = base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8")
-        return cast(object, json.loads(raw))
+        return load_json(raw)
     except (ValueError, UnicodeDecodeError):
         return None
 

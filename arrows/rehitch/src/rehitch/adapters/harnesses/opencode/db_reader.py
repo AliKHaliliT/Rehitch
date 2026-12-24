@@ -6,21 +6,14 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from rehitch.adapters.filesystem import MAX_SOURCE_BYTES, paths_match
+from rehitch.adapters.harnesses.opencode.timestamps import epoch_ms_to_iso
+from rehitch.core.json_text import load_json
 from rehitch.domain.exceptions import CorruptSessionError, SessionNotFoundError
 from rehitch.domain.schemas.sessions import SessionDescriptor
 
 
 def _ro_sqlite_uri(db_path: Path) -> str:
     return f"{db_path.resolve().as_uri()}?mode=ro"
-
-
-def _epoch_ms_to_iso(value: object) -> str | None:
-    if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
-        seconds = float(value) / 1000.0 if value > 10_000_000_000 else float(value)
-        return datetime.fromtimestamp(seconds, tz=UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
-    if isinstance(value, str) and value.strip():
-        return value.strip()
-    return None
 
 
 def _decode_json_field(raw: object) -> object | None:
@@ -33,7 +26,7 @@ def _decode_json_field(raw: object) -> object | None:
     if not text.strip():
         return None
     try:
-        loaded: object = json.loads(text)
+        loaded: object = load_json(text)
     except json.JSONDecodeError as exc:
         raise CorruptSessionError(f"Malformed JSON in OpenCode SQLite row: {exc}") from exc
     return loaded
@@ -197,8 +190,8 @@ def _list_table_rows(
         parent_id = _extract_parent_id(row_map, info)
         raw_t = info.get("time")
         t_info: Mapping[str, object] = raw_t if isinstance(raw_t, Mapping) else {}
-        started_at = _epoch_ms_to_iso(row_map.get("time_created") or t_info.get("created"))
-        updated_at = _epoch_ms_to_iso(row_map.get("time_updated") or t_info.get("updated")) or started_at
+        started_at = epoch_ms_to_iso(row_map.get("time_created") or t_info.get("created"))
+        updated_at = epoch_ms_to_iso(row_map.get("time_updated") or t_info.get("updated")) or started_at
         descriptors.append(
             SessionDescriptor(
                 session_id=session_id,

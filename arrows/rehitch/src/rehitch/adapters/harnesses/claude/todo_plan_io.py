@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Literal, cast
 
 from rehitch.adapters.filesystem import is_safe_file_name, read_bounded_bytes
+from rehitch.core.json_text import load_json
 from rehitch.core.paths import names_network_path
 from rehitch.domain.exceptions import CorruptSessionError
 from rehitch.domain.interfaces import ITransactionJournal
@@ -132,7 +133,7 @@ def _collect_todo_artifacts(
     for todo_file in sorted(todos_dir.glob(f"{escaped_id}*.json")):
         try:
             raw_bytes, _ = read_bounded_bytes(todo_file, max_source_bytes=4_194_304)
-            loaded = json.loads(raw_bytes.decode("utf-8"))
+            loaded = load_json(raw_bytes.decode("utf-8"))
         except (CorruptSessionError, UnicodeDecodeError, json.JSONDecodeError):
             continue
         items = _parse_todo_items(loaded)

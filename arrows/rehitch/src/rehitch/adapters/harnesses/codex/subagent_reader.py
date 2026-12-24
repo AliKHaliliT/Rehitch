@@ -4,6 +4,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from rehitch.adapters.filesystem import read_bounded_jsonl
+from rehitch.core.json_text import load_json
 from rehitch.domain.exceptions import CorruptSessionError
 from rehitch.domain.schemas.events import SubagentRunEvent, SubagentStepSummary
 from rehitch.domain.schemas.provenance import ProvenanceRef
@@ -51,7 +52,7 @@ def _peek_matches_parent(candidate: Path, parent_session_id: str) -> bool:
         if not line:
             continue
         try:
-            rec = json.loads(line)
+            rec = load_json(line)
         except json.JSONDecodeError:
             return False
         if not isinstance(rec, Mapping) or rec.get("type") != "session_meta":
