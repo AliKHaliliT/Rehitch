@@ -26,6 +26,7 @@ from rehitch.adapters.filesystem import FileTransactionJournal, claude_project_s
 from rehitch.adapters.harnesses.antigravity import AntigravityAdapter
 from rehitch.adapters.harnesses.antigravity.domain_to_native import build_antigravity_db_bytes
 from rehitch.adapters.harnesses.antigravity.proto_wire import decode_fields, first_bytes, first_text
+from rehitch.adapters.harnesses.claude.todo_plan_io import read_claude_todos_and_plans
 from rehitch.adapters.harnesses.opencode import IOpenCodeCliBridge, OpenCodeAdapter
 from rehitch.core.config import RehitchConfig
 from rehitch.domain.exceptions import CorruptSessionError, TargetConflictError, UnsupportedVersionError
@@ -489,6 +490,85 @@ def test_opencode_import_names_no_parent_session_and_keeps_the_parents_of_messag
     restored = json.loads(Path(imported.target_path).read_text(encoding="utf-8"))
     assert {"parentID", "parent_id"}.isdisjoint(restored["info"])
     assert restored["messages"][-1]["info"]["parentID"] == "msg_0001"
+
+
+def _plans_shown(engine: RehitchEngine, claude_home: Path, session_id: str) -> list[str]:
+    path = next((claude_home / "projects").rglob(f"{session_id}.jsonl"))
+    records = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    found = read_claude_todos_and_plans(claude_home, session_id, records)
+    return [event.content for event in found if event.artifact_kind == "plan"]
+
+
+def _write_claude_session(claude_home: Path, session_id: str, slug: str | None) -> None:
+    folder = claude_home / "projects" / "-workspace-demo"
+    folder.mkdir(parents=True, exist_ok=True)
+    shared = {"sessionId": session_id, "cwd": "/workspace/demo", "timestamp": "2026-12-20T10:00:00.000Z"}
+    shared |= {"slug": slug} if slug else {}
+    records = [
+        {**shared, "type": "user", "uuid": "u1", "parentUuid": None, "message": {"role": "user", "content": "Hi"}},
+        {**shared, "type": "assistant", "uuid": "a1", "parentUuid": "u1", "message": {"role": "assistant", "content": "Hello"}},
+    ]
+    (folder / f"{session_id}.jsonl").write_text("".join(json.dumps(rec) + "\n" for rec in records), encoding="utf-8")
+
+
+@pytest.mark.parametrize("named_by", ["slug", "session"])
+def test_imported_plan_belongs_to_the_import_alone(tmp_path: Path, named_by: str) -> None:
+    stored, moved = "aaaaaaaa-1111-4111-8111-111111111111", "bbbbbbbb-2222-4222-8222-222222222222"
+    slug = "calm-fox" if named_by == "slug" else None
+    source, claude_home, *_ = _build_machine_engine(tmp_path / "m1", seed_fixtures=False)
+    _write_claude_session(claude_home, moved, slug)
+    (claude_home / "plans").mkdir()
+    # The name also holds the ID of a session that is stored on the other machine.
+    name = f"{slug}.md" if slug else f"{stored}-{moved}.md"
+    (claude_home / "plans" / name).write_text("Plan of the bundle", encoding="utf-8")
+    bundle = tmp_path / "plan.rehitch"
+    assert source.export_session(moved, str(bundle), source_harness="claude").mode == "hybrid"
+
+    for number, own_plan in enumerate((None, "Plan of the user")):
+        engine, target_home, *_ = _build_machine_engine(tmp_path / f"m2-{number}", seed_fixtures=False)
+        _write_claude_session(target_home, stored, slug)
+        if own_plan:
+            (target_home / "plans").mkdir()
+            (target_home / "plans" / name).write_text(own_plan, encoding="utf-8")
+        before = _plans_shown(engine, target_home, stored)
+        imported = engine.import_bundle(str(bundle), cwd_override=_workspace(tmp_path))
+        assert _plans_shown(engine, target_home, stored) == before == ([own_plan] if own_plan else [])
+        assert _plans_shown(engine, target_home, imported.target_session_id) == ["Plan of the bundle"]
+
+
+def test_import_without_a_plan_shows_none_of_the_users(tmp_path: Path) -> None:
+    source, claude_home, *_ = _build_machine_engine(tmp_path / "m1", seed_fixtures=False)
+    _write_claude_session(claude_home, CLAUDE_ID, "calm-fox")
+    bundle = tmp_path / "plan.rehitch"
+    source.export_session(CLAUDE_ID, str(bundle), source_harness="claude")
+    engine, target_home, *_ = _build_machine_engine(tmp_path / "m2", seed_fixtures=False)
+    (target_home / "plans").mkdir()
+    (target_home / "plans" / "calm-fox.md").write_text("Plan of the user", encoding="utf-8")
+    imported = engine.import_bundle(str(bundle), cwd_override=_workspace(tmp_path))
+    assert _plans_shown(engine, target_home, imported.target_session_id) == []
+
+
+def test_every_plan_of_a_session_is_restored_and_the_current_one_stays_current(tmp_path: Path) -> None:
+    source, claude_home, *_ = _build_machine_engine(tmp_path / "m1", seed_fixtures=False)
+    _write_claude_session(claude_home, CLAUDE_ID, "calm-fox")
+    plans = claude_home / "plans"
+    plans.mkdir()
+    (plans / "calm-fox.md").write_text("Current plan", encoding="utf-8")
+    (plans / "an-older-one.md").write_text("Older plan", encoding="utf-8")
+    transcript = claude_home / "projects" / "-workspace-demo" / f"{CLAUDE_ID}.jsonl"
+    records = [json.loads(line) for line in transcript.read_text(encoding="utf-8").splitlines()]
+    edit = {"type": "tool_use", "id": "t1", "name": "Write", "input": {"file_path": str(plans / "an-older-one.md")}}
+    records[1]["message"]["content"] = [edit, {"type": "text", "text": "Hello"}]
+    transcript.write_text("".join(json.dumps(rec) + "\n" for rec in records), encoding="utf-8")
+    bundle = tmp_path / "plans.rehitch"
+    source.export_session(CLAUDE_ID, str(bundle), source_harness="claude")
+    shutil.rmtree(plans)
+
+    engine, target_home, *_ = _build_machine_engine(tmp_path / "m2", seed_fixtures=False)
+    imported = engine.import_bundle(str(bundle), cwd_override=_workspace(tmp_path))
+    restored = {path.read_text(encoding="utf-8") for path in (target_home / "plans").iterdir()}
+    assert restored == {"Current plan", "Older plan"}
+    assert _plans_shown(engine, target_home, imported.target_session_id) == ["Current plan"]
 
 
 _CODEX_GRANTS: dict[str, Any] = {

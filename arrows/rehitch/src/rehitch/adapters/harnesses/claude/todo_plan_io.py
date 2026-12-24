@@ -206,7 +206,7 @@ def _collect_plan_artifacts(
 
     candidates: list[Path] = list(ref_paths)
     if plans_dir.is_dir():
-        slug = _find_plan_slug(records)
+        slug = find_plan_slug(records)
         if slug and is_safe_file_name(slug):
             candidates.extend(sorted(plans_dir.glob(f"{glob.escape(slug)}.md")))
         elif is_safe_file_name(session_id):
@@ -281,7 +281,31 @@ def read_claude_todos_and_plans(
     return [*todos, *plans]
 
 
-def _find_plan_slug(records: Sequence[Mapping[str, object]]) -> str | None:
+def find_plan_slug(records: Sequence[Mapping[str, object]]) -> str | None:
+
+    """
+
+    Return the name under which a Claude transcript keeps its current plan.
+
+
+    Parameters
+    ----------
+    records : Sequence[Mapping[str, object]]
+        Parsed transcript records.
+
+
+    Returns
+    -------
+    slug : str | None
+        Name of the plan file without its extension, or `None` when no record has one.
+
+
+    Raises
+    ------
+    None.
+
+    """
+
     for rec in reversed(records):
         slug = rec.get("slug")
         if isinstance(slug, str) and slug.strip():

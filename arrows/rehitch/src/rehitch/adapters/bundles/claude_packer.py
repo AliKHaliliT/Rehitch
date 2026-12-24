@@ -1,5 +1,6 @@
 import glob
 import json
+from collections.abc import Sequence
 from pathlib import Path
 
 from rehitch.adapters.filesystem import (
@@ -9,6 +10,7 @@ from rehitch.adapters.filesystem import (
     read_bounded_bytes,
 )
 from rehitch.adapters.harnesses.claude.memory_io import sync_claude_memory_file
+from rehitch.adapters.harnesses.claude.todo_plan_io import find_plan_slug
 from rehitch.core.config import RehitchConfig
 from rehitch.domain.exceptions import CorruptSessionError
 from rehitch.domain.interfaces import INativeSessionPacker, ITransactionJournal
@@ -25,6 +27,11 @@ from rehitch.domain.schemas.transfers import WrittenTarget
 from rehitch.services.bundles import choose_target_session_id
 
 
+def _plan_stem(target_session_id: str) -> str:
+    # Every session finds its plan by a name, so an imported one gets a name that no stored session has.
+    return f"rehitch-{target_session_id}"
+
+
 def _rewrite_claude_jsonl(raw_bytes: bytes, target_session_id: str, effective_cwd: str) -> bytes:
     out_lines: list[str] = []
     for updated in parse_jsonl_records(raw_bytes, "bundled Claude transcript"):
@@ -36,6 +43,8 @@ def _rewrite_claude_jsonl(raw_bytes: bytes, target_session_id: str, effective_cw
         # A session that continues another keeps records under the older ID, so no single recorded ID covers them all.
         if "sessionId" in updated:
             updated["sessionId"] = target_session_id
+        if "slug" in updated:
+            updated["slug"] = _plan_stem(target_session_id)
         out_lines.append(json.dumps(updated, ensure_ascii=False, separators=(",", ":")))
     return ("\n".join(out_lines) + ("\n" if out_lines else "")).encode("utf-8", "backslashreplace")
 
@@ -132,6 +141,31 @@ def _collect_claude_plans(
             )
         )
     return out
+
+
+def _restore_claude_plans(
+    claude_home: Path,
+    plans: Sequence[NativePayloadFile],
+    slug: str | None,
+    target_session_id: str,
+    journal: ITransactionJournal,
+) -> list[str]:
+    written: list[str] = []
+    stem = _plan_stem(target_session_id)
+    for number, item in enumerate(plans, start=1):
+        # Only the plan that the transcript calls its own may be found under the name of the session.
+        name = stem if _sidecar_name(item) == f"{slug}.md" else f"{stem}-{number}"
+        path = claude_home / "plans" / f"{name}.md"
+        journal.write_bytes_exclusive(str(path), item.data)
+        written.append(str(path))
+    return written
+
+
+def _sidecar_name(item: NativePayloadFile) -> str:
+    name = item.relpath or Path(item.arcname).name
+    if not is_safe_file_name(name):
+        raise CorruptSessionError(f"Unsafe Claude sidecar name in bundle: {name!r}")
+    return name
 
 
 def _collect_claude_memories(
@@ -352,9 +386,7 @@ class ClaudeNativePacker(INativeSessionPacker):
         sidecars: list[str],
         memory_files: list[NativePayloadFile],
     ) -> None:
-        name = item.relpath or Path(item.arcname).name
-        if not is_safe_file_name(name):
-            raise CorruptSessionError(f"Unsafe Claude sidecar name in bundle: {name!r}")
+        name = _sidecar_name(item)
         if item.sidecar_kind == "subagent":
             sub_path = project_dir / target_session_id / "subagents" / name
             rewritten_sub = _rewrite_claude_jsonl(item.data, target_session_id, effective_cwd)
@@ -366,11 +398,6 @@ class ClaudeNativePacker(INativeSessionPacker):
             todo_path = self._claude_home / "todos" / name.replace(old_session_id, target_session_id)
             journal.write_bytes_exclusive(str(todo_path), item.data)
             sidecars.append(str(todo_path))
-        elif item.sidecar_kind == "plan":
-            plan_path = self._claude_home / "plans" / name
-            if not plan_path.exists():
-                journal.write_bytes_exclusive(str(plan_path), item.data)
-                sidecars.append(str(plan_path))
         elif item.sidecar_kind == "memory":
             memory_files.append(item)
 
@@ -444,6 +471,15 @@ class ClaudeNativePacker(INativeSessionPacker):
                     memory_files,
                 )
 
+        sidecars.extend(
+            _restore_claude_plans(
+                self._claude_home,
+                [item for item in package.files if item.sidecar_kind == "plan"],
+                find_plan_slug(parse_jsonl_records(primary_item.data, "bundled Claude transcript")),
+                target_session_id,
+                journal,
+            )
+        )
         if options.sync_memories and memory_files:
             sidecars.extend(
                 _restore_claude_memories(
