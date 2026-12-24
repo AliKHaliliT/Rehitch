@@ -31,6 +31,12 @@ _TODO_STATUSES = frozenset({"pending", "in_progress", "completed", "cancelled"})
 _UUID_SUFFIX_RE = re.compile(r"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$")
 _DATA_URI_RE = re.compile(r"^data:([^;]+);base64,(.+)$", re.DOTALL)
 _TOOL_ERROR_MARKER = "[rehitch-tool-error]"
+_RUN_STATUSES: dict[str, Literal["completed", "failed", "killed"]] = {
+    "completed": "completed",
+    "errored": "failed",
+    "shutdown": "killed",
+}
+_NOTIFICATION_RE = re.compile(r"\s*<subagent_notification>(.*)</subagent_notification>\s*", re.DOTALL)
 _BOILERPLATE_PREFIXES = (
     "<environment_context>",
     "<permissions instructions>",
@@ -79,6 +85,14 @@ def _has_post_transfer_activity(
             return True
     upd_ts = _parse_iso_epoch(updated_at)
     return upd_ts is not None and upd_ts > origin_ts + 1.0
+
+
+def _load_mapping(text: str) -> Mapping[str, object]:
+    try:
+        loaded = load_json(text)
+    except ValueError:
+        return {}
+    return loaded if isinstance(loaded, Mapping) else {}
 
 
 def _is_codex_boilerplate(text: str) -> bool:
@@ -495,7 +509,7 @@ class _CodexParserState:
             role = str(payload.get("role") or "")
             if role in {"user", "assistant"}:
                 text, imgs = _extract_response_content(payload.get("content"))
-                if role == "user" and not imgs and _is_codex_boilerplate(text):
+                if role == "user" and not imgs and (_is_codex_boilerplate(text) or self._absorb_run_notice(text, ts)):
                     return
                 if text or imgs:
                     self._emit_user_or_assistant(role, text, rec_idx, ts, f"response_item:{role}", imgs)
@@ -563,13 +577,35 @@ class _CodexParserState:
                     "prompt": prompt,
                     "role": role,
                     "timestamp": ts,
-                    "output": None,
                 }
         elif tool_name in _WAIT_TOOL_NAMES:
-            aid = _extract_spawn_agent_id(args_str) or _extract_spawn_agent_id(out_str)
-            if aid and aid in self.spawned_agents:
-                self.spawned_agents[aid]["output"] = out_str
-                self.spawned_agents[aid]["completed_at"] = ts
+            states = _load_mapping(out_str).get("status")
+            for aid, state in states.items() if isinstance(states, Mapping) else ():
+                self._note_run_state(str(aid), state, ts)
+
+    def _absorb_run_notice(self, text: str, ts: str | None) -> bool:
+        # Codex puts this notice into the conversation under the role of the user.
+        notice = _NOTIFICATION_RE.fullmatch(text)
+        content = _load_mapping(notice[1]) if notice is not None else {}
+        agent_id = str(content.get("agent_path"))
+        if agent_id not in self.spawned_agents:
+            return False
+        self._note_run_state(agent_id, content.get("status"), ts)
+        return True
+
+    def _note_run_state(self, agent_id: str, state: object, ts: str | None) -> None:
+        run = self.spawned_agents.get(agent_id)
+        if run is None:
+            return
+        # Codex writes a state as its name, or as the name together with the last message or the error.
+        name, text = next(iter(state.items()), ("", None)) if isinstance(state, Mapping) else (state, None)
+        if name in ("shutdown", "not_found") and run.get("status") in ("completed", "failed"):
+            # Closing a run that had ended takes nothing back.
+            return
+        run["status"] = _RUN_STATUSES.get(str(name), "interrupted")
+        run["completed_at"] = ts
+        if isinstance(text, str) and text:
+            run["output"] = text
 
     def _pair_function_output(self, payload: Mapping[str, object], rec_idx: int, ts: str | None) -> None:
         cid = str(payload.get("call_id") or f"call_{rec_idx}")
@@ -634,7 +670,7 @@ class _CodexParserState:
                     subagent_id=aid,
                     role_or_name=str(role_val) if isinstance(role_val, str) and role_val else f"codex-subagent:{aid[:8]}",
                     prompt=str(meta.get("prompt") or "(delegated subagent task)"),
-                    status="completed" if isinstance(out_val, str) and out_val else "interrupted",
+                    status=cast(Literal["completed", "failed", "killed", "interrupted"], meta.get("status", "interrupted")),
                     final_output=str(out_val) if isinstance(out_val, str) and out_val else "(no assistant output recorded)",
                     timestamp=str(meta["timestamp"]) if isinstance(meta.get("timestamp"), str) else None,
                     completed_at=str(meta["completed_at"]) if isinstance(meta.get("completed_at"), str) else None,
