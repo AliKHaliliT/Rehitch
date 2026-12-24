@@ -11,7 +11,7 @@ from hypothesis import strategies as st
 from rehitch.adapters.bundles import ZipBundleArchiveStore
 from rehitch.adapters.filesystem import FileTransactionJournal
 from rehitch.core.config import RehitchConfig
-from rehitch.domain.exceptions import CorruptSessionError, TargetConflictError
+from rehitch.domain.exceptions import CorruptSessionError, RehitchError, TargetConflictError
 from rehitch.domain.schemas.bundles import (
     CANONICAL_ENTRY_NAME,
     MANIFEST_ENTRY_NAME,
@@ -281,6 +281,26 @@ def test_zip_bundle_store_rejects_tampered_sha256_missing_or_extra_entries(tmp_p
         zout.writestr("native/extra.txt", b"surprise")
     with pytest.raises(CorruptSessionError, match="disagree with manifest"):
         store.read_bundle(str(smuggled))
+
+
+@pytest.mark.parametrize(("count", "size"), [(1, 8_192), (10_000, 0)], ids=["too large", "too many files"])
+def test_export_never_writes_a_bundle_that_an_import_refuses(tmp_path: Path, count: int, size: int) -> None:
+    session = _sample_session()
+    package = _package_with_plan(session, "native/claude/plans/plan.md", "plan.md")
+    data = b"x" * size
+    extra = tuple(
+        NativePayloadFile(arcname=f"native/claude/plans/{n}.md", role="artifact", sidecar_kind="plan", relpath=f"{n}.md", data=data)
+        for n in range(count)
+    )
+    crowded = package.model_copy(update={"files": (*package.files, *extra)})
+    path = tmp_path / "crowded.rehitch"
+    journal = FileTransactionJournal(tmp_path)
+    small = ZipBundleArchiveStore(RehitchConfig(max_source_bytes=4_096))
+    with pytest.raises(RehitchError, match="--canonical-only"):
+        small.write_bundle(str(path), _build_manifest(session, crowded), session, crowded, journal)
+    assert not path.exists()
+    small.write_bundle(str(path), _build_manifest(session, package), session, package, journal)
+    assert small.read_manifest(str(path)).includes_native is True
 
 
 def _write_travelled_bundle(tmp_path: Path) -> Path:

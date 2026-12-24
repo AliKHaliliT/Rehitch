@@ -9,7 +9,7 @@ from pydantic import ValidationError
 
 from rehitch.adapters.filesystem import is_safe_relpath, read_bounded_bytes
 from rehitch.core.config import RehitchConfig
-from rehitch.domain.exceptions import CorruptSessionError
+from rehitch.domain.exceptions import CorruptSessionError, RehitchError
 from rehitch.domain.interfaces import IBundleArchiveStore, ITransactionJournal
 from rehitch.domain.schemas.bundles import (
     CANONICAL_ENTRY_NAME,
@@ -297,12 +297,24 @@ class ZipBundleArchiveStore(IBundleArchiveStore):
             for arcname in sorted(payload_map.keys()):
                 _write_deterministic_entry(zf, arcname, payload_map[arcname])
         archive_bytes = buf.getvalue()
+        self._refuse_what_an_import_refuses(archive_bytes)
 
         if overwrite:
             journal.replace_bytes_with_backup(path, archive_bytes)
         else:
             journal.write_bytes_exclusive(path, archive_bytes)
         return len(archive_bytes), sha256(archive_bytes).hexdigest()
+
+    def _refuse_what_an_import_refuses(self, archive_bytes: bytes) -> None:
+        # Told now, the user still has the session at hand. An import would say it on the other machine.
+        try:
+            with zipfile.ZipFile(io.BytesIO(archive_bytes)) as zf:
+                _parse_manifest_from_zip(zf, _validate_archive_structure(zf, self._max_total_bytes))
+        except CorruptSessionError as exc:
+            raise RehitchError(
+                f"No import would accept this bundle. {exc} Export with --canonical-only to leave the original files "
+                "out, or raise --max-source-bytes here and for the import."
+            ) from exc
 
     def _open_verified_zip(self, path: str) -> tuple[bytes, zipfile.ZipFile, dict[str, zipfile.ZipInfo]]:
         raw_bytes, _ = read_bounded_bytes(
