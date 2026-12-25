@@ -28,8 +28,11 @@ class _OpenCodeStore(IOpenCodeCliBridge):
 
     # The import and delete rules of OpenCode 2.6.7, taken from packages/core/src/session/transfer.ts and session.ts.
 
-    def __init__(self, version: str | None = "opencode v2.6.7", fails_at: int | None = None) -> None:
+    def __init__(
+        self, version: str | None = "opencode v2.6.7", fails_at: int | None = None, db_path: Path | None = None
+    ) -> None:
         self.sessions: dict[str, Session] = {}
+        self._db_path = db_path
         self._version = version
         self._fails_at = fails_at
 
@@ -49,6 +52,26 @@ class _OpenCodeStore(IOpenCodeCliBridge):
         assert info.get("parentID") is None or info["parentID"] in self.sessions
         settled = [msg for msg in messages if msg["type"] != "assistant" or msg["time"].get("completed")]
         self.sessions[info["id"]] = {"info": {**info, "location": {"directory": directory}}, "messages": settled}
+        if self._db_path is not None:
+            self._store(self._db_path, info, directory, settled)
+
+    def _store(self, db_path: Path, info: Session, directory: str, messages: list[Session]) -> None:
+        with closing(sqlite3.connect(db_path)) as conn:
+            if conn.execute("SELECT 1 FROM sqlite_master").fetchone() is None:
+                tables = FAMILY.read_text(encoding="utf-8").partition("INSERT INTO")[0]
+                conn.executescript(tables)
+            conn.execute(
+                "INSERT INTO session_v2 (id, project_id, parent_id, slug, directory, title, version, time_created,"
+                " time_updated, time_idle, idle_outcome) VALUES (?, 'p', ?, 's', ?, ?, '2.6.7', 1, 2, 2, ?)",
+                (info["id"], info.get("parentID"), directory.replace("\\", "/"), info["title"], info.get("outcome")),
+            )
+            for seq, message in enumerate(messages, start=1):
+                data = json.dumps({key: value for key, value in message.items() if key not in {"id", "type"}})
+                conn.execute(
+                    "INSERT INTO session_message VALUES (?, ?, ?, ?, 1, 1, ?)",
+                    (message["id"], info["id"], message["type"], seq, data),
+                )
+            conn.commit()
 
     def export_bundle(self, session_id: str) -> str:
         return json.dumps(self.sessions[session_id])
@@ -140,6 +163,22 @@ def test_every_mention_of_a_child_session_names_its_new_id(tmp_path: Path) -> No
     assert f'sessionID="{child_id}"' in reported["text"]
     assert asked["text"] == f"Review {child_id} and this diagram."
     assert answered["content"][0]["text"] == f"The audit of {child_id} found a rounding error."
+
+
+def test_import_leaves_no_copy_behind_once_opencode_holds_the_family(tmp_path: Path) -> None:
+    root, bundle = tmp_path / "m2", _export_family(tmp_path)
+    engine = _engine(root, _OpenCodeStore(db_path=root / "opencode" / "opencode.db"))
+    imported = engine.import_bundle(str(bundle), cwd_override=_workspace(tmp_path))
+    assert imported.verification.verified is True
+    assert imported.target_path == f"{root / 'opencode' / 'opencode.db'}#{imported.target_session_id}"
+    assert list((root / "data" / "bundles").iterdir()) == []
+    moved = engine.transfer(imported.target_session_id, "opencode", cwd_override=_workspace(tmp_path))
+    assert moved.verification.verified is True
+    assert list((root / "data" / "bundles").iterdir()) == []
+    with closing(sqlite3.connect(root / "opencode" / "opencode.db")) as conn:
+        conn.execute("DELETE FROM session_v2")
+        conn.commit()
+    assert engine.list_sessions(harness="opencode", include_subagents=True) == ()
 
 
 def test_same_family_can_be_imported_twice_into_one_store(tmp_path: Path) -> None:

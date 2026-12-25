@@ -12,7 +12,7 @@ rehitch export <session-id> -o session.rehitch       # pack it for another machi
 rehitch import session.rehitch --cwd /path/to/repo   # and continue it there
 ```
 
-> **Tested so far:** Claude Code (`2.1.x`), Codex (`0.180.0`), and Antigravity (`1.5.x` and `1.6.2`) as installed on Windows, and all four with synthetic sessions on Linux, macOS, and Windows. An installed copy of OpenCode has not been tried yet.
+> **Tested so far:** Claude Code (`2.1.x`), Codex (`0.180.0`), Antigravity (`1.5.x` and `1.6.2`), and OpenCode (`2.6.7`) as installed on Windows, and all four with synthetic sessions on Linux, macOS, and Windows.
 
 [Getting Started](#getting-started) walks through setup and use, [What Carries Over](#what-carries-over-and-what-cannot) says what survives a move, and [Known Limitations](#known-limitations) says what does not work yet. The tool itself is [the rehitch package](arrows/rehitch/README.md), and the rest of this repository is the research it grew from. Built from [Quiver](https://github.com/AliKHaliliT/My-Styles/tree/main/Quiver), the host template of the My-Styles family. Cloud services and remote session stores are outside its scope.
 
@@ -99,7 +99,6 @@ Token counts are offline estimates. Text the model will see is scored with Byte-
 
 ### Known Limitations
 
-- **OpenCode is tested offline only.** What is read and written follows the source and the published schema of OpenCode `2.6.7`, but no installed copy has run it yet. Claude Code, Codex, and Antigravity have been checked as installed, and [the live validation suite](arrows/rehitch/docs/LIVE-VALIDATION.md) is ready for the fourth.
 - **Long compacted sessions go to Antigravity through Tier 2.** Its `step_type = 23` `CHECKPOINT` steps are read and written natively. Whether `agy` starts reading at a checkpoint that Rehitch wrote has not been measured, so the older part is archived to be safe.
 - **Sessions of the Antigravity desktop editor stay closed.** Its `.pb` files are encrypted on disk. Support covers the SQLite databases of the Antigravity command-line tool and the readable `transcript.jsonl` logs in its brain folder.
 - **Token counts are approximate.** Whole sessions of English, code, and JSON land within `-3.3%` to `+6.2%` of `o200k_base` and `cl100k_base` (see [0010. Estimate context tokens with a content-only offline heuristic](arrows/rehitch/docs/decisions/0010-estimate-tokens-with-content-only-offline-heuristic.md)). Other scripts vary more, and an attachment that is not an image counts as 512 tokens.

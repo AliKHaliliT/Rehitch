@@ -5,7 +5,11 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from rehitch.adapters.filesystem import is_safe_file_name, read_bounded_bytes, resolve_paths
-from rehitch.adapters.harnesses.opencode.adapter import _import_commands, _refuse_untested_version
+from rehitch.adapters.harnesses.opencode.adapter import (
+    _import_commands,
+    _locate_import,
+    _refuse_untested_version,
+)
 from rehitch.adapters.harnesses.opencode.cli_bridge import (
     IOpenCodeCliBridge,
     SubprocessOpenCodeBridge,
@@ -341,9 +345,12 @@ class OpenCodeNativePacker(INativeSessionPacker):
             ),
         )
 
+    def _effective_db(self) -> Path:
+        return self._db_path if self._db_path is not None else resolve_paths().opencode_db_path
+
     def _refuse_stored_session(self, session_id: str) -> None:
         # Rollback deletes the session by id, so an id the store already holds must never get that far.
-        db_path = self._db_path if self._db_path is not None else resolve_paths().opencode_db_path
+        db_path = self._effective_db()
         if not db_path.is_file():
             return
         try:
@@ -398,8 +405,8 @@ class OpenCodeNativePacker(INativeSessionPacker):
         Returns
         -------
         WrittenTarget
-            Written `.opencode.json` path, one such file per child session as sidecars, target session ID, and
-            exact OpenCode resume command.
+            Locator of the imported session in `opencode.db`, or the written `.opencode.json` file with one more
+            per child session where nothing was imported, target session ID, and exact OpenCode resume command.
 
 
         Raises
@@ -434,6 +441,7 @@ class OpenCodeNativePacker(INativeSessionPacker):
         for path, (_, payload) in zip(paths, family, strict=True):
             journal.write_bytes_exclusive(str(path), payload)
 
+        primary_path, sidecar_paths = str(bundle_path), tuple(str(path) for path in paths[1:])
         cli_version = self._cli_bridge.detect_version()
         if cli_version and options.output_bundle_path is None:
             _refuse_untested_version(cli_version, options.allow_untested_cli)
@@ -444,8 +452,8 @@ class OpenCodeNativePacker(INativeSessionPacker):
             self._register_cli_rollback(target_session_id, journal)
             for path in paths:
                 self._cli_bridge.import_bundle(path, effective_cwd)
-            for path, (session_id, _) in zip(paths, family, strict=True):
-                path.write_bytes(self._cli_bridge.export_bundle(session_id).encode("utf-8"))
+            staged = [(path, session_id) for path, (session_id, _) in zip(paths, family, strict=True)]
+            primary_path, sidecar_paths = _locate_import(self._effective_db(), self._cli_bridge, staged, self._config)
             resume_cmd = f"opencode -s {target_session_id}"
         else:
             resume_cmd = _import_commands(paths, effective_cwd, target_session_id)
@@ -453,8 +461,8 @@ class OpenCodeNativePacker(INativeSessionPacker):
         return WrittenTarget(
             target_harness="opencode",
             target_session_id=target_session_id,
-            primary_path=str(bundle_path),
-            sidecar_paths=tuple(str(path) for path in paths[1:]),
+            primary_path=primary_path,
+            sidecar_paths=sidecar_paths,
             resume_command=resume_cmd,
             renamed_ids=renamed,
         )

@@ -45,6 +45,31 @@ def _import_commands(bundle_paths: Sequence[Path], directory: str, session_id: s
     return " && ".join([*steps, f"opencode -s {session_id}"])
 
 
+def _locate_import(
+    db_path: Path,
+    bridge: IOpenCodeCliBridge,
+    staged: Sequence[tuple[Path, str]],
+    config: RehitchConfig,
+) -> tuple[str, tuple[str, ...]]:
+    paths, session_ids = [path for path, _ in staged], [session_id for _, session_id in staged]
+    try:
+        _, descendants = read_opencode_db_bundle(
+            db_path, session_ids[0], config.max_records, max_source_bytes=config.max_source_bytes
+        )
+        held = {session_ids[0], *(child_id for child_id, _ in descendants)}
+    except (CorruptSessionError, SessionNotFoundError):
+        held = set()
+    if held.issuperset(session_ids):
+        # A copy that stays behind would show a session the user has since deleted, with everything said in it.
+        for path in paths:
+            path.unlink()
+        return f"{db_path}#{session_ids[0]}", ()
+    # OpenCode keeps its database elsewhere, so what it holds is only seen through its export.
+    for path, session_id in staged:
+        path.write_bytes(bridge.export_bundle(session_id).encode("utf-8"))
+    return str(paths[0]), tuple(str(path) for path in paths[1:])
+
+
 def _refuse_untested_version(cli_version: str, allow_untested_cli: bool) -> None:
     if _SUPPORTED_VERSION_RE.search(cli_version) is None and not allow_untested_cli:
         raise UnsupportedVersionError(
@@ -446,7 +471,8 @@ class OpenCodeAdapter(IHarnessAdapter):
         Returns
         -------
         WrittenTarget
-            Primary verified file path and exact OpenCode resume command.
+            Locator of the imported session in `opencode.db`, or the bundle file where nothing was imported, and
+            the exact OpenCode resume command.
 
 
         Raises
@@ -470,14 +496,15 @@ class OpenCodeAdapter(IHarnessAdapter):
         )
         journal.write_bytes_exclusive(str(bundle_path), bundle_bytes)
 
+        primary_path = str(bundle_path)
         cli_version = self._cli_bridge.detect_version()
         if cli_version and options.output_bundle_path is None:
             _refuse_untested_version(cli_version, options.allow_untested_cli)
             # Registered first, because an import can store the session and still fail or time out.
             self._register_cli_rollback(target_session_id, journal)
             self._cli_bridge.import_bundle(bundle_path, effective_cwd)
-            exported_text = self._cli_bridge.export_bundle(target_session_id)
-            bundle_path.write_bytes(exported_text.encode("utf-8"))
+            staged = [(bundle_path, target_session_id)]
+            primary_path, _ = _locate_import(self._effective_db(), self._cli_bridge, staged, self._config)
             resume_cmd = f"opencode -s {target_session_id}"
         else:
             resume_cmd = _import_commands([bundle_path], effective_cwd, target_session_id)
@@ -485,7 +512,7 @@ class OpenCodeAdapter(IHarnessAdapter):
         return WrittenTarget(
             target_harness="opencode",
             target_session_id=target_session_id,
-            primary_path=str(bundle_path),
+            primary_path=primary_path,
             sidecar_paths=(),
             resume_command=resume_cmd,
         )
