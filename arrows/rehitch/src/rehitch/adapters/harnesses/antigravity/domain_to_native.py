@@ -41,6 +41,9 @@ STEP_GENERIC = 132
 STATUS_DONE = 3
 STATUS_ERROR = 4
 PROJECT_ID = "default-cli-project"
+# agy sends the prompts a checkpoint lists to the model, so hundreds of them must not outgrow the session itself.
+MAX_PROMPT_CHARS = 2_048
+MAX_CHECKPOINT_PROMPT_CHARS = 40_000
 CONVERSATION_DB_USER_VERSION = 1
 
 _DDL = """
@@ -364,9 +367,14 @@ class _AgyWriterState:
         ref = _step_reference_meta(self.trajectory_id, idx, self.target_session_id)
         ts_proto = build_timestamp_proto(ev.timestamp)
         meta = field_bytes(1, ts_proto) + field_bytes(8, ts_proto) + field_bytes(20, ref)
-        prompt_fields = b"".join(
-            field_bytes(30, field_text(1, prompt[:2_048])) for prompt in self.user_prompts
-        )
+        listed: list[str] = []
+        room = MAX_CHECKPOINT_PROMPT_CHARS
+        for prompt in reversed(self.user_prompts):
+            room -= len(prompt[:MAX_PROMPT_CHARS])
+            if room < 0:
+                break
+            listed.append(prompt[:MAX_PROMPT_CHARS])
+        prompt_fields = b"".join(field_bytes(30, field_text(1, prompt)) for prompt in reversed(listed))
         cp_payload = (
             field_text(5, body)
             + field_varint(12, idx)

@@ -41,7 +41,7 @@ _PROVENANCE_KINDS = (
     "memory_snapshot",
     "interrupted_turn",
 )
-_NATIVE_COMPACTION_REPLAY_TARGETS: frozenset[HarnessId] = frozenset({"claude", "opencode"})
+_NATIVE_COMPACTION_REPLAY_TARGETS: frozenset[HarnessId] = frozenset({"claude", "antigravity", "opencode"})
 _OMIT_REASONING_BY_DEFAULT_TARGETS: frozenset[HarnessId] = frozenset({"claude"})
 
 

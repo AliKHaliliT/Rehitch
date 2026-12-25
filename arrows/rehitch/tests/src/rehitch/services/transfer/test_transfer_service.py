@@ -27,6 +27,7 @@ from rehitch.domain.exceptions import (
 from rehitch.domain.interfaces import IHarnessAdapter, ITransactionJournal
 from rehitch.domain.schemas.events import (
     AssistantMessageEvent,
+    CompactionEvent,
     ReasoningSummaryEvent,
     TimelineEvent,
     ToolExchangeEvent,
@@ -899,3 +900,34 @@ def test_claude_target_omits_reasoning_summaries_by_default_and_honors_overrides
     assert "Checking Antigravity thinking trace." not in Path(codex_omitted.target_path).read_text(encoding="utf-8")
 
 
+@pytest.mark.parametrize(("target", "whole"), [("claude", True), ("antigravity", True), ("opencode", True), ("codex", False)])
+def test_long_compacted_session_moves_whole_into_a_harness_that_reads_from_its_latest_compaction(
+    tmp_path: Path, target: HarnessId, whole: bool
+) -> None:
+    adapters, _, archives = _seed_four_harness_env(tmp_path)
+    service = TransferService(
+        adapters=adapters, config=RehitchConfig(), journal_factory=lambda: FileTransactionJournal(archives)
+    )
+    ref = ProvenanceRef(source_harness="claude", source_session_id="long", record_index=0)
+    events: list[TimelineEvent] = []
+    for turn in range(2):
+        events.append(UserMessageEvent(text=f"Question {turn}", turn_index=turn, provenance=ref))
+        events.append(AssistantMessageEvent(text=f"Answer {turn}. " + "history " * 3_000, turn_index=turn, provenance=ref))
+        events.append(CompactionEvent(summary_text=f"Summary {turn}", auto=True, turn_index=turn, provenance=ref))
+    events.append(UserMessageEvent(text="Last question", turn_index=2, provenance=ref))
+    events.append(AssistantMessageEvent(text="Last answer", turn_index=2, provenance=ref))
+    session = CanonicalSession(
+        session_id="long",
+        source_harness="claude",
+        source_path="/workspace/long.jsonl",
+        source_sha256="a" * 64,
+        cwd=str(tmp_path),
+        events=tuple(events),
+        raw_record_count=len(events),
+    )
+    outcome = service.transfer_loaded_session(session, TransferOptions(target_harness=target, max_tokens=2_000))
+    assert outcome.verification.verified is True
+    assert (outcome.archive_path is None) is whole
+    moved = adapters[target].read_session(outcome.target_path).events
+    assert any(isinstance(ev, AssistantMessageEvent) and ev.text.startswith("Answer 1") for ev in moved) is whole
+    assert sum(isinstance(ev, CompactionEvent) for ev in moved) == (2 if whole else 1)

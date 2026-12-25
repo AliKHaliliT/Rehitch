@@ -78,8 +78,8 @@ What happens next depends on the latest compaction, the summary a harness writes
 | Case | When it applies | What the target receives | Archive |
 | --- | --- | --- | --- |
 | Fits | The whole session is within budget | Everything, compactions included | No |
-| Tier 1, native replay (Claude Code, OpenCode) | The whole session is too long, even past 1M tokens, while the part since the latest compaction fits | Everything, because these two harnesses read from their latest compaction on | No |
-| Tier 2, older part archived (Codex, Antigravity) | The same, and the first turn, pinned memories and artifacts, and latest compaction summary fit as well | The first turn, pinned memories and artifacts, the source's own compaction summary with the archive's path, and every turn since | Yes |
+| Tier 1, native replay (Claude Code, Antigravity, OpenCode) | The whole session is too long, even past 1M tokens, while the part since the latest compaction fits | Everything, because these three harnesses read from their latest compaction on | No |
+| Tier 2, older part archived (Codex) | The same, and the first turn, pinned memories and artifacts, and latest compaction summary fit as well | The first turn, pinned memories and artifacts, the source's own compaction summary with the archive's path, and every turn since | Yes |
 | Tier 3, active part too long | The turns since the latest compaction, or a session never compacted, exceed the budget | The first turn, pinned memories, the latest artifact of each kind, state switches, a summary naming the archive and holding any earlier compaction summary, and the newest turns up to 65% of the budget | Yes |
 | One oversized turn | What remains still exceeds the budget because of one tool output or message | The same, with the middle of that text cut out | Yes |
 
@@ -101,7 +101,6 @@ Token counts are offline estimates. Text the model will see is scored with Byte-
 
 ### Known Limitations
 
-- **Long compacted sessions go to Antigravity through Tier 2.** Its `step_type = 23` `CHECKPOINT` steps are read and written natively. Whether `agy` starts reading at a checkpoint that `rehitch` wrote has not been measured, so the older part is archived to be safe.
 - **Sessions of the Antigravity desktop editor stay closed.** Its `.pb` files are encrypted on disk. Support covers the SQLite databases of the Antigravity command-line tool and the readable `transcript.jsonl` logs in its brain folder.
 - **Token counts are approximate.** Whole sessions of English, code, and JSON land within `-3.3%` to `+6.2%` of `o200k_base` and `cl100k_base` (see [0010. Estimate context tokens with a content-only offline heuristic](docs/decisions/0010-estimate-tokens-with-content-only-offline-heuristic.md)). Other scripts vary more, and an attachment that is not an image counts as 512 tokens.
 - **There is no cloud sync, by design.** Still open are a compact handoff for moves to a stronger model, sending a bundle directly over SSH, branching from a chosen turn, incremental handoffs, an MCP server, ATIF export, and automatic redaction of secrets.

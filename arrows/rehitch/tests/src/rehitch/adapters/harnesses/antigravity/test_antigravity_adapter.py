@@ -9,6 +9,7 @@ import pytest
 from rehitch.adapters.filesystem import FileTransactionJournal, path_to_file_uri
 from rehitch.adapters.harnesses.antigravity import AntigravityAdapter
 from rehitch.adapters.harnesses.antigravity.proto_wire import (
+    all_bytes,
     WIRE_32BIT,
     WIRE_64BIT,
     decode_fields,
@@ -28,14 +29,17 @@ from rehitch.domain.interfaces import IHarnessAdapter
 from rehitch.domain.schemas.artifacts import ArtifactSnapshotEvent
 from rehitch.domain.schemas.events import (
     AssistantMessageEvent,
+    CompactionEvent,
     ReasoningSummaryEvent,
     SubagentRunEvent,
+    TimelineEvent,
     ToolExchangeEvent,
     UserMessageEvent,
 )
 from rehitch.domain.schemas.memories import MemorySnapshotEvent
-from rehitch.domain.schemas.provenance import HarnessId
+from rehitch.domain.schemas.provenance import HarnessId, OriginStamp, ProvenanceRef
 from rehitch.domain.schemas.transfers import TransferOptions
+from rehitch.domain.schemas.sessions import CanonicalSession
 from rehitch.services.transfer import TransferService
 
 FIXTURES_ROOT = Path(__file__).resolve().parents[5] / "fixtures"
@@ -965,6 +969,40 @@ def test_plan_is_read_from_the_folder_of_agy_before_that_of_the_editor(tmp_path:
         events = adapter.read_session(str(db_path)).events
         plans.append([ev.content for ev in events if isinstance(ev, ArtifactSnapshotEvent) and ev.artifact_kind == "plan"])
     assert plans == [["Plan of the editor"], ["Plan of agy"]]
+
+
+def test_checkpoint_lists_the_newest_prompts_within_a_fixed_size(tmp_path: Path) -> None:
+    ref = ProvenanceRef(source_harness="claude", source_session_id="many", record_index=0)
+    events: list[TimelineEvent] = []
+    for turn in range(200):
+        events.append(UserMessageEvent(text=f"Prompt {turn} " + "x" * 5_000, turn_index=turn, provenance=ref))
+        events.append(AssistantMessageEvent(text="Done.", turn_index=turn, provenance=ref))
+    events.append(CompactionEvent(summary_text="Summary", auto=True, turn_index=199, provenance=ref))
+    session = CanonicalSession(
+        session_id="many",
+        source_harness="claude",
+        source_path="/workspace/many.jsonl",
+        source_sha256="a" * 64,
+        events=tuple(events),
+        raw_record_count=len(events),
+    )
+    origin = OriginStamp(
+        source_harness="claude",
+        source_session_id="many",
+        source_path="/workspace/many.jsonl",
+        transferred_at="2026-12-25T10:00:00.000Z",
+    )
+    adapter = AntigravityAdapter(tmp_path / "cli", tmp_path / "app", cli_version_probe=lambda: "1.6.2")
+    journal = FileTransactionJournal(tmp_path / "archives")
+    written = adapter.write_session(session, origin, TransferOptions(target_harness="antigravity"), journal)
+    journal.commit()
+    with closing(sqlite3.connect(written.primary_path)) as conn:
+        (payload,) = conn.execute("SELECT step_payload FROM steps WHERE step_type = 23").fetchone()
+    checkpoint = first_bytes(decode_fields(payload), 30)
+    assert checkpoint is not None
+    prompts = [first_text(decode_fields(raw), 1) or "" for raw in all_bytes(decode_fields(checkpoint), 30)]
+    assert [prompt.split()[1] for prompt in prompts] == [str(turn) for turn in range(181, 200)]
+    assert sum(map(len, prompts)) <= 40_000
 
 
 def test_antigravity_1_5_31_field14_opaque_signature_is_stripped_and_counted(tmp_path: Path) -> None:
