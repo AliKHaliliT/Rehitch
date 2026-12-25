@@ -247,6 +247,11 @@ def install_antigravity_database(
     meta_blob: bytes = b"",
     created_timestamp: str | None = None,
     git_branch: str | None = None,
+    parent_conversation_id: str = "",
+    nesting_depth: int = 0,
+    agent_name: str = "",
+    status: str = SUMMARY_STATUS_IDLE,
+    killed: bool = False,
 ) -> tuple[str, list[str]]:
 
     """
@@ -284,6 +289,16 @@ def install_antigravity_database(
         Optional session creation timestamp encoded in `raw_summary` field 7.
     git_branch : str | None
         Optional active git branch name encoded in `raw_summary` field 9.
+    parent_conversation_id : str
+        Conversation that started this one, empty for a session of its own.
+    nesting_depth : int
+        Distance from the session at the top, `0` for a session of its own.
+    agent_name : str
+        Name of the agent that ran a child conversation.
+    status : str
+        Run status recorded in the summary row.
+    killed : bool
+        Whether the run of a child conversation was killed.
 
 
     Returns
@@ -332,16 +347,16 @@ def install_antigravity_database(
         "step_count": step_count,
         "last_modified_time": formatted_ts,
         "workspace_uris": workspace_json,
-        "status": SUMMARY_STATUS_IDLE,
+        "status": status,
         "source": "",
         "project_id": PROJECT_ID,
-        "agent_name": "",
-        "parent_conversation_id": "",
-        "nesting_depth": 0,
+        "agent_name": agent_name,
+        "parent_conversation_id": parent_conversation_id,
+        "nesting_depth": nesting_depth,
         "battle_id": "",
         "winning_conversation_id": "",
         "not_fully_idle": 0,
-        "killed": 0,
+        "killed": int(killed),
         "last_user_input_time": formatted_ts,
         "last_user_input_step_index": last_user_input_idx,
         "app_data_dir": "antigravity-cli",
@@ -351,6 +366,13 @@ def install_antigravity_database(
 
     conv_path = antigravity_cli_home / "conversations" / f"{target_session_id}.db"
     journal.write_bytes_exclusive(str(conv_path), db_bytes)
+
+    def _remove_wal_files() -> None:
+        # Reading the new database back creates them, and the journal only knows the database.
+        for suffix in ("-wal", "-shm"):
+            conv_path.with_name(conv_path.name + suffix).unlink(missing_ok=True)
+
+    journal.register_cleanup(_remove_wal_files)
     sidecars: list[str] = []
 
     if summary_db.exists():

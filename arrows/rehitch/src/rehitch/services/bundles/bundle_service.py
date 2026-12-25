@@ -52,7 +52,7 @@ from rehitch.domain.schemas.transfers import (
     TransformationCounts,
     VerificationReport,
 )
-from rehitch.services.bundles.session_ids import choose_target_session_id
+from rehitch.services.bundles.session_ids import choose_target_session_id, rename_session_ids
 from rehitch.services.formatting import extract_embedded_rehitch_items
 from rehitch.services.normalization import estimate_event_tokens, normalize_turn_boundary
 from rehitch.services.transfer import TransferService
@@ -85,6 +85,20 @@ def _clean_texts(events: tuple[TimelineEvent, ...], *, is_user: bool) -> list[st
             _, _, cleaned = extract_embedded_rehitch_items(ev.text)
             texts.append(cleaned)
     return texts
+
+
+def _describe_runs(events: tuple[TimelineEvent, ...], renamed: Mapping[str, str]) -> list[tuple[object, ...]]:
+    # A preview of a step is cut off, so an ID at its end cannot be told from another. The tool and its outcome can.
+    return sorted(
+        (
+            rename_session_ids(ev.prompt, renamed),
+            ev.status,
+            rename_session_ids(ev.final_output, renamed),
+            tuple((step.tool_name, step.is_error) for step in ev.tool_steps),
+        )
+        for ev in events
+        if isinstance(ev, SubagentRunEvent)
+    )
 
 
 def _count_session_events(
@@ -202,6 +216,7 @@ def verify_native_round_trip(
     target_session_id: str,
     effective_cwd: str,
     workspace_resolver: IWorkspaceResolver,
+    renamed_ids: Mapping[str, str] | None = None,
 ) -> VerificationReport:
 
     """
@@ -223,6 +238,9 @@ def verify_native_round_trip(
         Local workspace path bound during import.
     workspace_resolver : IWorkspaceResolver
         Port comparing normalized workspace paths across OS conventions.
+    renamed_ids : Mapping[str, str] | None
+        New ID by old ID where the import renamed a session together with its child sessions. Their runs are
+        then compared one by one as well.
 
 
     Returns
@@ -237,9 +255,10 @@ def verify_native_round_trip(
 
     """
 
-    exp_users = _clean_texts(expected.events, is_user=True)
+    renamed = renamed_ids or {}
+    exp_users = [rename_session_ids(text, renamed) for text in _clean_texts(expected.events, is_user=True)]
     act_users = _clean_texts(actual.events, is_user=True)
-    exp_assistants = _clean_texts(expected.events, is_user=False)
+    exp_assistants = [rename_session_ids(text, renamed) for text in _clean_texts(expected.events, is_user=False)]
     act_assistants = _clean_texts(actual.events, is_user=False)
     exp_tools = sum(1 for ev in expected.events if isinstance(ev, ToolExchangeEvent))
     act_tools = sum(1 for ev in actual.events if isinstance(ev, ToolExchangeEvent))
@@ -267,6 +286,8 @@ def verify_native_round_trip(
         warnings.append(
             f"[{target_harness}] Subagent run count mismatch ({exp_subagents} vs {act_subagents})."
         )
+    elif renamed and _describe_runs(expected.events, renamed) != _describe_runs(actual.events, {}):
+        warnings.append(f"[{target_harness}] A subagent run reads back with another prompt, status, step, or answer.")
     if actual.session_id != target_session_id:
         warnings.append(
             f"[{target_harness}] Session ID mismatch after native import ({actual.session_id!r} vs {target_session_id!r})."
@@ -697,6 +718,7 @@ class BundleService:
                 written.target_session_id,
                 effective_cwd,
                 self._workspace_resolver,
+                written.renamed_ids,
             )
             if not report.verified:
                 raise VerificationFailedError(

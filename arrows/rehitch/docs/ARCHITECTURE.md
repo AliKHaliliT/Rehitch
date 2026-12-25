@@ -72,7 +72,7 @@ rehitch/
 │       │   └── transfer/       # Atomic transfer pipeline and read-back parity verifier
 │       │
 │       ├── adapters/           # Concrete IO and harness implementations
-│       │   ├── bundles/        # Verified ZIP archive store, git/workspace resolver, and 4 native packers
+│       │   ├── bundles/        # Verified ZIP archive store, git/workspace resolver, 4 native packers, and the child conversations of an Antigravity session
 │       │   ├── catalog/        # Incremental SQLite metadata store without message bodies
 │       │   ├── filesystem/     # 3-OS path resolution, safe file names, paths mentioned in notes, managed sections of memory files, program lookup, atomic transaction journal, bounded JSONL IO
 │       │   ├── harnesses/

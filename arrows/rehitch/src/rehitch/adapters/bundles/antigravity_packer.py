@@ -7,6 +7,15 @@ from collections.abc import Callable, Mapping
 from contextlib import closing
 from pathlib import Path
 
+from rehitch.adapters.bundles.antigravity_family import (
+    BundledChild,
+    find_descendants,
+    is_replaceable_id,
+    name_family_anew,
+    pack_child,
+    read_children,
+    rename_ids_in_database,
+)
 from rehitch.adapters.filesystem import (
     is_safe_file_name,
     is_safe_relpath,
@@ -37,6 +46,8 @@ from rehitch.adapters.harnesses.antigravity.domain_to_native import (
 from rehitch.adapters.harnesses.antigravity.native_to_domain import (
     CHILD_CONVERSATION_RECORD,
     _copy_sqlite_snapshot,
+    _decode_trajectory_git_branch,
+    _decode_trajectory_metadata,
     _open_sqlite_snapshot,
 )
 from rehitch.adapters.harnesses.antigravity.proto_wire import (
@@ -65,11 +76,13 @@ from rehitch.domain.schemas.provenance import HarnessId
 from rehitch.domain.schemas.sessions import CanonicalSession
 from rehitch.domain.schemas.text import replace_lone_surrogate_escapes
 from rehitch.domain.schemas.transfers import WrittenTarget
-from rehitch.services.bundles import choose_target_session_id
+from rehitch.services.bundles import choose_target_session_id, rename_session_ids
 
 _MAX_BRAIN_FILE_BYTES = 16_777_216
 # SQLite writes these words itself, so the text of every plain table and index in a schema starts with them.
 _PLAIN_STATEMENTS = ("CREATE TABLE ", "CREATE INDEX ", "CREATE UNIQUE INDEX ")
+# A transfer writes a memory into the transcript behind this tag.
+_MEMORY_BLOCK = b'kind="memory_snapshot"'
 
 logger = get_package_logger("adapters.bundles")
 
@@ -224,6 +237,8 @@ def _rewrite_antigravity_db(
     effective_cwd: str,
     git_branch: str | None,
     created_ts: str | None,
+    renamed_ids: Mapping[str, str],
+    max_bytes: int,
 ) -> tuple[bytes, bytes, int, int]:
     ws_uri = path_to_file_uri(effective_cwd)
     with tempfile.TemporaryDirectory(prefix="rehitch-agy-unpack-") as tmp_dir:
@@ -240,6 +255,7 @@ def _rewrite_antigravity_db(
             with closing(_open_sqlite_snapshot(work_db)) as conn:
                 conn.execute(f"PRAGMA user_version = {CONVERSATION_DB_USER_VERSION}")
                 conn.execute("PRAGMA journal_mode = WAL")
+                rename_ids_in_database(conn, renamed_ids, max_bytes)
                 first_row = conn.execute(
                     "SELECT trajectory_id, cascade_id, trajectory_type, source FROM trajectory_meta"
                 ).fetchone()
@@ -292,6 +308,10 @@ def _parse_summary_meta_file(package: NativeSessionPackage) -> Mapping[str, obje
         return loaded if isinstance(loaded, Mapping) else {}
     except (UnicodeDecodeError, json.JSONDecodeError):
         return {}
+
+
+def _refused_child(session_id: str, child_id: str, why: object) -> None:
+    logger.warning("Exporting %s without its native files, because its child %s cannot travel. %s", session_id, child_id, why)
 
 
 class AntigravityNativePacker(INativeSessionPacker):
@@ -389,6 +409,63 @@ class AntigravityNativePacker(INativeSessionPacker):
             return self._version_probe()
         return _probe_agy_binary()
 
+    def _brain_files(self, session_id: str, max_bytes: int, include_memories: bool) -> list[NativePayloadFile]:
+        found = _collect_brain_files(self._app_home, session_id, max_bytes)
+        return [item for item in found if include_memories or item.relpath != IMPORTED_MEMORIES_FILE]
+
+    def _snapshot_child(
+        self, child_id: str, max_bytes: int, include_memories: bool
+    ) -> tuple[bytes, str | None, str | None]:
+        if not is_replaceable_id(child_id):
+            raise CorruptSessionError("Its ID is not in the form Antigravity gives its own.")
+        db_path = self._cli_home / "conversations" / f"{child_id}.db"
+        tmp_dir, snapshot_path, _ = _copy_sqlite_snapshot(db_path, max_bytes)
+        try:
+            db_bytes = snapshot_path.read_bytes()
+            # A trial run of the import, since a child that it refuses would stop the whole session there.
+            _rewrite_antigravity_db(db_bytes, child_id, child_id, str(db_path.parent), None, None, {}, max_bytes)
+            with closing(_open_sqlite_snapshot(snapshot_path)) as conn:
+                row = conn.execute("SELECT data FROM trajectory_metadata_blob WHERE id = 'main'").fetchone()
+                told = conn.execute("SELECT 1 FROM steps WHERE instr(step_payload, ?)", (_MEMORY_BLOCK,)).fetchone()
+        except sqlite3.Error as exc:
+            raise CorruptSessionError(f"Its database cannot be read ({type(exc).__name__}).") from exc
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+        if told and not include_memories:
+            raise CorruptSessionError("A transfer put memories into its transcript, and this export leaves memories out.")
+        blob = row[0] if row is not None else None
+        return db_bytes, _decode_trajectory_metadata(blob)[1], _decode_trajectory_git_branch(blob)
+
+    def _pack_children(
+        self, session: CanonicalSession, max_db_bytes: int, max_brain_bytes: int, include_memories: bool
+    ) -> list[NativePayloadFile] | None:
+        family = find_descendants(self._cli_home, session.session_id)
+        shown = {
+            ev.subagent_id
+            for ev in session.events
+            if isinstance(ev, SubagentRunEvent)
+            and ev.provenance.native_record_type == CHILD_CONVERSATION_RECORD
+            and ev.provenance.source_session_id == session.session_id
+        }
+        started = {child.conversation_id for child in family if child.parent_conversation_id == session.session_id}
+        if shown != started or (family and not is_replaceable_id(session.session_id)):
+            # An import compares the runs with those of the neutral copy, so both have to name the same ones.
+            _refused_child(session.session_id, min(shown ^ started, default="(all)"), "Its summary does not match the session.")
+            return None
+        files: list[NativePayloadFile] = []
+        for number, child in enumerate(family, start=1):
+            child_id = child.conversation_id
+            try:
+                db_bytes, created, branch = self._snapshot_child(child_id, max_db_bytes, include_memories)
+            except CorruptSessionError as exc:
+                _refused_child(session.session_id, child_id, exc)
+                return None
+            brain_files = self._brain_files(child_id, max_brain_bytes, include_memories)
+            max_db_bytes -= len(db_bytes)
+            max_brain_bytes -= sum(len(item.data) for item in brain_files)
+            files.extend(pack_child(number, child, created, branch, db_bytes, brain_files))
+        return files
+
     def pack_native(
         self,
         source_path: str,
@@ -416,8 +493,8 @@ class AntigravityNativePacker(INativeSessionPacker):
         Returns
         -------
         package : NativeSessionPackage | None
-            Captured native Antigravity package, or `None` when source is not a CLI `.db`, has
-            child conversations, or is a database that an import refuses.
+            Captured native Antigravity package with every descendant conversation, or `None` when source
+            is not a CLI `.db`, or it or a descendant has a database that an import refuses.
 
 
         Raises
@@ -428,14 +505,6 @@ class AntigravityNativePacker(INativeSessionPacker):
 
         db_path = Path(source_path)
         if db_path.suffix != ".db":
-            return None
-        if any(
-            isinstance(ev, SubagentRunEvent)
-            and ev.provenance.native_record_type == CHILD_CONVERSATION_RECORD
-            and ev.provenance.source_session_id == session.session_id
-            for ev in session.events
-        ):
-            # A child is a conversation of its own, and a native import that restores only its parent fails its read-back.
             return None
         tmp_dir, snapshot_path, _ = _copy_sqlite_snapshot(db_path, self._config.max_source_bytes)
         try:
@@ -464,8 +533,17 @@ class AntigravityNativePacker(INativeSessionPacker):
                 data=json.dumps(summary_meta, ensure_ascii=False, indent=2).encode("utf-8"),
             ),
         ]
-        brain_files = _collect_brain_files(self._app_home, session.session_id, self._config.max_source_bytes)
-        files.extend(item for item in brain_files if include_memories or item.relpath != IMPORTED_MEMORIES_FILE)
+        brain_files = self._brain_files(session.session_id, self._config.max_source_bytes, include_memories)
+        files.extend(brain_files)
+        children = self._pack_children(
+            session,
+            self._config.max_source_bytes - len(db_bytes),
+            self._config.max_source_bytes - sum(len(item.data) for item in brain_files),
+            include_memories,
+        )
+        if children is None:
+            return None
+        files.extend(children)
         return NativeSessionPackage(
             harness="antigravity",
             session_id=session.session_id,
@@ -481,6 +559,58 @@ class AntigravityNativePacker(INativeSessionPacker):
                 f"Antigravity already holds session '{session_id}'; re-run without --preserve-id to import a copy."
             )
 
+    def _install_child(
+        self,
+        child: BundledChild,
+        renamed_ids: Mapping[str, str],
+        effective_cwd: str,
+        journal: ITransactionJournal,
+    ) -> list[str]:
+        new_id = renamed_ids[child.summary.conversation_id]
+        trajectory_id = str(uuid.uuid4())
+        created_ts = child.created_time or None
+        git_branch = child.git_branch or None
+        db_bytes, meta_blob, step_count, last_user_idx = _rewrite_antigravity_db(
+            child.database,
+            target_session_id=new_id,
+            target_trajectory_id=trajectory_id,
+            effective_cwd=effective_cwd,
+            git_branch=git_branch,
+            created_ts=created_ts,
+            renamed_ids=renamed_ids,
+            max_bytes=self._config.max_source_bytes,
+        )
+        written: list[str] = []
+        for item in child.brain_files:
+            if not item.relpath or not is_safe_relpath(item.relpath):
+                raise CorruptSessionError(f"Unsafe Antigravity brain path in bundle: {item.relpath!r}")
+            dest = self._app_home / "brain" / new_id / item.relpath
+            journal.write_bytes_exclusive(str(dest), item.data)
+            written.append(str(dest))
+        # The run in the parent falls back on title and preview, so neither gets a stand-in here.
+        db_path, _ = install_antigravity_database(
+            antigravity_cli_home=self._cli_home,
+            target_session_id=new_id,
+            db_bytes=db_bytes,
+            title=rename_session_ids(child.summary.title, renamed_ids),
+            preview=rename_session_ids(child.summary.preview, renamed_ids),
+            step_count=step_count,
+            last_user_input_idx=last_user_idx,
+            effective_cwd=effective_cwd,
+            timestamp=child.summary.last_modified_time or created_ts,
+            journal=journal,
+            trajectory_id=trajectory_id,
+            meta_blob=meta_blob,
+            created_timestamp=created_ts,
+            git_branch=git_branch,
+            parent_conversation_id=renamed_ids[child.summary.parent_conversation_id],
+            nesting_depth=child.nesting_depth,
+            agent_name=child.summary.agent_name,
+            status=child.summary.status,
+            killed=child.summary.killed,
+        )
+        return [db_path, *written]
+
     def unpack_native(
         self,
         package: NativeSessionPackage,
@@ -492,7 +622,7 @@ class AntigravityNativePacker(INativeSessionPacker):
 
         """
 
-        Install a native Antigravity `.db` with remapped workspace URI, WAL summary row, and brain files.
+        Install a native Antigravity `.db` with remapped workspace URI, WAL summary row, brain files, and children.
 
 
         Parameters
@@ -521,7 +651,8 @@ class AntigravityNativePacker(INativeSessionPacker):
             When a detected `agy` CLI version sits outside tested minor release families.
         CorruptSessionError
             When the bundled SQLite DB is missing, invalid, or more than plain tables and indexes, a
-            brain path is unsafe, or the session ID cannot be preserved.
+            brain path is unsafe, the session ID cannot be preserved, or a child conversation does not
+            descend from the session of the bundle.
 
         """
 
@@ -541,6 +672,8 @@ class AntigravityNativePacker(INativeSessionPacker):
         )
         if options.preserve_session_id:
             self._refuse_stored_session(target_session_id)
+        children = read_children(package.files, package.session_id)
+        renamed_ids = name_family_anew(children, package.session_id, target_session_id)
         target_trajectory_id = str(uuid.uuid4())
         meta_json = _parse_summary_meta_file(package)
         git_branch = (
@@ -576,6 +709,8 @@ class AntigravityNativePacker(INativeSessionPacker):
             effective_cwd=effective_cwd,
             git_branch=git_branch,
             created_ts=created_ts,
+            renamed_ids=renamed_ids,
+            max_bytes=self._config.max_source_bytes,
         )
 
         memories = (
@@ -625,10 +760,13 @@ class AntigravityNativePacker(INativeSessionPacker):
             created_timestamp=created_ts,
             git_branch=git_branch,
         )
+        for child in children:
+            sidecars.extend(self._install_child(child, renamed_ids, effective_cwd, journal))
         return WrittenTarget(
             target_harness="antigravity",
             target_session_id=target_session_id,
             primary_path=primary_path,
             sidecar_paths=(*db_sidecars, *sidecars),
             resume_command=f"agy --conversation {target_session_id}",
+            renamed_ids=renamed_ids,
         )

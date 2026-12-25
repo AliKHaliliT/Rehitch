@@ -22,6 +22,7 @@ from rehitch.adapters.bundles import (
     OpenCodeNativePacker,
     ZipBundleArchiveStore,
 )
+from rehitch.adapters.bundles.antigravity_family import rename_ids_in_database
 from rehitch.adapters.filesystem import FileTransactionJournal, claude_project_slug, resolve_paths
 from rehitch.adapters.harnesses.antigravity import AntigravityAdapter
 from rehitch.adapters.harnesses.antigravity.domain_to_native import build_antigravity_db_bytes
@@ -34,6 +35,7 @@ from rehitch.domain.exceptions import (
     RehitchError,
     TargetConflictError,
     UnsupportedVersionError,
+    VerificationFailedError,
 )
 from rehitch.domain.interfaces import INativeSessionPacker, ITransactionJournal
 from rehitch.domain.schemas.bundles import (
@@ -791,17 +793,326 @@ def test_subagent_file_no_bundle_can_name_leaves_the_bundle_importable(
     assert imported.counts.subagent_runs_inlined == 1
 
 
-def _seed_antigravity_parent_and_child(root: Path, engine: RehitchEngine, workspace: str) -> tuple[str, str]:
-    parent, child = (
-        engine.transfer(source_id, "antigravity", cwd_override=workspace).target_session_id
-        for source_id in (CLAUDE_ID, CODEX_ID)
-    )
-    with closing(sqlite3.connect(root / "gemini" / "antigravity-cli" / "conversation_summaries.db")) as conn:
-        conn.execute(
-            "UPDATE conversation_summaries SET parent_conversation_id = ? WHERE conversation_id = ?", (parent, child)
-        )
+FAMILY = ("parent", "child", "grandchild")
+FAMILY_STATUS = ("CASCADE_RUN_STATUS_IDLE", "CASCADE_RUN_STATUS_IDLE", "CASCADE_RUN_STATUS_KILLED")
+CHILD_DB = "native/antigravity/children/1/session.db"
+CHILD_META = "native/antigravity/children/1/summary.json"
+
+
+def _conversations(agy_cli: Path) -> dict[str, dict[str, Any]]:
+    with closing(sqlite3.connect(agy_cli / "conversation_summaries.db")) as conn:
+        conn.row_factory = sqlite3.Row
+        return {row["conversation_id"]: dict(row) for row in conn.execute("SELECT * FROM conversation_summaries")}
+
+
+def _step_values(database: Path) -> list[tuple[Any, ...]]:
+    with closing(sqlite3.connect(database)) as conn:
+        return conn.execute("SELECT idx, step_type, status, metadata, step_payload FROM steps ORDER BY idx").fetchall()
+
+
+def _seed_antigravity_family(tmp_path: Path) -> tuple[RehitchEngine, Path, Path, list[str]]:
+    engine, _, _, agy_cli, agy_app, data_dir = _build_machine_engine(tmp_path / "m1", seed_fixtures=True)
+    fixture = next(path for path in (data_dir / "bundles").iterdir() if OPENCODE_ID in path.read_text(encoding="utf-8"))
+    # Every conversation names all three. The stand-ins have the length of the IDs that take their place below.
+    stand_ins = [f"{number}" * 8 + "-0000-4000-8000-000000000000" for number in range(3)]
+    ids: list[str] = []
+    for name in FAMILY:
+        session = json.loads(fixture.read_text(encoding="utf-8"))
+        session["info"].update(id=f"ses_{name}", title=f"Title of {stand_ins[0]}")
+        session["messages"] = [
+            {"id": f"msg_{name}_1", "type": "user", "time": {"created": 1796637600000}, "text": f"{name}: {stand_ins}"},
+            *(entry for entry in session["messages"] if entry["type"] == "assistant"),
+            {
+                "id": f"msg_{name}_2",
+                "type": "assistant",
+                "time": {"created": 1796637650000, "completed": 1796637651000},
+                "content": [{"type": "text", "text": f"The {name} answers {stand_ins}"}],
+            },
+        ]
+        path = data_dir / "bundles" / f"ses_{name}.opencode.json"
+        path.write_text(json.dumps(session), encoding="utf-8")
+        ids.append(engine.transfer(str(path), "antigravity", cwd_override=_workspace(tmp_path)).target_session_id)
+        (agy_app / "brain" / ids[-1]).mkdir(parents=True, exist_ok=True)
+        (agy_app / "brain" / ids[-1] / "walkthrough.md").write_text(f"Done by the {name}.", encoding="utf-8")
+        (agy_app / "brain" / ids[-1] / "imported_memories.md").write_text(f"Secret of the {name}.", encoding="utf-8")
+
+    def _settle(value: Any) -> Any:
+        for stand_in, conversation_id in zip(stand_ins, ids, strict=True):
+            if isinstance(value, bytes):
+                value = value.replace(stand_in.encode(), conversation_id.encode())
+            elif isinstance(value, str):
+                value = value.replace(stand_in, conversation_id)
+        return value
+
+    for conversation_id in ids:
+        database = agy_cli / "conversations" / f"{conversation_id}.db"
+        settled = [(_settle(row[4]), row[0]) for row in _step_values(database)]
+        with closing(sqlite3.connect(database)) as conn:
+            conn.executemany("UPDATE steps SET step_payload = ? WHERE idx = ?", settled)
+            conn.commit()
+    with closing(sqlite3.connect(agy_cli / "conversation_summaries.db")) as conn:
+        for depth, conversation_id in enumerate(ids):
+            row = _conversations(agy_cli)[conversation_id]
+            conn.execute(
+                "UPDATE conversation_summaries SET title = ?, preview = ?, parent_conversation_id = ?, nesting_depth = ?, "
+                "agent_name = ?, status = ?, killed = ? WHERE conversation_id = ?",
+                (
+                    _settle(row["title"]),
+                    _settle(row["preview"]),
+                    ids[depth - 1] if depth else "",
+                    depth,
+                    f"agent-{depth}" if depth else "",
+                    FAMILY_STATUS[depth],
+                    depth == 2,
+                    conversation_id,
+                ),
+            )
+            conn.commit()
+    return engine, agy_cli, agy_app, ids
+
+
+def _runs(engine: RehitchEngine, session_id: str, bundle: Path) -> list[SubagentRunEvent]:
+    engine.export_session(session_id, str(bundle), source_harness="antigravity")
+    _, session, _ = ZipBundleArchiveStore().read_bundle(str(bundle))
+    return [ev for ev in session.events if isinstance(ev, SubagentRunEvent)]
+
+
+@pytest.mark.parametrize("preserve", [False, True])
+def test_antigravity_child_conversations_travel_as_conversations_of_their_own(tmp_path: Path, preserve: bool) -> None:
+    source, source_cli, _, old_ids = _seed_antigravity_family(tmp_path)
+    bundle = tmp_path / "family.rehitch"
+    (run,) = _runs(source, old_ids[0], bundle)
+    assert run.final_output.startswith("The child answers")
+    folder = tmp_path / "other"
+    folder.mkdir()
+    target, _, _, agy_cli, agy_app, _ = _build_machine_engine(tmp_path / "m2", seed_fixtures=False)
+    imported = target.import_bundle(str(bundle), cwd_override=str(folder), preserve_session_id=preserve)
+    assert (imported.applied_mode, imported.verification.actual_rehitch_events) == ("native", 1)
+
+    rows = _conversations(agy_cli)
+    by_agent = {row["agent_name"]: row for row in rows.values()}
+    new_ids = [by_agent[agent]["conversation_id"] for agent in ("", "agent-1", "agent-2")]
+    assert len(rows) == 3
+    assert new_ids[0] == imported.target_session_id
+    assert (new_ids[0] == old_ids[0]) is preserve
+    assert not set(new_ids[1:]) & set(old_ids)
+    assert [rows[one]["parent_conversation_id"] for one in new_ids] == ["", *new_ids[:2]]
+    assert [rows[one]["nesting_depth"] for one in new_ids] == [0, 1, 2]
+    assert [rows[one]["status"] for one in new_ids] == list(FAMILY_STATUS)
+    assert [rows[one]["killed"] for one in new_ids] == [0, 0, 1]
+
+    listed = {row.session_id: row for row in target.list_sessions(harness="antigravity", include_subagents=True)}
+    assert [listed[one].is_subagent for one in new_ids] == [False, True, True]
+    assert {Path(str(row.cwd)) for row in listed.values()} == {folder}
+    for name, old_id, new_id in zip(FAMILY, old_ids, new_ids, strict=True):
+        assert (agy_app / "brain" / new_id / "walkthrough.md").read_text(encoding="utf-8") == f"Done by the {name}."
+        before = _step_values(source_cli / "conversations" / f"{old_id}.db")
+        after = _step_values(agy_cli / "conversations" / f"{new_id}.db")
+        expected = [row[4] for row in before]
+        for old, new in zip(old_ids, new_ids, strict=True):
+            expected = [payload.replace(old.encode(), new.encode()) for payload in expected]
+        assert [row[4] for row in after] == expected
+        assert any(new_ids[2].encode() in payload for payload in expected)
+
+    (again,) = _runs(target, new_ids[0], tmp_path / "again.rehitch")
+    assert (again.subagent_id, again.status, again.role_or_name) == (new_ids[1], run.status, "agent-1")
+    assert again.tool_steps == run.tool_steps
+    assert new_ids[2] in again.final_output
+    assert not any(old in again.final_output + again.prompt for old in old_ids[1:])
+
+
+def test_antigravity_child_without_an_answer_is_restored_with_the_text_of_its_summary(tmp_path: Path) -> None:
+    source, agy_cli, _, ids = _seed_antigravity_family(tmp_path)
+    with closing(sqlite3.connect(agy_cli / "conversations" / f"{ids[1]}.db")) as conn:
+        conn.execute("DELETE FROM steps WHERE step_type != 14")
         conn.commit()
-    return parent, child
+    with closing(sqlite3.connect(agy_cli / "conversation_summaries.db")) as conn:
+        conn.execute("UPDATE conversation_summaries SET preview = ? WHERE conversation_id = ?", (f"See {ids[2]}.", ids[1]))
+        conn.commit()
+    bundle = tmp_path / "family.rehitch"
+    (run,) = _runs(source, ids[0], bundle)
+    assert run.final_output == f"See {ids[2]}."
+    target, *_ = _build_machine_engine(tmp_path / "m2", seed_fixtures=False)
+    imported = target.import_bundle(str(bundle), cwd_override=_workspace(tmp_path))
+    (again,) = _runs(target, imported.target_session_id, tmp_path / "again.rehitch")
+    assert re.fullmatch(r"See [0-9a-f-]{36}\.", again.final_output)
+    assert ids[2] not in again.final_output
+
+
+def test_antigravity_session_without_children_keeps_every_step_byte_for_byte(tmp_path: Path) -> None:
+    source, source_cli, _, ids = _seed_antigravity_family(tmp_path)
+    bundle = tmp_path / "alone.rehitch"
+    # The last of the family has no child, and its steps name all three conversations.
+    assert _runs(source, ids[2], bundle) == []
+    with zipfile.ZipFile(bundle) as archive:
+        assert not [name for name in archive.namelist() if "/children/" in name]
+    target, *_ = _build_machine_engine(tmp_path / "m2", seed_fixtures=False)
+    imported = target.import_bundle(str(bundle), cwd_override=_workspace(tmp_path))
+    assert imported.target_session_id != ids[2]
+    assert _step_values(Path(imported.target_path)) == _step_values(source_cli / "conversations" / f"{ids[2]}.db")
+
+
+def test_antigravity_export_without_memories_leaves_those_of_child_conversations_behind(tmp_path: Path) -> None:
+    source, _, _, ids = _seed_antigravity_family(tmp_path)
+    bundle = tmp_path / "family.rehitch"
+    exported = source.export_session(ids[0], str(bundle), source_harness="antigravity", include_memories=False)
+    assert exported.mode == "hybrid"
+    with zipfile.ZipFile(bundle) as archive:
+        assert not any(b"Secret of" in archive.read(name) for name in archive.namelist())
+        assert len([name for name in archive.namelist() if name.endswith("walkthrough.md")]) == 3
+
+
+def test_antigravity_child_that_holds_transferred_memories_keeps_the_native_files_home(tmp_path: Path) -> None:
+    source, agy_cli, _, ids = _seed_antigravity_family(tmp_path)
+    moved = source.transfer(CLAUDE_ID, "antigravity", cwd_override=_workspace(tmp_path)).target_session_id
+    with closing(sqlite3.connect(agy_cli / "conversation_summaries.db")) as conn:
+        conn.execute("UPDATE conversation_summaries SET parent_conversation_id = ? WHERE conversation_id = ?", (ids[2], moved))
+        conn.commit()
+    results = [
+        source.export_session(
+            ids[0], str(tmp_path / f"{keep}.rehitch"), source_harness="antigravity", include_memories=keep
+        ).mode
+        for keep in (True, False)
+    ]
+    assert results == ["hybrid", "canonical"]
+
+
+@pytest.mark.parametrize("harm", ["missing", "view", "no trajectory", "odd ID"])
+def test_antigravity_child_that_cannot_travel_leaves_a_bundle_that_imports_with_its_run(
+    tmp_path: Path, harm: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    source, agy_cli, _, ids = _seed_antigravity_family(tmp_path)
+    database = agy_cli / "conversations" / f"{ids[1]}.db"
+    if harm == "missing":
+        database.unlink()
+    elif harm == "odd ID":
+        with closing(sqlite3.connect(agy_cli / "conversation_summaries.db")) as conn:
+            conn.execute("UPDATE conversation_summaries SET conversation_id = 'odd' WHERE conversation_id = ?", (ids[2],))
+            conn.commit()
+    else:
+        with closing(sqlite3.connect(database)) as conn:
+            conn.execute("CREATE VIEW v AS SELECT 1" if harm == "view" else "DELETE FROM trajectory_meta")
+            conn.commit()
+    bundle = tmp_path / "family.rehitch"
+    with caplog.at_level("WARNING"):
+        exported = source.export_session(ids[0], str(bundle), source_harness="antigravity")
+    assert exported.mode == "canonical"
+    assert ("odd" if harm == "odd ID" else ids[1]) in caplog.text
+    target, *_ = _build_machine_engine(tmp_path / "m2", seed_fixtures=False)
+    imported = target.import_bundle(str(bundle), cwd_override=_workspace(tmp_path))
+    assert imported.counts.subagent_runs_inlined == 1
+
+
+def test_antigravity_family_larger_than_the_source_limit_keeps_the_native_files_home(tmp_path: Path) -> None:
+    _, agy_cli, agy_app, ids = _seed_antigravity_family(tmp_path)
+    size = (agy_cli / "conversations" / f"{ids[0]}.db").stat().st_size
+    config = RehitchConfig(max_source_bytes=size * 5 // 2)
+    session = AntigravityAdapter(agy_cli, agy_app).read_session(str(agy_cli / "conversations" / f"{ids[0]}.db"))
+    packages = [
+        AntigravityNativePacker(agy_cli, agy_app, config=limits).pack_native(
+            str(agy_cli / "conversations" / f"{ids[0]}.db"), session, include_memories=True
+        )
+        for limits in (RehitchConfig(), config)
+    ]
+    assert [package is None for package in packages] == [False, True]
+
+
+def test_antigravity_conversations_that_name_each_other_as_parent_are_packed_once(tmp_path: Path) -> None:
+    source, agy_cli, _, ids = _seed_antigravity_family(tmp_path)
+    with closing(sqlite3.connect(agy_cli / "conversation_summaries.db")) as conn:
+        conn.execute("UPDATE conversation_summaries SET parent_conversation_id = ? WHERE conversation_id = ?", (ids[2], ids[0]))
+        conn.commit()
+    bundle = tmp_path / "ring.rehitch"
+    assert source.export_session(ids[0], str(bundle), source_harness="antigravity").mode == "hybrid"
+    with zipfile.ZipFile(bundle) as archive:
+        assert len([name for name in archive.namelist() if name.endswith("session.db")]) == 3
+
+
+def _forge_child(tmp_path: Path, harm: str, stored: str) -> Callable[[Any, dict[str, bytes]], None]:
+    def _change(manifest: Any, members: dict[str, bytes]) -> None:
+        meta = json.loads(members[CHILD_META])
+        if harm == "parent outside the bundle":
+            meta["parent_conversation_id"] = stored
+        elif harm == "child of itself":
+            meta["parent_conversation_id"] = meta["conversation_id"]
+        elif harm == "ID used twice":
+            meta["conversation_id"] = manifest["source_session_id"]
+        elif harm == "short ID":
+            meta["conversation_id"] = "a"
+        elif harm == "no summary":
+            manifest["entries"] = [entry for entry in manifest["entries"] if entry["arcname"] != CHILD_META]
+        elif harm == "brain path":
+            entry = next(entry for entry in manifest["entries"] if entry["sidecar_kind"] == "child_brain_file")
+            entry["relpath"] = None
+        else:
+            _alter(members, "CREATE VIEW v AS SELECT 1")
+        members[CHILD_META] = json.dumps(meta).encode()
+
+    def _alter(members: dict[str, bytes], statement: str) -> None:
+        database = tmp_path / "forged-child.db"
+        database.write_bytes(members[CHILD_DB])
+        with closing(sqlite3.connect(database)) as conn:
+            conn.execute(statement)
+            conn.commit()
+        members[CHILD_DB] = database.read_bytes()
+
+    return _change
+
+
+@pytest.mark.parametrize(
+    ("harm", "complaint"),
+    [
+        ("parent outside the bundle", "which the bundle does not hold"),
+        ("child of itself", "which the bundle does not hold"),
+        ("ID used twice", "malformed or used twice"),
+        ("short ID", "malformed or used twice"),
+        ("no summary", "no database or no summary"),
+        ("brain path", "Unsafe Antigravity brain path"),
+        ("hostile database", "its schema holds 'CREATE VIEW"),
+    ],
+)
+def test_forged_antigravity_child_is_refused_and_every_conversation_removed_again(
+    tmp_path: Path, harm: str, complaint: str
+) -> None:
+    source, _, _, ids = _seed_antigravity_family(tmp_path)
+    bundle = tmp_path / "family.rehitch"
+    source.export_session(ids[0], str(bundle), source_harness="antigravity")
+    target, _, _, agy_cli, _, _ = _build_machine_engine(tmp_path / "m2", seed_fixtures=False)
+    stored = target.import_bundle(str(bundle), cwd_override=_workspace(tmp_path)).target_session_id
+    before = _conversations(agy_cli), [path for path in _everything_under(tmp_path / "m2") if "." in Path(path).name]
+    forged = _edit_bundle(bundle, _forge_child(tmp_path, harm, stored))
+    with pytest.raises(CorruptSessionError, match=complaint):
+        target.import_bundle(str(forged), cwd_override=_workspace(tmp_path))
+    after = _conversations(agy_cli), [path for path in _everything_under(tmp_path / "m2") if "." in Path(path).name]
+    assert after == before
+
+
+def test_antigravity_values_that_expand_past_the_limit_are_refused_before_an_id_is_replaced(tmp_path: Path) -> None:
+    database = tmp_path / "wide.db"
+    with closing(sqlite3.connect(database)) as conn:
+        conn.execute("CREATE TABLE t(a INTEGER PRIMARY KEY)")
+        conn.executemany("INSERT INTO t VALUES (?)", [(number,) for number in range(100)])
+        conn.execute(f"ALTER TABLE t ADD COLUMN wide TEXT DEFAULT '{CLAUDE_ID}'")
+        with pytest.raises(CorruptSessionError, match="exceed the size limit"):
+            rename_ids_in_database(conn, {CLAUDE_ID: CODEX_ID}, max_bytes=99 * 36)
+        rename_ids_in_database(conn, {CLAUDE_ID: CODEX_ID}, max_bytes=100 * 36)
+        assert conn.execute("SELECT DISTINCT wide FROM t").fetchall() == [(CODEX_ID,)]
+
+
+def test_import_whose_child_run_reads_back_changed_is_rolled_back(tmp_path: Path) -> None:
+    source, _, _, ids = _seed_antigravity_family(tmp_path)
+    bundle = tmp_path / "family.rehitch"
+    source.export_session(ids[0], str(bundle), source_harness="antigravity")
+
+    def _mark_as_failed(manifest: Any, members: dict[str, bytes]) -> None:
+        meta = json.loads(members[CHILD_META])
+        members[CHILD_META] = json.dumps({**meta, "status": "FAILED"}).encode()
+
+    target, _, _, agy_cli, _, _ = _build_machine_engine(tmp_path / "m2", seed_fixtures=False)
+    with pytest.raises(VerificationFailedError, match="A subagent run reads back"):
+        target.import_bundle(str(_edit_bundle(bundle, _mark_as_failed)), cwd_override=_workspace(tmp_path))
+    assert target.list_sessions(harness="antigravity", include_subagents=True) == ()
+    assert list((agy_cli / "conversations").iterdir()) == []
 
 
 def _seed_opencode_parent_and_child(root: Path, workspace: str) -> tuple[str, str]:
@@ -825,16 +1136,11 @@ def _seed_opencode_parent_and_child(root: Path, workspace: str) -> tuple[str, st
     return "ses_parent", "ses_child"
 
 
-@pytest.mark.parametrize("harness", ["antigravity", "opencode"])
-def test_session_with_a_child_session_yields_a_bundle_that_brings_the_run_along(
-    tmp_path: Path, harness: HarnessId
-) -> None:
+def test_session_with_a_child_session_yields_a_bundle_that_brings_the_run_along(tmp_path: Path) -> None:
+    harness: HarnessId = "opencode"
     source, *_ = _build_machine_engine(tmp_path / "m1", seed_fixtures=True)
     workspace = _workspace(tmp_path)
-    if harness == "antigravity":
-        parent, child = _seed_antigravity_parent_and_child(tmp_path / "m1", source, workspace)
-    else:
-        parent, child = _seed_opencode_parent_and_child(tmp_path / "m1", workspace)
+    parent, child = _seed_opencode_parent_and_child(tmp_path / "m1", workspace)
 
     bundle = tmp_path / "family.rehitch"
     exported = source.export_session(parent, str(bundle), source_harness=harness)

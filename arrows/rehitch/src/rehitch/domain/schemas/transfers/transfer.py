@@ -1,4 +1,4 @@
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from rehitch.domain.schemas.provenance import HarnessId
 from rehitch.domain.schemas.text import EncodableText
@@ -63,6 +63,8 @@ class WrittenTarget(BaseModel):
     primary_path: str
     sidecar_paths: tuple[str, ...] = ()
     resume_command: str
+    # Old and new ID of every conversation whose mentions a writer rewrote, so a read-back can expect the new ones.
+    renamed_ids: dict[str, str] = Field(default_factory=dict)
 
 
 class VerificationReport(BaseModel):

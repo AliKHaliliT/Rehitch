@@ -1,6 +1,6 @@
 import re
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import NamedTuple
 
 from rehitch.domain.exceptions import CorruptSessionError
@@ -96,3 +96,35 @@ def choose_target_session_id(
             "under a fresh ID."
         )
     return source_session_id
+
+
+def rename_session_ids(text: str, renamed: Mapping[str, str]) -> str:
+
+    """
+
+    Replace every old session ID in `text` by the new one.
+
+
+    Parameters
+    ----------
+    text : str
+        Text that can name a session.
+    renamed : Mapping[str, str]
+        New ID by old ID.
+
+
+    Returns
+    -------
+    text : str
+        The same text with each mention of an old ID replaced once.
+
+
+    Raises
+    ------
+    None.
+
+    """
+
+    if not renamed:
+        return text
+    return re.sub("|".join(map(re.escape, renamed)), lambda match: renamed[match.group()], text)

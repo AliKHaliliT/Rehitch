@@ -1,2 +1,2 @@
 from rehitch.services.bundles.bundle_service import BundleService, verify_native_round_trip
-from rehitch.services.bundles.session_ids import choose_target_session_id
+from rehitch.services.bundles.session_ids import choose_target_session_id, rename_session_ids
