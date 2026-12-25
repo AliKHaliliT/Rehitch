@@ -31,6 +31,8 @@ _TODO_STATUSES = frozenset({"pending", "in_progress", "completed", "cancelled"})
 _UUID_SUFFIX_RE = re.compile(r"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$")
 _DATA_URI_RE = re.compile(r"^data:([^;]+);base64,(.+)$", re.DOTALL)
 _TOOL_ERROR_MARKER = "[rehitch-tool-error]"
+# Codex's own delimiter between context and request. It titles a session with what follows and hides the rest.
+REQUEST_HEADING = "## My request for Codex:"
 _RUN_STATUSES: dict[str, Literal["completed", "failed", "killed"]] = {
     "completed": "completed",
     "errored": "failed",
@@ -397,6 +399,8 @@ class _CodexParserState:
         origins, leading, trailing, cleaned = _split_embedded_around_prose(raw_text)
         if origins and not self.origins:
             self.origins.extend(origins)
+        if role == "user" and (origins or leading):
+            cleaned = cleaned.removeprefix(f"{REQUEST_HEADING}\n")
         self.events.extend(leading)
         emitted_msg = False
         if cleaned or attachments or (not origins and not leading and not trailing and raw_text.strip()):

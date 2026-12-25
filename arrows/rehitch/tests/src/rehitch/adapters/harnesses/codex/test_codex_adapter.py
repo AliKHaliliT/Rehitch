@@ -1,3 +1,4 @@
+import json
 import shutil
 from pathlib import Path
 
@@ -11,15 +12,18 @@ from rehitch.domain.exceptions import CorruptSessionError
 from rehitch.domain.interfaces import IHarnessAdapter
 from rehitch.domain.schemas.artifacts import ArtifactSnapshotEvent
 from rehitch.domain.schemas.events import (
+    AssistantMessageEvent,
     ReasoningSummaryEvent,
     StateSwitchEvent,
     SubagentRunEvent,
     UserMessageEvent,
 )
 from rehitch.domain.schemas.memories import MemorySnapshotEvent
-from rehitch.domain.schemas.provenance import HarnessId
+from rehitch.domain.schemas.provenance import HarnessId, OriginStamp, ProvenanceRef
+from rehitch.domain.schemas.sessions import CanonicalSession
 from rehitch.domain.schemas.transfers import TransferOptions
 from rehitch.services.transfer import TransferService
+from rehitch.services.transfer.transfer_service import verify_round_trip
 
 FIXTURES_ROOT = Path(__file__).resolve().parents[5] / "fixtures"
 
@@ -406,3 +410,81 @@ Every api returns JSON.
     assert [mem.title for mem in carried] == ["Task Group: api of client B", "Task 1: api login of B", "General"]
     assert "make api" in carried[1].content
     assert not [mem for mem in carried if "of A" in mem.content]
+
+
+def _shown_by_codex(message: str) -> str:
+    # What Codex 0.180.0 keeps of a user message for the title and the preview of a session.
+    return message.partition("## My request for Codex:")[2].strip() or message.strip()
+
+
+@pytest.mark.parametrize(
+    "request_text",
+    [
+        pytest.param("Fix the discount in app.py.", id="plain"),
+        pytest.param("Fix it.\n\n## Steps\n1. Read app.py.", id="several paragraphs"),
+        pytest.param("\n  indented first line", id="leading whitespace"),
+    ],
+)
+def test_codex_titles_a_transferred_session_with_the_users_own_words(tmp_path: Path, request_text: str) -> None:
+    ref = ProvenanceRef(source_harness="claude", source_session_id="title-1", record_index=0)
+    note = MemorySnapshotEvent(
+        scope="project",
+        category="project",
+        title="MEMORY.md",
+        content="Discounts subtract.",
+        source_path="/workspace/memory/MEMORY.md",
+        turn_index=0,
+        provenance=ref,
+    )
+    switch = StateSwitchEvent(switch_type="model", previous_value="m1", new_value="m2", turn_index=1, provenance=ref)
+    session = CanonicalSession(
+        session_id="title-1",
+        source_harness="claude",
+        source_path="/workspace/title.jsonl",
+        source_sha256="f" * 64,
+        cwd="/workspace/demo",
+        primary_model="m1",
+        events=(
+            note,
+            UserMessageEvent(text=request_text, turn_index=0, provenance=ref),
+            AssistantMessageEvent(text="Fixed.", model="m1", turn_index=0, provenance=ref),
+            switch,
+            UserMessageEvent(text="Now add a test.", turn_index=1, provenance=ref),
+        ),
+        raw_record_count=5,
+    )
+    origin = OriginStamp(
+        source_harness="claude",
+        source_session_id="title-1",
+        source_path="/workspace/title.jsonl",
+        transferred_at="2026-12-07T10:05:00.000Z",
+    )
+    codex = CodexAdapter(codex_home=tmp_path / "codex_home")
+    journal = FileTransactionJournal(tmp_path / "archives")
+    written = codex.write_session(session, origin, TransferOptions(target_harness="codex"), journal)
+    journal.commit()
+
+    payloads = [json.loads(line)["payload"] for line in Path(written.primary_path).read_text(encoding="utf-8").splitlines()]
+    shown = [_shown_by_codex(item["message"]) for item in payloads if item.get("type") == "user_message"]
+    assert shown == [request_text.strip(), "Now add a test."]
+
+    read_back = codex.read_session(written.primary_path)
+    assert verify_round_trip(session, read_back, "codex").verified is True
+    assert [ev.text for ev in read_back.events if isinstance(ev, UserMessageEvent)] == [request_text, "Now add a test."]
+    assert [ev.content for ev in read_back.events if isinstance(ev, MemorySnapshotEvent)] == ["Discounts subtract."]
+
+
+def test_request_heading_of_the_users_own_stays_in_a_codex_message(tmp_path: Path) -> None:
+    folder = tmp_path / "sessions" / "2026" / "12" / "07"
+    folder.mkdir(parents=True)
+    session_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+    path = folder / f"rollout-2026-12-07T10-00-00-{session_id}.jsonl"
+    text = "## My request for Codex:\nFix the discount."
+    message = {"type": "message", "role": "user", "content": [{"type": "input_text", "text": text}]}
+    records = [
+        {"type": "session_meta", "payload": {"id": session_id, "cwd": "/workspace/demo"}},
+        {"type": "response_item", "payload": message},
+    ]
+    path.write_text("".join(json.dumps(record) + "\n" for record in records), encoding="utf-8")
+    events = CodexAdapter(codex_home=tmp_path).read_session(str(path)).events
+    assert [event.text for event in events if isinstance(event, UserMessageEvent)] == [text]

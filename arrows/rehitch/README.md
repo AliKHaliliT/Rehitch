@@ -101,8 +101,7 @@ Token counts are offline estimates. Text the model will see is scored with Byte-
 
 ### Known Limitations
 
-- **Codex and OpenCode are tested offline only.** Claude Code and Antigravity have been checked as installed. The other two rest on synthetic fixtures and documented schemas until a machine with both installed runs [the live validation suite](docs/LIVE-VALIDATION.md).
-- **Codex pickers do not list a transferred session.** `rehitch` writes a standard rollout file that `codex resume <id>` opens. It adds no row to `state_5.sqlite` or `session_index.jsonl`, which the pickers of newer Codex versions read.
+- **OpenCode is tested offline only.** Claude Code, Codex, and Antigravity have been checked as installed. OpenCode rests on synthetic fixtures and documented schemas until a machine with it installed runs [the live validation suite](docs/LIVE-VALIDATION.md).
 - **Long compacted sessions go to Antigravity through Tier 2.** Its `step_type = 23` `CHECKPOINT` steps are read and written natively. Whether `agy` starts reading at a checkpoint that `rehitch` wrote has not been measured, so the older part is archived to be safe.
 - **Sessions of the Antigravity desktop editor stay closed.** Its `.pb` files are encrypted on disk. Support covers the SQLite databases of the Antigravity command-line tool and the readable `transcript.jsonl` logs in its brain folder.
 - **Child sessions of Antigravity and OpenCode do not travel as sessions.** A bundle carries what they did inside the session that started them, and leaves the original files out.
@@ -129,6 +128,7 @@ Token counts are offline estimates. Text the model will see is scored with Byte-
 | `<rehitch-event v="1" kind="..." meta="...">` | A block for one event the target cannot store natively, placed at its exact turn. It pairs readable text with base64url JSON, so a later read restores the event without loss |
 | `rehitch__<source>__<tool>` | A foreign tool's name. It turns back into the native name when the session returns to `<source>` |
 | `[rehitch-tool-meta: <base64url>]` | A first output line with a tool's original name, present only when that name was shortened or cleaned |
+| `## My request for Codex:` | A heading of Codex's own, between what `rehitch` adds to a user message and the user's words. Codex titles the session with the words after it |
 | `[rehitch-attachment ...]` | A marker in an Antigravity step for a file under `brain/<session_id>/attachments/`. Symlinks and paths outside that folder are refused |
 | `<!-- rehitch:begin ... -->` and `<!-- rehitch:end -->` | The fence around synced memories, so syncing again replaces them and leaves your notes alone |
 | `<!-- managed-by: rehitch-skill-v1 -->` | The mark on every `SKILL.md` that `rehitch init` writes. A skill without it is never overwritten or removed |

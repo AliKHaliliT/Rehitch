@@ -4,6 +4,7 @@ from pathlib import Path
 
 from rehitch.adapters.filesystem import write_jsonl_atomic
 from rehitch.adapters.harnesses.codex.memory_io import sync_codex_memory_file
+from rehitch.adapters.harnesses.codex.native_to_domain import REQUEST_HEADING
 from rehitch.domain.interfaces import ITransactionJournal
 from rehitch.domain.schemas.events import (
     AssistantMessageEvent,
@@ -126,7 +127,7 @@ class _CodexWriterState:
     def emit_user_message(self, ev: UserMessageEvent) -> None:
         ts = _ms_rfc3339(ev.timestamp)
         prefix = self._consume_prefix()
-        text = f"{prefix}\n\n{ev.text}" if prefix and ev.text else (prefix or ev.text)
+        text = f"{prefix}\n\n{REQUEST_HEADING}\n{ev.text}" if prefix and ev.text else (prefix or ev.text)
         if text:
             self.records.append(
                 {
