@@ -1,4 +1,6 @@
 import json
+import os
+import re
 import sqlite3
 from collections.abc import Mapping
 from contextlib import closing
@@ -6,10 +8,20 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from rehitch.adapters.filesystem import MAX_SOURCE_BYTES, paths_match
+from rehitch.adapters.harnesses.opencode.media import inline_stored_media
 from rehitch.adapters.harnesses.opencode.timestamps import epoch_ms_to_iso
 from rehitch.core.json_text import load_json
 from rehitch.domain.exceptions import CorruptSessionError, SessionNotFoundError
 from rehitch.domain.schemas.sessions import SessionDescriptor
+
+
+_WINDOWS_STORED_PATH_RE = re.compile(r"[A-Za-z]:/|//")
+_SESSION_TIMES = ("created", "updated", "busy", "idle", "viewed", "archived")
+
+
+def _host_path(stored: str) -> str:
+    # OpenCode stores a Windows path with forward slashes and turns them back when it reads the row.
+    return stored.replace("/", "\\") if os.name == "nt" and _WINDOWS_STORED_PATH_RE.match(stored) else stored
 
 
 def _ro_sqlite_uri(db_path: Path) -> str:
@@ -52,14 +64,14 @@ def _table_columns(conn: sqlite3.Connection, table: str) -> list[str]:
 
 def _extract_location_cwd(info: Mapping[str, object], row_dict: Mapping[str, object]) -> str | None:
     loc = info.get("location")
-    if isinstance(loc, Mapping) and isinstance(loc.get("path"), str):
-        return str(loc["path"])
+    if isinstance(loc, Mapping):
+        loc = loc.get("directory") or loc.get("path")
     if isinstance(loc, str) and loc.strip():
         return loc.strip()
     for key in ("directory", "cwd"):
         val = row_dict.get(key) or info.get(key)
         if isinstance(val, str) and val.strip():
-            return val.strip()
+            return _host_path(val.strip())
     return None
 
 
@@ -213,16 +225,61 @@ def _row_info_dict(row_map: Mapping[str, object], session_id: str) -> dict[str, 
     loaded = _decode_json_field(row_map.get("data"))
     info: dict[str, object] = dict(loaded) if isinstance(loaded, Mapping) else {}
     info.setdefault("id", session_id)
-    if "title" not in info and isinstance(row_map.get("title"), str):
-        info["title"] = row_map["title"]
-    if "location" not in info and isinstance(row_map.get("directory"), str):
-        info["location"] = {"type": "directory", "path": row_map["directory"]}
+    parent_id = _extract_parent_id(row_map, info)
+    if parent_id is not None:
+        info["parentID"] = parent_id
+    columns = {
+        "projectID": row_map.get("project_id"),
+        "title": row_map.get("title"),
+        "agent": row_map.get("agent"),
+        "model": _try_decode_json_map(row_map.get("model")) or None,
+        "outcome": row_map.get("idle_outcome"),
+        "subpath": row_map.get("path") or None,
+        "metadata": _try_decode_json_map(row_map.get("metadata")) or None,
+        "cost": row_map.get("cost") or 0,
+        "tokens": {
+            "input": row_map.get("tokens_input") or 0,
+            "output": row_map.get("tokens_output") or 0,
+            "reasoning": row_map.get("tokens_reasoning") or 0,
+            "cache": {"read": row_map.get("tokens_cache_read") or 0, "write": row_map.get("tokens_cache_write") or 0},
+        },
+    }
+    for key, value in columns.items():
+        if value is not None:
+            info.setdefault(key, value)
+    directory = row_map.get("directory")
+    if "location" not in info and isinstance(directory, str):
+        info["location"] = {"directory": _host_path(directory)}
     if "time" not in info:
-        info["time"] = {
-            "created": row_map.get("time_created") or 0,
-            "updated": row_map.get("time_updated") or row_map.get("time_created") or 0,
-        }
+        times = {name: row_map.get(f"time_{name}") for name in _SESSION_TIMES}
+        times["created"] = times["created"] or 0
+        times["updated"] = times["updated"] or times["created"]
+        info["time"] = {name: value for name, value in times.items() if value is not None}
     return info
+
+
+def _load_v2_parts(
+    conn: sqlite3.Connection,
+    session_id: str,
+    max_records: int,
+    max_source_bytes: int,
+) -> tuple[dict[str, list[object]], int]:
+    parts: dict[str, list[object]] = {}
+    consumed_bytes = 0
+    cursor = conn.execute(
+        "SELECT message_id, type, data FROM session_part WHERE session_id = ? ORDER BY message_id, ordinal",
+        (session_id,),
+    )
+    for count, (message_id, part_type, raw_data) in enumerate(cursor, start=1):
+        if count > max_records:
+            raise CorruptSessionError("OpenCode DB message part count exceeds safety limit.")
+        consumed_bytes += _raw_field_bytes(raw_data)
+        if consumed_bytes > max_source_bytes:
+            raise CorruptSessionError("OpenCode session payload exceeds maximum source size limit.")
+        parsed = _decode_json_field(raw_data)
+        if isinstance(parsed, Mapping):
+            parts.setdefault(str(message_id), []).append({**parsed, "type": str(part_type)})
+    return parts, consumed_bytes
 
 
 def _load_v2_messages(
@@ -232,14 +289,17 @@ def _load_v2_messages(
     max_source_bytes: int,
 ) -> tuple[list[dict[str, object]], int]:
     m_cols = _table_columns(conn, "session_message")
-    order_col = "time_created ASC, rowid ASC" if "time_created" in m_cols else "rowid ASC"
+    order_col = "seq ASC" if "seq" in m_cols else "time_created ASC, rowid ASC" if "time_created" in m_cols else "rowid ASC"
+    parts: dict[str, list[object]] = {}
+    consumed_bytes = 0
+    if "session_part" in _table_names(conn):
+        parts, consumed_bytes = _load_v2_parts(conn, session_id, max_records, max_source_bytes)
     cursor = conn.execute(
         f"SELECT {', '.join(m_cols)} FROM session_message WHERE session_id = ? ORDER BY {order_col}",  # noqa: S608  # validated columns
         (session_id,),
     )
     messages: list[dict[str, object]] = []
     row_count = 0
-    consumed_bytes = 0
     for raw in cursor:
         row_count += 1
         if row_count > max_records:
@@ -253,6 +313,13 @@ def _load_v2_messages(
         if isinstance(parsed, Mapping):
             msg = dict(parsed)
             msg.setdefault("id", str(mmap.get("id") or f"msg_{len(messages):x}"))
+            if isinstance(mmap.get("type"), str):
+                msg["type"] = mmap["type"]
+            stored_parts = parts.get(str(msg["id"]))
+            if stored_parts:
+                # OpenCode reads content that an older release left in the message after the parts.
+                inline = msg.get("content")
+                msg["content"] = [*stored_parts, *(inline if isinstance(inline, list) else [])]
             messages.append(msg)
     return messages, consumed_bytes
 
@@ -292,6 +359,7 @@ def _find_child_rows(
 
 def _fetch_v2_bundle(
     conn: sqlite3.Connection,
+    db_path: Path,
     session_id: str,
     max_records: int,
     max_source_bytes: int,
@@ -310,17 +378,25 @@ def _fetch_v2_bundle(
     info = _row_info_dict(row_map, session_id)
     messages, msg_bytes = _load_v2_messages(conn, session_id, max_records, max_source_bytes - used_bytes)
     used_bytes += msg_bytes
-    children: list[tuple[str, dict[str, object]]] = []
-    for cmap in _find_child_rows(conn, "session_v2", s_cols, session_id):
+    used_bytes += inline_stored_media(conn, db_path, messages, max_source_bytes - used_bytes)
+    descendants: list[tuple[str, dict[str, object]]] = []
+    seen = {session_id}
+    waiting = _find_child_rows(conn, "session_v2", s_cols, session_id)
+    while waiting:
+        cmap = waiting.pop(0)
         cid = str(cmap["id"])
+        if cid in seen:
+            continue
+        seen.add(cid)
         used_bytes += _raw_field_bytes(cmap.get("data"))
         if used_bytes > max_source_bytes:
             raise CorruptSessionError("OpenCode session payload exceeds maximum source size limit.")
-        c_info = _row_info_dict(cmap, cid)
         c_msgs, c_bytes = _load_v2_messages(conn, cid, max_records, max_source_bytes - used_bytes)
         used_bytes += c_bytes
-        children.append((cid, {"schemaVersion": "v2", "info": c_info, "messages": c_msgs}))
-    return {"schemaVersion": "v2", "info": info, "messages": messages}, children
+        used_bytes += inline_stored_media(conn, db_path, c_msgs, max_source_bytes - used_bytes)
+        descendants.append((cid, {"info": _row_info_dict(cmap, cid), "messages": c_msgs}))
+        waiting.extend(_find_child_rows(conn, "session_v2", s_cols, cid))
+    return {"info": info, "messages": messages}, descendants
 
 
 def _iter_legacy_parts(
@@ -460,7 +536,7 @@ def read_opencode_db_bundle(
 
     """
 
-    Read one OpenCode session and its direct child sessions safely from a read-only SQLite DB.
+    Read one OpenCode session and the sessions its subagents ran in safely from a read-only SQLite DB.
 
 
     Parameters
@@ -472,13 +548,14 @@ def read_opencode_db_bundle(
     max_records : int
         Maximum permitted message/part rows before rejecting as oversized.
     max_source_bytes : int
-        Maximum permitted cumulative UTF-8 payload bytes for the fetched session and its children.
+        Maximum permitted cumulative UTF-8 payload bytes for the fetched session and its descendants.
 
 
     Returns
     -------
     loaded : tuple[dict[str, object], list[tuple[str, dict[str, object]]]]
-        Parent session payload dictionary and list of `(child_id, child_bundle)` tuples.
+        Session payload dictionary and `(session_id, bundle)` tuples of its descendants, each after its own
+        parent. A session of OpenCode 1.x comes with its direct children only.
 
 
     Raises
@@ -496,7 +573,7 @@ def read_opencode_db_bundle(
             if "session_v2" not in tables and "session" not in tables:
                 raise CorruptSessionError(f"Unsupported OpenCode SQLite schema in {db_path}")
             if "session_v2" in tables:
-                v2_res = _fetch_v2_bundle(conn, session_id, max_records, max_source_bytes)
+                v2_res = _fetch_v2_bundle(conn, db_path, session_id, max_records, max_source_bytes)
                 if v2_res is not None:
                     return v2_res
             if "session" in tables:

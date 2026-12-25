@@ -79,7 +79,7 @@ rehitch/
 │       │   │   ├── antigravity/ # Protobuf wire codec, SQLite WAL reader/installer, brain and knowledge IO
 │       │   │   ├── claude/     # UUID graph walker, subagent, task-list/plan, memory, reader and writer
 │       │   │   ├── codex/      # Dual-mode rollout reader, subagent, memory, and writer
-│       │   │   └── opencode/   # Read-only SQLite reader, v2 bundle codec, and CLI bridge
+│       │   │   └── opencode/   # Read-only SQLite reader, stored files, v2 bundle codec, and CLI bridge
 │       │   ├── registry/       # Harness adapter registry and fault-isolated plugin loader
 │       │   └── skills/         # Sentinel-guarded `/rehitch` `SKILL.md` multi-harness installer
 │       │

@@ -1,21 +1,27 @@
 import json
-from collections.abc import Mapping
+import re
+import uuid
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from rehitch.adapters.filesystem import is_safe_file_name, read_bounded_bytes, resolve_paths
-from rehitch.adapters.harnesses.opencode.adapter import _OPENCODE_2_0_RE, _quote_shell_arg
+from rehitch.adapters.harnesses.opencode.adapter import _import_commands, _refuse_untested_version
 from rehitch.adapters.harnesses.opencode.cli_bridge import (
     IOpenCodeCliBridge,
     SubprocessOpenCodeBridge,
 )
 from rehitch.adapters.harnesses.opencode.db_reader import read_opencode_db_bundle
+from rehitch.adapters.harnesses.opencode.native_to_domain import (
+    child_bundle_path,
+    load_bundle_files,
+    parse_opencode_bundle,
+)
 from rehitch.core.config import RehitchConfig
 from rehitch.core.json_text import load_json
 from rehitch.domain.exceptions import (
     CorruptSessionError,
     SessionNotFoundError,
     TargetConflictError,
-    UnsupportedVersionError,
 )
 from rehitch.domain.interfaces import INativeSessionPacker, ITransactionJournal
 from rehitch.domain.schemas.bundles import (
@@ -23,72 +29,147 @@ from rehitch.domain.schemas.bundles import (
     NativePayloadFile,
     NativeSessionPackage,
 )
+from rehitch.domain.schemas.memories import MemorySnapshotEvent
 from rehitch.domain.schemas.provenance import HarnessId
 from rehitch.domain.schemas.sessions import CanonicalSession
 from rehitch.domain.schemas.transfers import WrittenTarget
 from rehitch.services.bundles import choose_target_session_id
 
 
-def _rewrite_opencode_info(info: Mapping[str, object], target_session_id: str, effective_cwd: str) -> dict[str, object]:
-    # OpenCode lets the last matching rule win, and the rules of a session come after the user's own.
-    dropped = {"parentID", "parent_id", "permission", "permissions"}
-    return {
-        **{key: value for key, value in info.items() if key not in dropped},
-        "id": target_session_id,
-        "directory": effective_cwd,
-        "location": {"type": "directory", "path": effective_cwd},
-    }
+_CHILD_KIND = "opencode_child_bundle"
+_ID_RE = re.compile(r"(?:ses|msg)_[0-9A-Za-z_-]+")
+# A fork, a revert, and a workspace point at records of the source machine. The rules of a session come after the
+# user's own, and OpenCode lets the last matching rule win.
+_LEFT_BEHIND = frozenset({"parentID", "parent_id", "permission", "permissions", "fork", "revert", "directory"})
+_NO_TOKENS = {"input": 0, "output": 0, "reasoning": 0, "cache": {"read": 0, "write": 0}}
 
 
-def _rewrite_opencode_bundle_json(
-    raw_bytes: bytes,
-    target_session_id: str,
-    effective_cwd: str,
-) -> bytes:
+def _load_bundle(raw_bytes: bytes) -> tuple[dict[str, object], list[dict[str, object]]]:
     try:
         loaded = load_json(raw_bytes.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise CorruptSessionError(f"Malformed OpenCode native bundle JSON: {exc}") from exc
     if not isinstance(loaded, Mapping) or not isinstance(loaded.get("info"), Mapping):
         raise CorruptSessionError("OpenCode native bundle missing required 'info' object.")
+    raw_messages = loaded.get("messages")
+    messages = [dict(entry) for entry in raw_messages if isinstance(entry, Mapping)] if isinstance(raw_messages, list) else []
+    return dict(loaded["info"]), messages
 
-    updated = dict(loaded)
-    updated["info"] = _rewrite_opencode_info(updated["info"], target_session_id, effective_cwd)
 
-    raw_messages = updated.get("messages")
-    if isinstance(raw_messages, list):
-        new_messages: list[object] = []
-        for entry in raw_messages:
-            if not isinstance(entry, Mapping):
-                new_messages.append(entry)
-                continue
-            msg_copy = dict(entry)
-            if isinstance(msg_copy.get("info"), Mapping):
-                m_info = dict(msg_copy["info"])
-                m_info["sessionID"] = target_session_id
-                msg_copy["info"] = m_info
-            parts = msg_copy.get("parts")
-            if isinstance(parts, list):
-                new_parts: list[object] = []
-                for part in parts:
-                    if isinstance(part, Mapping) and "sessionID" in part:
-                        p_copy = dict(part)
-                        p_copy["sessionID"] = target_session_id
-                        new_parts.append(p_copy)
-                    else:
-                        new_parts.append(part)
-                msg_copy["parts"] = new_parts
-            new_messages.append(msg_copy)
-        updated["messages"] = new_messages
+def _replace_ids(value: object, new_ids: Mapping[str, str]) -> object:
+    if isinstance(value, str):
+        return _ID_RE.sub(lambda match: new_ids.get(match.group(0), match.group(0)), value)
+    if isinstance(value, Mapping):
+        return {key: _replace_ids(item, new_ids) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_replace_ids(item, new_ids) for item in value]
+    return value
 
-    return (json.dumps(updated, ensure_ascii=False, indent=2) + "\n").encode("utf-8", "backslashreplace")
+
+def _settle_tool(part: dict[str, object]) -> dict[str, object]:
+    state = part.get("state")
+    if not isinstance(state, Mapping) or state.get("status") not in {"streaming", "running"}:
+        return part
+    given = state.get("input")
+    settled = {
+        "status": "error",
+        "input": given if isinstance(given, Mapping) else {"raw_input": given},
+        "error": {"type": "aborted", "message": "Tool execution was interrupted"},
+    }
+    return {**part, "state": settled}
+
+
+def _rewrite_message(
+    message: dict[str, object], session_ids: Mapping[str, str], message_ids: Mapping[str, str]
+) -> dict[str, object]:
+    # Only a field OpenCode writes itself refers to a message by its ID. A session can be named in any text.
+    updated = {
+        key: _replace_ids(value, message_ids) if key in {"id", "metadata", "info"} else value
+        for key, value in message.items()
+    }
+    content = message.get("content")
+    if isinstance(content, list):
+        updated["content"] = [_settle_tool(dict(part)) for part in content if isinstance(part, Mapping)]
+    updated = {key: _replace_ids(value, session_ids) for key, value in updated.items()}
+    time = message.get("time")
+    if message.get("type") == "assistant" and isinstance(time, Mapping) and not time.get("completed"):
+        # OpenCode leaves an answer without an end out of an import.
+        updated["time"] = {**time, "completed": time.get("streamed") or time.get("created")}
+    return updated
+
+
+def _rewrite_bundle(
+    info: Mapping[str, object],
+    messages: Sequence[dict[str, object]],
+    target_session_id: str,
+    parent_id: str | None,
+    effective_cwd: str,
+) -> bytes:
+    updated = {
+        "projectID": "global",
+        "cost": 0,
+        "tokens": _NO_TOKENS,
+        **{key: value for key, value in info.items() if key not in _LEFT_BEHIND},
+        "id": target_session_id,
+        **({"parentID": parent_id} if parent_id is not None else {}),
+        "location": {"directory": effective_cwd},
+    }
+    payload = {"info": updated, "messages": messages}
+    return (json.dumps(payload, ensure_ascii=False, indent=2) + "\n").encode("utf-8", "backslashreplace")
+
+
+def _rewrite_family(
+    raw_bundles: Sequence[bytes],
+    target_session_id: str,
+    effective_cwd: str,
+) -> tuple[list[tuple[str, bytes]], dict[str, str]]:
+    loaded = [_load_bundle(raw) for raw in raw_bundles]
+    session_ids = {str(loaded[0][0].get("id")): target_session_id}
+    message_ids: dict[str, str] = {}
+    for info, _ in loaded[1:]:
+        old_id = str(info.get("id"))
+        if _ID_RE.fullmatch(old_id) is None or old_id in session_ids or info.get("parentID") not in session_ids:
+            raise CorruptSessionError(
+                f"OpenCode child session {old_id!r} in this bundle does not belong to a session that comes before it."
+            )
+        session_ids[old_id] = choose_target_session_id("opencode", old_id, preserve=False)
+    for _, messages in loaded:
+        for message in messages:
+            # OpenCode refuses a message ID it holds already, and a second copy of a session brings every one again.
+            fresh = f"msg_{uuid.uuid4().hex}"
+            old_message_id = message.setdefault("id", fresh)
+            if isinstance(old_message_id, str):
+                message_ids.setdefault(old_message_id, fresh)
+    renamed = session_ids if len(loaded) > 1 else {}
+    family: list[tuple[str, bytes]] = []
+    for info, messages in loaded:
+        session_id = session_ids[str(info.get("id"))]
+        parent_id = session_ids[str(info.get("parentID"))] if family else None
+        rewritten = [_rewrite_message(message, renamed, message_ids) for message in messages]
+        family.append((session_id, _rewrite_bundle(info, rewritten, session_id, parent_id, effective_cwd)))
+    return family, renamed
+
+
+def _dump_bundle(bundle: Mapping[str, object]) -> bytes:
+    return (json.dumps(bundle, ensure_ascii=False, indent=2) + "\n").encode("utf-8", "backslashreplace")
+
+
+def _holds_memories(bundle: Mapping[str, object]) -> bool:
+    session = parse_opencode_bundle(bundle, source_path="child", source_sha256="0" * 64)
+    return any(isinstance(event, MemorySnapshotEvent) for event in session.events)
+
+
+def _is_importable(bundle: Mapping[str, object]) -> bool:
+    # OpenCode 1.x keeps the text of a message in separate parts, and `opencode session import` takes no such message.
+    messages = bundle.get("messages")
+    return isinstance(messages, list) and not any(isinstance(msg, Mapping) and "parts" in msg for msg in messages)
 
 
 class OpenCodeNativePacker(INativeSessionPacker):
 
     """
 
-    Native OpenCode v2 JSON bundle packer preserving provider parts and remapping workspace paths.
+    Native OpenCode v2 JSON bundle packer that brings child sessions along under new IDs.
 
 
     Usage
@@ -191,13 +272,15 @@ class OpenCodeNativePacker(INativeSessionPacker):
         session : CanonicalSession
             Loaded canonical session supplying identifier and workspace path.
         include_memories : bool
-            Memory flag (OpenCode has no native separate memory file store).
+            Whether a child session may hold memories an earlier transfer put into it. OpenCode has no memory
+            files of its own.
 
 
         Returns
         -------
         package : NativeSessionPackage | None
-            Captured native OpenCode JSON payload, or `None` when the stored session has child sessions.
+            Captured native OpenCode JSON of the session and its descendants, or `None` for a session of
+            OpenCode 1.x, whose messages no later release imports, and for a child with memories that stay behind.
 
 
         Raises
@@ -206,14 +289,15 @@ class OpenCodeNativePacker(INativeSessionPacker):
 
         """
 
-        del include_memories
         candidate = Path(source_path)
+        children: Sequence[tuple[str, Mapping[str, object]]]
         if candidate.is_file():
             raw_bytes, _ = read_bounded_bytes(
                 candidate,
                 max_source_bytes=self._config.max_source_bytes,
                 reject_symlink=True,
             )
+            stored, _, children = load_bundle_files(candidate, self._config.max_source_bytes)
             file_name = candidate.name
         elif "#" in source_path:
             db_part, sid = source_path.rsplit("#", 1)
@@ -223,12 +307,13 @@ class OpenCodeNativePacker(INativeSessionPacker):
                 self._config.max_records,
                 max_source_bytes=self._config.max_source_bytes,
             )
-            if children:
-                # A child is a session of its own, and a native import that restores only its parent fails its read-back.
-                return None
-            raw_bytes = (json.dumps(bundle, ensure_ascii=False, indent=2) + "\n").encode("utf-8", "backslashreplace")
+            stored, raw_bytes = bundle, _dump_bundle(bundle)
             file_name = f"{sid}.opencode.json"
         else:
+            return None
+        if not all(_is_importable(bundle) for bundle in (stored, *(child for _, child in children))):
+            return None
+        if not include_memories and any(_holds_memories(child) for _, child in children):
             return None
 
         return NativeSessionPackage(
@@ -242,6 +327,16 @@ class OpenCodeNativePacker(INativeSessionPacker):
                     sidecar_kind="opencode_bundle",
                     relpath=file_name if is_safe_file_name(file_name) else None,
                     data=raw_bytes,
+                ),
+                *(
+                    NativePayloadFile(
+                        arcname=f"native/opencode/children/{number}.json",
+                        role="native_sidecar",
+                        sidecar_kind=_CHILD_KIND,
+                        relpath=f"{number}.json",
+                        data=_dump_bundle(child),
+                    )
+                    for number, (_, child) in enumerate(children, start=1)
                 ),
             ),
         )
@@ -283,7 +378,7 @@ class OpenCodeNativePacker(INativeSessionPacker):
 
         """
 
-        Install a native OpenCode JSON bundle with remapped workspace directory and optional CLI import.
+        Install a session and its child sessions under new IDs in a local workspace, through the CLI when it is there.
 
 
         Parameters
@@ -293,7 +388,7 @@ class OpenCodeNativePacker(INativeSessionPacker):
         canonical_session : CanonicalSession
             Canonical session (unused beyond interface contract).
         effective_cwd : str
-            Local Machine 2 workspace path written into `info.directory` and `info.location`.
+            Local Machine 2 workspace path every session is stored under.
         options : ImportOptions
             Import flags including `output_bundle_path`, `preserve_session_id`, and `allow_untested_cli`.
         journal : ITransactionJournal
@@ -303,16 +398,15 @@ class OpenCodeNativePacker(INativeSessionPacker):
         Returns
         -------
         WrittenTarget
-            Written `.opencode.json` path, target session ID, and exact OpenCode resume command.
+            Written `.opencode.json` path, one such file per child session as sidecars, target session ID, and
+            exact OpenCode resume command.
 
 
         Raises
         ------
         CorruptSessionError
-            When the primary OpenCode JSON payload is missing or malformed, or the session ID
-            cannot be preserved.
-        UnsupportedVersionError
-            When a detected OpenCode CLI sits outside tested `2.0.x` without override or `--output-bundle`.
+            When the primary OpenCode JSON payload is missing or malformed, a child session names a
+            parent the bundle does not hold, or the session ID cannot be preserved.
 
         """
 
@@ -329,32 +423,38 @@ class OpenCodeNativePacker(INativeSessionPacker):
             if options.output_bundle_path
             else self._bundles_dir / f"{target_session_id}.opencode.json"
         )
-        rewritten = _rewrite_opencode_bundle_json(primary_item.data, target_session_id, effective_cwd)
-        journal.write_bytes_exclusive(str(bundle_path), rewritten)
+        children = sorted(
+            (item for item in package.files if item.sidecar_kind == _CHILD_KIND),
+            key=lambda item: int(re.sub(r"\D", "", item.arcname) or 0),
+        )
+        family, renamed = _rewrite_family(
+            [primary_item.data, *(item.data for item in children)], target_session_id, effective_cwd
+        )
+        paths = [bundle_path, *(child_bundle_path(bundle_path, number) for number in range(1, len(family)))]
+        for path, (_, payload) in zip(paths, family, strict=True):
+            journal.write_bytes_exclusive(str(path), payload)
 
         cli_version = self._cli_bridge.detect_version()
         if cli_version and options.output_bundle_path is None:
-            if _OPENCODE_2_0_RE.search(cli_version) is None and not options.allow_untested_cli:
-                raise UnsupportedVersionError(
-                    f"Detected OpenCode CLI version '{cli_version}' is outside tested 2.0.x; "
-                    "pass --output-bundle for offline export or --allow-untested-cli to import anyway."
-                )
+            _refuse_untested_version(cli_version, options.allow_untested_cli)
             if target_session_id == package.session_id:
                 self._refuse_stored_session(target_session_id)
-            # Registered first, because an import can store the session and still fail or time out.
+            # Registered first, because an import can store the session and still fail or time out. OpenCode deletes
+            # the child sessions together with it.
             self._register_cli_rollback(target_session_id, journal)
-            self._cli_bridge.import_bundle(bundle_path)
-            exported_text = self._cli_bridge.export_bundle(target_session_id)
-            bundle_path.write_bytes(exported_text.encode("utf-8"))
+            for path in paths:
+                self._cli_bridge.import_bundle(path, effective_cwd)
+            for path, (session_id, _) in zip(paths, family, strict=True):
+                path.write_bytes(self._cli_bridge.export_bundle(session_id).encode("utf-8"))
             resume_cmd = f"opencode -s {target_session_id}"
         else:
-            quoted = _quote_shell_arg(str(bundle_path))
-            resume_cmd = f"opencode session import --standalone {quoted} && opencode -s {target_session_id}"
+            resume_cmd = _import_commands(paths, effective_cwd, target_session_id)
 
         return WrittenTarget(
             target_harness="opencode",
             target_session_id=target_session_id,
             primary_path=str(bundle_path),
-            sidecar_paths=(),
+            sidecar_paths=tuple(str(path) for path in paths[1:]),
             resume_command=resume_cmd,
+            renamed_ids=renamed,
         )

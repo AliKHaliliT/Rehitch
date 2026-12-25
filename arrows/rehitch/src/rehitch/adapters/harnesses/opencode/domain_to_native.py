@@ -1,7 +1,6 @@
 import json
 import uuid
 from datetime import UTC, datetime
-from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -23,8 +22,23 @@ from rehitch.services.formatting import encode_tool_name, format_origin_block, f
 class _OpenCodeLocation(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    type: Literal["directory"] = "directory"
-    path: str
+    directory: str
+
+
+class _OpenCodeTokenCache(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    read: int = 0
+    write: int = 0
+
+
+class _OpenCodeTokens(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    input: int = 0
+    output: int = 0
+    reasoning: int = 0
+    cache: _OpenCodeTokenCache = _OpenCodeTokenCache()
 
 
 class _OpenCodeTimeSpan(BaseModel):
@@ -38,6 +52,10 @@ class _OpenCodeSessionInfo(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     id: str = Field(min_length=1)
+    # OpenCode requires a project and files the session under the project of the import folder instead.
+    projectID: str = "global"
+    cost: float = 0
+    tokens: _OpenCodeTokens = _OpenCodeTokens()
     title: str
     location: _OpenCodeLocation
     time: _OpenCodeTimeSpan
@@ -46,7 +64,6 @@ class _OpenCodeSessionInfo(BaseModel):
 class _OpenCodeTransferBundle(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    schemaVersion: Literal["v2"] = "v2"
     info: _OpenCodeSessionInfo
     messages: list[dict[str, object]]
 
@@ -126,10 +143,8 @@ class _OpenCodeWriterState:
         prefix = self._consume_prefix()
         if not prefix:
             return
-        ts_ms = self._next_clock(timestamp)
-        self.pending_parts.append(
-            {"type": "text", "text": "\n\n".join(prefix), "time": {"created": ts_ms, "completed": ts_ms}}
-        )
+        self._next_clock(timestamp)
+        self.pending_parts.append({"type": "text", "text": "\n\n".join(prefix)})
 
     def _flush_assistant_parts(self, timestamp: str | None = None) -> None:
         if not self.pending_parts:
@@ -181,10 +196,7 @@ class _OpenCodeWriterState:
         if ev.provider:
             self.current_provider = ev.provider
             self.pending_provider = ev.provider
-        ts_ms = self._next_clock(ev.timestamp)
-        self.pending_parts.append(
-            {"type": "text", "text": full_text, "time": {"created": ts_ms, "completed": ts_ms}}
-        )
+        self.pending_parts.append({"type": "text", "text": full_text})
         self._flush_assistant_parts(ev.timestamp)
 
     def emit_reasoning(self, ev: ReasoningSummaryEvent) -> None:
@@ -228,7 +240,6 @@ class _OpenCodeWriterState:
                 "type": "tool",
                 "id": ev.call_id,
                 "name": encoded_name,
-                "executed": True,
                 "time": {"created": created_ms, "completed": done_ms},
                 "state": tool_state,
             }
@@ -264,10 +275,10 @@ class _OpenCodeWriterState:
                 "id": self._next_id(),
                 "type": "location-switched",
                 "time": {"created": ts_ms},
-                "location": {"type": "directory", "path": ev.new_value},
+                "location": {"directory": ev.new_value},
             }
             if ev.previous_value:
-                msg["previous"] = {"location": {"type": "directory", "path": ev.previous_value}}
+                msg["previous"] = {"location": {"directory": ev.previous_value}}
             self.current_cwd = ev.new_value
             self.messages.append(msg)
         else:
@@ -285,10 +296,10 @@ class _OpenCodeWriterState:
                 "type": "compaction",
                 "status": "completed",
                 "reason": "auto" if ev.auto else "manual",
-                "time": {"created": ts_ms, "completed": ts_ms},
+                "time": {"created": ts_ms},
                 "model": {"id": self.current_model, "providerID": self.current_provider},
                 "summary": summary,
-                "recent": ev.recent_context,
+                **({"metadata": {"recent": ev.recent_context}} if ev.recent_context else {}),
             }
         )
 
@@ -334,7 +345,7 @@ def serialize_opencode_bundle(
 
     """
 
-    Serialize a canonical session into a schema-validated OpenCode 2.0 `SessionTransfer.Data` JSON bundle.
+    Serialize a canonical session into a schema-validated OpenCode 2.x `SessionTransfer.Data` JSON bundle.
 
 
     Parameters
@@ -352,7 +363,7 @@ def serialize_opencode_bundle(
     Returns
     -------
     payload : bytes
-        UTF-8 formatted and validated OpenCode 2.0 JSON bundle bytes.
+        UTF-8 formatted and validated OpenCode 2.x JSON bundle bytes.
 
 
     Raises
@@ -369,11 +380,10 @@ def serialize_opencode_bundle(
     created_ms = _to_epoch_ms(session.started_at, writer.base_ms)
     updated_ms = _to_epoch_ms(session.updated_at, created_ms + writer.tick * 1000)
     validated = _OpenCodeTransferBundle(
-        schemaVersion="v2",
         info=_OpenCodeSessionInfo(
             id=target_session_id,
             title=session.title or f"Rehitch from {origin.source_harness}",
-            location=_OpenCodeLocation(type="directory", path=effective_cwd),
+            location=_OpenCodeLocation(directory=effective_cwd),
             time=_OpenCodeTimeSpan(created=created_ms, updated=updated_ms),
         ),
         messages=writer.messages,

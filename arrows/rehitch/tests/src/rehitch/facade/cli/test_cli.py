@@ -26,7 +26,7 @@ class _SilentOpenCodeBridge(IOpenCodeCliBridge):
     def detect_version(self) -> str | None:
         return None
 
-    def import_bundle(self, bundle_path: Path) -> None:
+    def import_bundle(self, bundle_path: Path, directory: str) -> None:
         _ = bundle_path
 
     def export_bundle(self, session_id: str) -> str:

@@ -13,7 +13,7 @@ Each operating system resolves store roots, workspace slugs, URIs, and filesyste
 | Default `REHITCH_DATA_HOME` | `%LOCALAPPDATA%\rehitch` | `~/Library/Application Support/rehitch` | `${XDG_DATA_HOME:-~/.local/share}/rehitch` |
 | Claude / Codex roots | `%USERPROFILE%\.claude`, `%USERPROFILE%\.codex` | `~/.claude`, `~/.codex` | `~/.claude`, `~/.codex` |
 | Antigravity CLI / brain roots | `%USERPROFILE%\.gemini\antigravity-cli`, `%USERPROFILE%\.gemini\antigravity` | `~/.gemini/antigravity-cli`, `~/.gemini/antigravity` | `~/.gemini/antigravity-cli`, `~/.gemini/antigravity` (sibling `~/.gemini/jetski` fallback) |
-| OpenCode DB / config roots | `%LOCALAPPDATA%\opencode\opencode.db`, `%APPDATA%\opencode` | `~/.local/share/opencode/opencode.db`, `~/.config/opencode` | `${XDG_DATA_HOME:-~/.local/share}/opencode/opencode.db`, `${XDG_CONFIG_HOME:-~/.config}/opencode` |
+| OpenCode DB / config roots | `%USERPROFILE%\.local\share\opencode\opencode.db`, `%USERPROFILE%\.config\opencode` | `~/.local/share/opencode/opencode.db`, `~/.config/opencode` | `${XDG_DATA_HOME:-~/.local/share}/opencode/opencode.db`, `${XDG_CONFIG_HOME:-~/.config}/opencode` |
 | Workspace URI and Claude slug | `file:///D:/...`, uppercase drive slug `D--...`, case-insensitive match | `file:///Users/...`, percent-encoded spaces and UTF-8, case-insensitive filesystem | `file:///home/...`, percent-encoded spaces and UTF-8, case-sensitive match |
 | OS-specific live assertions | Live `agy.exe` concurrent WAL upsert without `WinError 32`; non-admin `WinError 1314` symlink test skips cleanly; LF-only `MEMORY.md` | Private `0600` file permissions on written sessions and archives; strict symlink rejection; Unicode filename preservation | Private `0600` file permissions on written sessions and archives; strict symlink rejection; optional sibling `jetski` store discovery |
 
@@ -24,7 +24,7 @@ Each harness exposes distinct headless execution flags, native compaction trigge
 | `claude` | `claude` on `PATH` or VS Code extension native binary | `claude -p "<prompt>" --output-format json` | `claude --resume <id>` | `/compact` in resumed session | None (JSONL schema) |
 | `codex` | `codex` on `PATH` or npm / Homebrew global bin | `codex exec "<prompt>"` | `codex resume <id>` | Native compact command when exposed | None (JSONL rollout) |
 | `antigravity` | `agy` on `PATH` | `agy -p="<prompt>"` | `agy --conversation <id>` | `agy --conversation <id> -p="/compact"` | Minor families `1.1.x`, `1.4.x`, `1.5.x`, `1.6.x` |
-| `opencode` | `opencode` on `PATH` | `opencode run "<prompt>"` | `opencode -s <id>` | Native compact command when exposed | Minor family `2.0.x` |
+| `opencode` | `opencode` on `PATH` | `opencode run "<prompt>"` | `opencode -s <id>` | Native compact command when exposed | Minor family `2.6.x` |
 
 ## Prompt 1: Full End-to-End Live Validation Suite
 
@@ -47,7 +47,7 @@ HARD SAFETY AND ISOLATION RULES:
    - Record OS (Windows / macOS / Linux), OS version, CPU architecture, active shell (PowerShell / cmd / bash / zsh), and git version.
    - On Windows, set PYTHONUTF8=1 for inline Python helpers so accented filenames never hit cp1252 encoding errors.
    - Locate a Python 3.14+ interpreter (check python, python3, py -3.14, conda/miniforge/mamba, uv, pyenv, Homebrew). Record exact path and version. Do not modify system Python.
-   - Optionally set AGY_CLI_DISABLE_AUTO_UPDATE=true and OPENCODE_DISABLE_AUTO_UPDATE=true during harness invocations so CLIs do not auto-update mid-run (rehitch already sets these when probing).
+   - Optionally set AGY_CLI_DISABLE_AUTO_UPDATE=true and OPENCODE_DISABLE_AUTOUPDATE=true during harness invocations so CLIs do not auto-update mid-run (rehitch already sets these when probing).
 2. Clone or update Rehitch:
    - If ./Rehitch does not exist, run: git clone https://github.com/AliKHaliliT/Rehitch.git
    - Otherwise fast-forward it cleanly: git -C Rehitch pull --ff-only
@@ -117,7 +117,7 @@ For EVERY ordered pair (A -> B):
 
 1. CLI version guard check:
    - Execute "rehitch transfer <seed-A> --from A --to B --json" WITHOUT "--allow-untested-cli" first.
-   - Verify tested minor release families (agy 1.1.x, 1.4.x, 1.5.x, 1.6.x; opencode 2.0.x) succeed natively.
+   - Verify tested minor release families (agy 1.1.x, 1.4.x, 1.5.x, 1.6.x; opencode 2.6.x) succeed natively.
    - If the host CLI is an untested minor or major version, confirm exit code 1 with zero target files written, record the version string for Prompt 2 schema-drift inspection, and re-run with "--allow-untested-cli".
 2. Dry-run zero-write check:
    - Snapshot target store file count and latest mtime.
@@ -224,7 +224,7 @@ Emit one consolidated Markdown report containing:
    - Cryptographic signature stripping & zero-leak raw byte scan
    - XML provenance & memory-fence escaping
    - Image attachment byte-for-byte round-trip & path-traversal defense
-   - CLI version guards (agy minor families & opencode 2.0.x)
+   - CLI version guards (agy minor families & opencode 2.6.x)
    - Live concurrent WAL write (Antigravity)
    - Native compaction capture & round-trip (Claude compact_boundary, Antigravity step_type 23, Codex/OpenCode)
    - Claude default reasoning omission & --include-reasoning / --omit-reasoning flags

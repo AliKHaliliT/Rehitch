@@ -24,9 +24,14 @@ from rehitch.domain.schemas.provenance import OriginStamp, ProvenanceRef
 from rehitch.domain.schemas.sessions import CanonicalSession
 from rehitch.services.formatting import decode_tool_name, extract_embedded_rehitch_items
 
-_SIGNATURE_KEYS = ("providerState", "providerResultState", "encrypted", "signature", "thoughtSignature")
+_SIGNATURE_KEYS = ("native", "providerState", "providerResultState", "encrypted", "signature", "thoughtSignature")
 _ARCHIVE_LINE_RE = re.compile(r"(?:^|\n)(?:Full transcript archive|Archive):\s*(.+)")
 _INCOMPLETE_STATUSES = frozenset({"pending", "running", "streaming"})
+_OUTCOMES: dict[str, Literal["completed", "failed", "interrupted"]] = {
+    "succeeded": "completed",
+    "failed": "failed",
+    "interrupted": "interrupted",
+}
 
 
 def _as_map(value: object) -> Mapping[str, object]:
@@ -38,8 +43,8 @@ def _as_list(value: object) -> list[object]:
 
 
 def _location_path(loc: object) -> str | None:
-    if isinstance(loc, Mapping) and isinstance(loc.get("path"), str):
-        return str(loc["path"])
+    if isinstance(loc, Mapping):
+        loc = loc.get("directory") or loc.get("path")
     if isinstance(loc, str) and loc.strip():
         return loc.strip()
     return None
@@ -360,11 +365,13 @@ class _OpenCodeParser:
     def handle_v2_control_or_shell(self, rec_idx: int, mtype: str, msg: Mapping[str, object]) -> None:
         ts = epoch_ms_to_iso(_as_map(msg.get("time")).get("created"))
         if mtype == "compaction":
+            if msg.get("status") == "failed":
+                return
             summary_text = str(msg.get("summary") or "")
             self.events.append(
                 CompactionEvent(
                     summary_text=summary_text,
-                    recent_context=str(msg.get("recent") or ""),
+                    recent_context=str(msg.get("recent") or _as_map(msg.get("metadata")).get("recent") or ""),
                     archive_path=_extract_archive_path(summary_text),
                     auto=(msg.get("reason") != "manual"),
                     timestamp=ts,
@@ -587,7 +594,12 @@ def _child_agent_name(child_bundle: Mapping[str, object]) -> str | None:
     return None
 
 
-def _marked_child_status(child_bundle: Mapping[str, object]) -> Literal["failed", "interrupted"] | None:
+def _marked_child_status(
+    child_bundle: Mapping[str, object],
+) -> Literal["completed", "failed", "interrupted"] | None:
+    outcome = _OUTCOMES.get(str(_as_map(child_bundle.get("info")).get("outcome")))
+    if outcome is not None:
+        return outcome
     infos = [_as_map(_as_map(msg).get("info")) or _as_map(msg) for msg in _as_list(child_bundle.get("messages"))]
     answers = [info for info in infos if "assistant" in (info.get("role"), info.get("type"))]
     if not answers:
@@ -683,7 +695,7 @@ def parse_opencode_bundle(
 
     """
 
-    Parse an OpenCode 2.0 `SessionTransfer.Data` dictionary or legacy 1.x export into a `CanonicalSession`.
+    Parse an OpenCode 2.x `SessionTransfer.Data` dictionary or legacy 1.x export into a `CanonicalSession`.
 
 
     Parameters
@@ -695,7 +707,7 @@ def parse_opencode_bundle(
     source_sha256 : str
         SHA-256 hex digest of the originating JSON or DB payload.
     children : Sequence[tuple[str, Mapping[str, object]]]
-        Direct child subagent bundles linked via `parentID`.
+        Bundles of descendant sessions. Those whose `parentID` names another session than this one are passed over.
 
 
     Returns
@@ -743,7 +755,8 @@ def parse_opencode_bundle(
                 parser.handle_v2_control_or_shell(idx, mtype, msg)
 
     for c_idx, (cid, child_bundle) in enumerate(children):
-        if cid not in parser.consumed_subagents:
+        is_direct = _as_map(child_bundle.get("info")).get("parentID", session_id) == session_id
+        if is_direct and cid not in parser.consumed_subagents:
             parser.events.append(
                 _child_to_subagent_run(
                     parent_session_id=session_id,
@@ -772,6 +785,87 @@ def parse_opencode_bundle(
     )
 
 
+def child_bundle_path(primary_path: Path, number: int) -> Path:
+
+    """
+
+    Name the file that holds a descendant session beside the bundle file of its ancestor.
+
+
+    Parameters
+    ----------
+    primary_path : Path
+        Bundle file of the session the descendants belong to.
+    number : int
+        Position of the descendant, counted from one.
+
+
+    Returns
+    -------
+    path : Path
+        Sibling path ending in `.child-<number>.opencode.json`.
+
+
+    Raises
+    ------
+    None.
+
+    """
+
+    base = primary_path.name.removesuffix(".json").removesuffix(".opencode")
+    return primary_path.with_name(f"{base}.child-{number}.opencode.json")
+
+
+def _load_bundle_json(path: Path, max_source_bytes: int) -> tuple[Mapping[str, object], str, int]:
+    raw, sha_hex = read_bounded_bytes(path, max_source_bytes=max_source_bytes)
+    try:
+        loaded = load_json(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise CorruptSessionError(f"Invalid OpenCode bundle JSON in {path}: {exc}") from exc
+    if not isinstance(loaded, Mapping):
+        raise CorruptSessionError(f"OpenCode bundle root must be a JSON object: {path}")
+    return loaded, sha_hex, len(raw)
+
+
+def load_bundle_files(
+    path: Path,
+    max_source_bytes: int,
+) -> tuple[Mapping[str, object], str, list[tuple[str, Mapping[str, object]]]]:
+
+    """
+
+    Load an OpenCode bundle file together with the descendant sessions stored beside it.
+
+
+    Parameters
+    ----------
+    path : Path
+        Bundle file of the session itself.
+    max_source_bytes : int
+        Maximum permitted size of all files together.
+
+
+    Returns
+    -------
+    loaded : tuple[Mapping[str, object], str, list[tuple[str, Mapping[str, object]]]]
+        Bundle, its SHA-256 digest, and `(session_id, bundle)` tuples of the descendants.
+
+
+    Raises
+    ------
+    None.
+
+    """
+
+    bundle, sha_hex, used_bytes = _load_bundle_json(path, max_source_bytes)
+    children: list[tuple[str, Mapping[str, object]]] = []
+    while (child_path := child_bundle_path(path, len(children) + 1)).is_file():
+        child, _, size = _load_bundle_json(child_path, max_source_bytes - used_bytes)
+        used_bytes += size
+        children.append((str(_as_map(child.get("info")).get("id")), child))
+    return bundle, sha_hex, children
+
+
 def read_opencode_bundle_file(path: Path, max_source_bytes: int) -> CanonicalSession:
 
     """
@@ -795,20 +889,14 @@ def read_opencode_bundle_file(path: Path, max_source_bytes: int) -> CanonicalSes
 
     Raises
     ------
-    CorruptSessionError
-        When the file cannot be read, parsed as JSON, or fails schema validation.
+    None.
 
     """
 
-    raw, sha_hex = read_bounded_bytes(path, max_source_bytes=max_source_bytes)
-    try:
-        loaded = load_json(raw.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise CorruptSessionError(f"Invalid OpenCode bundle JSON in {path}: {exc}") from exc
-    if not isinstance(loaded, Mapping):
-        raise CorruptSessionError(f"OpenCode bundle root must be a JSON object: {path}")
+    bundle, sha_hex, children = load_bundle_files(path, max_source_bytes)
     return parse_opencode_bundle(
-        bundle=loaded,
+        bundle=bundle,
         source_path=str(path),
         source_sha256=sha_hex,
+        children=children,
     )

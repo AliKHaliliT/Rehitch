@@ -58,6 +58,17 @@ def _join_platform(base: str, os_name: str, *parts: str) -> str:
     return str(PurePosixPath(base, *parts))
 
 
+def _opencode_paths(env_map: Mapping[str, str], home: str, os_name: str) -> tuple[str, str]:
+    # OpenCode uses the XDG folders on every system, Windows and macOS included.
+    data = env_map.get("XDG_DATA_HOME") or _join_platform(home, os_name, ".local", "share")
+    config = env_map.get("XDG_CONFIG_HOME") or _join_platform(home, os_name, ".config")
+    db_name = env_map.get("OPENCODE_DB") or "opencode.db"
+    return (
+        env_map.get("OPENCODE_DB_PATH") or _join_platform(data, os_name, "opencode", db_name),
+        env_map.get("OPENCODE_CONFIG_DIR") or _join_platform(config, os_name, "opencode"),
+    )
+
+
 def _windows_home(env_map: Mapping[str, str], home_override: str | None) -> str:
     if home_override is not None:
         return home_override
@@ -67,7 +78,7 @@ def _windows_home(env_map: Mapping[str, str], home_override: str | None) -> str:
 def _resolve_windows_paths(env_map: Mapping[str, str], home_override: str | None) -> RehitchPathStrings:
     home = _windows_home(env_map, home_override)
     local_app = env_map.get("LOCALAPPDATA") or _join_platform(home, "nt", "AppData", "Local")
-    roaming_app = env_map.get("APPDATA") or _join_platform(home, "nt", "AppData", "Roaming")
+    opencode_db, opencode_config = _opencode_paths(env_map, home, "nt")
     return RehitchPathStrings(
         rehitch_data_dir=env_map.get("REHITCH_DATA_HOME") or _join_platform(local_app, "nt", "rehitch"),
         claude_home=env_map.get("CLAUDE_CONFIG_DIR") or _join_platform(home, "nt", ".claude"),
@@ -76,10 +87,8 @@ def _resolve_windows_paths(env_map: Mapping[str, str], home_override: str | None
         or _join_platform(home, "nt", ".gemini", "antigravity-cli"),
         antigravity_home=env_map.get("ANTIGRAVITY_HOME")
         or _join_platform(home, "nt", ".gemini", "antigravity"),
-        opencode_db_path=env_map.get("OPENCODE_DB_PATH")
-        or _join_platform(local_app, "nt", "opencode", "opencode.db"),
-        opencode_config_dir=env_map.get("OPENCODE_CONFIG_DIR")
-        or _join_platform(roaming_app, "nt", "opencode"),
+        opencode_db_path=opencode_db,
+        opencode_config_dir=opencode_config,
     )
 
 
@@ -91,16 +100,12 @@ def _resolve_posix_paths(
 ) -> RehitchPathStrings:
     home = home_override if home_override is not None else env_map.get("HOME") or str(Path.home())
     xdg_data = env_map.get("XDG_DATA_HOME") or _join_platform(home, "posix", ".local", "share")
-    xdg_config = env_map.get("XDG_CONFIG_HOME") or _join_platform(home, "posix", ".config")
+    opencode_db, opencode_config = _opencode_paths(env_map, home, "posix")
 
     if platform_name == "darwin":
         data_default = _join_platform(home, "posix", "Library", "Application Support", "rehitch")
-        opencode_db_default = _join_platform(home, "posix", ".local", "share", "opencode", "opencode.db")
-        opencode_cfg_default = _join_platform(home, "posix", ".config", "opencode")
     else:
         data_default = _join_platform(xdg_data, "posix", "rehitch")
-        opencode_db_default = _join_platform(xdg_data, "posix", "opencode", "opencode.db")
-        opencode_cfg_default = _join_platform(xdg_config, "posix", "opencode")
 
     agy_default = _join_platform(home, "posix", ".gemini", "antigravity")
     jetski_fallback = _join_platform(home, "posix", ".gemini", "jetski")
@@ -115,8 +120,8 @@ def _resolve_posix_paths(
         antigravity_cli_home=env_map.get("ANTIGRAVITY_CLI_HOME")
         or _join_platform(home, "posix", ".gemini", "antigravity-cli"),
         antigravity_home=env_map.get("ANTIGRAVITY_HOME") or agy_default,
-        opencode_db_path=env_map.get("OPENCODE_DB_PATH") or opencode_db_default,
-        opencode_config_dir=env_map.get("OPENCODE_CONFIG_DIR") or opencode_cfg_default,
+        opencode_db_path=opencode_db,
+        opencode_config_dir=opencode_config,
     )
 
 

@@ -3,6 +3,7 @@ import os
 import re
 import shlex
 import uuid
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
@@ -25,7 +26,8 @@ from rehitch.domain.schemas.provenance import HarnessId, OriginStamp
 from rehitch.domain.schemas.sessions import CanonicalSession, SessionDescriptor
 from rehitch.domain.schemas.transfers import TransferOptions, WrittenTarget
 
-_OPENCODE_2_0_RE = re.compile(r"(?<!\d)2\.0\.\d+(?!\d)")
+SUPPORTED_OPENCODE_VERSIONS = "2.6.x"
+_SUPPORTED_VERSION_RE = re.compile(r"(?<!\d)2\.6\.\d+(?!\d)")
 
 
 def _quote_shell_arg(path_str: str) -> str:
@@ -33,6 +35,22 @@ def _quote_shell_arg(path_str: str) -> str:
         escaped = path_str.replace('"', '\\"')
         return f'"{escaped}"' if any(c in path_str for c in " \t&^|<>") else path_str
     return shlex.quote(path_str)
+
+
+def _import_commands(bundle_paths: Sequence[Path], directory: str, session_id: str) -> str:
+    folder = _quote_shell_arg(directory)
+    steps = [
+        f"opencode session import --standalone --directory {folder} {_quote_shell_arg(str(path))}" for path in bundle_paths
+    ]
+    return " && ".join([*steps, f"opencode -s {session_id}"])
+
+
+def _refuse_untested_version(cli_version: str, allow_untested_cli: bool) -> None:
+    if _SUPPORTED_VERSION_RE.search(cli_version) is None and not allow_untested_cli:
+        raise UnsupportedVersionError(
+            f"Detected OpenCode CLI version '{cli_version}' is outside tested {SUPPORTED_OPENCODE_VERSIONS}; "
+            "pass --output-bundle for offline export or --allow-untested-cli to import anyway."
+        )
 
 
 def _timestamp_epoch(raw: str | None) -> float:
@@ -64,9 +82,12 @@ def _quick_bundle_descriptor(
         return None
     session_id = str(info.get("id") or bundle_file.stem)
     loc = info.get("location")
-    cwd = str(loc["path"]) if isinstance(loc, dict) and isinstance(loc.get("path"), str) else None
+    folder = (loc.get("directory") or loc.get("path")) if isinstance(loc, dict) else None
+    cwd = folder if isinstance(folder, str) else None
     if cwd is None and isinstance(info.get("directory"), str):
         cwd = str(info["directory"])
+    parent = info.get("parentID")
+    parent_id = parent if isinstance(parent, str) and parent else None
     title = str(info["title"]).strip() if isinstance(info.get("title"), str) and info["title"].strip() else None
     raw_time = info.get("time")
     t_info = raw_time if isinstance(raw_time, dict) else {}
@@ -87,7 +108,8 @@ def _quick_bundle_descriptor(
         started_at=started_at,
         updated_at=updated_at,
         byte_size=size,
-        is_subagent=False,
+        is_subagent=parent_id is not None,
+        parent_session_id=parent_id,
     )
 
 
@@ -406,7 +428,7 @@ class OpenCodeAdapter(IHarnessAdapter):
 
         """
 
-        Write a validated OpenCode 2.0 JSON bundle and optionally register it via `opencode session import`.
+        Write a validated OpenCode 2.x JSON bundle and optionally register it via `opencode session import`.
 
 
         Parameters
@@ -429,8 +451,7 @@ class OpenCodeAdapter(IHarnessAdapter):
 
         Raises
         ------
-        UnsupportedVersionError
-            When a non-`2.0.x` OpenCode CLI is detected without `--allow-untested-cli` or `--output-bundle`.
+        None.
 
         """
 
@@ -451,19 +472,15 @@ class OpenCodeAdapter(IHarnessAdapter):
 
         cli_version = self._cli_bridge.detect_version()
         if cli_version and options.output_bundle_path is None:
-            if _OPENCODE_2_0_RE.search(cli_version) is None and not options.allow_untested_cli:
-                raise UnsupportedVersionError(
-                    f"Detected OpenCode CLI version '{cli_version}' is outside tested 2.0.x; "
-                    "pass --output-bundle for offline export or --allow-untested-cli to import anyway."
-                )
+            _refuse_untested_version(cli_version, options.allow_untested_cli)
             # Registered first, because an import can store the session and still fail or time out.
             self._register_cli_rollback(target_session_id, journal)
-            self._cli_bridge.import_bundle(bundle_path)
+            self._cli_bridge.import_bundle(bundle_path, effective_cwd)
             exported_text = self._cli_bridge.export_bundle(target_session_id)
             bundle_path.write_bytes(exported_text.encode("utf-8"))
             resume_cmd = f"opencode -s {target_session_id}"
         else:
-            resume_cmd = self.resume_command(target_session_id, str(bundle_path))
+            resume_cmd = _import_commands([bundle_path], effective_cwd, target_session_id)
 
         return WrittenTarget(
             target_harness="opencode",

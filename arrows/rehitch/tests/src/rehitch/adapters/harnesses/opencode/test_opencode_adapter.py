@@ -26,14 +26,14 @@ FIXTURES_ROOT = Path(__file__).resolve().parents[5] / "fixtures"
 
 
 class _FakeOpenCodeBridge(IOpenCodeCliBridge):
-    def __init__(self, version: str | None = "2.0.23") -> None:
+    def __init__(self, version: str | None = "2.6.7") -> None:
         self._version = version
         self.stored: dict[str, str] = {}
 
     def detect_version(self) -> str | None:
         return self._version
 
-    def import_bundle(self, bundle_path: Path) -> None:
+    def import_bundle(self, bundle_path: Path, directory: str) -> None:
         raw = bundle_path.read_text(encoding="utf-8")
         data = json.loads(raw)
         sid = str(data["info"]["id"])
@@ -219,7 +219,7 @@ def test_opencode_bundle_round_trip_cli_and_offline_fallback(tmp_path: Path) -> 
     assert "FAKE_OPENCODE_PROV_STATE" not in out_bundle.read_text(encoding="utf-8")
 
     # Active CLI bridge mode invokes import & export verification cleanly.
-    fake_cli = _FakeOpenCodeBridge("2.0.23")
+    fake_cli = _FakeOpenCodeBridge("2.6.7")
     online_oc = OpenCodeAdapter(
         opencode_db_path=tmp_path / "missing.db",
         bundles_dir=oc_dir / "bundles",
@@ -397,7 +397,7 @@ def test_opencode_cli_version_gate_rollback_delete_and_no_primary_model(tmp_path
     # C11: Failed verification triggers rollback delete_session cleanup on CLI bridge.
     class _CorruptExportBridge(_FakeOpenCodeBridge):
         def __init__(self) -> None:
-            super().__init__("2.0.23")
+            super().__init__("2.6.7")
             self.deleted: list[str] = []
 
         def export_bundle(self, session_id: str) -> str:
@@ -538,8 +538,8 @@ def test_opencode_shared_db_bounds_per_session_not_whole_database(tmp_path: Path
 
 
 class _ImportTimesOutBridge(_FakeOpenCodeBridge):
-    def import_bundle(self, bundle_path: Path) -> None:
-        super().import_bundle(bundle_path)
+    def import_bundle(self, bundle_path: Path, directory: str) -> None:
+        super().import_bundle(bundle_path, directory)
         raise CorruptSessionError("opencode session import failed to execute: timed out")
 
     def delete_session(self, session_id: str) -> None:

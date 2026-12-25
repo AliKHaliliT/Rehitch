@@ -47,8 +47,8 @@ def test_resolve_paths_across_linux_macos_and_windows() -> None:
     )
     assert win.rehitch_data_dir == r"C:\Users\alice\AppData\Local\rehitch"
     assert win.claude_home == r"C:\Users\alice\.claude"
-    assert win.opencode_db_path == r"C:\Users\alice\AppData\Local\opencode\opencode.db"
-    assert win.opencode_config_dir == r"C:\Users\alice\AppData\Roaming\opencode"
+    assert win.opencode_db_path == r"C:\Users\alice\.local\share\opencode\opencode.db"
+    assert win.opencode_config_dir == r"C:\Users\alice\.config\opencode"
 
     override = resolve_path_strings(
         env={"CLAUDE_CONFIG_DIR": "/custom/claude", "CODEX_HOME": "/custom/codex"},
@@ -58,6 +58,26 @@ def test_resolve_paths_across_linux_macos_and_windows() -> None:
     )
     assert override.claude_home == "/custom/claude"
     assert override.codex_home == "/custom/codex"
+
+
+@pytest.mark.parametrize(
+    ("platform_name", "home", "data", "expected"),
+    [
+        ("linux", "/home/alice", "/data", "/data/opencode/other.db"),
+        ("darwin", "/Users/alice", "/data", "/data/opencode/other.db"),
+        ("win32", r"C:\Users\alice", r"D:\data", r"D:\data\opencode\other.db"),
+    ],
+)
+def test_opencode_store_follows_the_variables_opencode_reads(
+    platform_name: str, home: str, data: str, expected: str
+) -> None:
+    env = {"XDG_DATA_HOME": data, "XDG_CONFIG_HOME": data, "OPENCODE_DB": "other.db"}
+    paths = resolve_path_strings(env=env, platform_name=platform_name, home_dir=home)
+    assert paths.opencode_db_path == expected
+    assert paths.opencode_config_dir == expected.removesuffix("other.db")[:-1]
+    elsewhere = expected.replace("data", "elsewhere")
+    absolute = resolve_path_strings(env={**env, "OPENCODE_DB": elsewhere}, platform_name=platform_name, home_dir=home)
+    assert absolute.opencode_db_path == elsewhere
 
 
 def test_uri_and_claude_slug_codecs() -> None:

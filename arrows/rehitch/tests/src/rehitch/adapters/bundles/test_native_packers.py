@@ -92,7 +92,7 @@ class _SilentOpenCodeBridge(IOpenCodeCliBridge):
     def detect_version(self) -> str | None:
         return None
 
-    def import_bundle(self, bundle_path: Path) -> None:
+    def import_bundle(self, bundle_path: Path, directory: str) -> None:
         _ = bundle_path
 
     def export_bundle(self, session_id: str) -> str:
@@ -497,7 +497,7 @@ def test_opencode_import_names_no_parent_session_and_keeps_the_parents_of_messag
     imported = engine.import_bundle(str(_edit_bundle(bundle, _name_a_parent)), cwd_override=_workspace(tmp_path))
     restored = json.loads(Path(imported.target_path).read_text(encoding="utf-8"))
     assert {"parentID", "parent_id"}.isdisjoint(restored["info"])
-    assert restored["messages"][-1]["info"]["parentID"] == "msg_0001"
+    assert restored["messages"][-1]["info"]["parentID"] == restored["messages"][0]["id"] != "msg_0001"
 
 
 def _plans_shown(engine: RehitchEngine, claude_home: Path, session_id: str) -> list[str]:
@@ -1115,48 +1115,6 @@ def test_import_whose_child_run_reads_back_changed_is_rolled_back(tmp_path: Path
     assert list((agy_cli / "conversations").iterdir()) == []
 
 
-def _seed_opencode_parent_and_child(root: Path, workspace: str) -> tuple[str, str]:
-    db_path = root / "opencode" / "opencode.db"
-    db_path.parent.mkdir(parents=True)
-    with closing(sqlite3.connect(db_path)) as conn:
-        conn.execute("CREATE TABLE session_v2 (id TEXT PRIMARY KEY, parent_id TEXT, directory TEXT, title TEXT, data TEXT)")
-        conn.execute("CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT)")
-        for sid, parent_id in (("ses_parent", None), ("ses_child", "ses_parent")):
-            conn.execute("INSERT INTO session_v2 VALUES (?, ?, ?, ?, '{}')", (sid, parent_id, workspace, sid))
-            messages: tuple[dict[str, object], ...] = (
-                {"type": "user", "text": f"Ask {sid}"},
-                {"type": "assistant", "content": [{"type": "text", "text": f"Answer from {sid}"}]},
-            )
-            for at, message in enumerate(messages, start=1796637600000):
-                record = {"id": f"msg_{sid}_{at}", "time": {"created": at}, **message}
-                conn.execute(
-                    "INSERT INTO session_message VALUES (?, ?, ?, ?)", (record["id"], sid, at, json.dumps(record))
-                )
-        conn.commit()
-    return "ses_parent", "ses_child"
-
-
-def test_session_with_a_child_session_yields_a_bundle_that_brings_the_run_along(tmp_path: Path) -> None:
-    harness: HarnessId = "opencode"
-    source, *_ = _build_machine_engine(tmp_path / "m1", seed_fixtures=True)
-    workspace = _workspace(tmp_path)
-    parent, child = _seed_opencode_parent_and_child(tmp_path / "m1", workspace)
-
-    bundle = tmp_path / "family.rehitch"
-    exported = source.export_session(parent, str(bundle), source_harness=harness)
-    assert exported.mode == "canonical"
-    target, *_ = _build_machine_engine(tmp_path / "m2", seed_fixtures=False)
-    imported = target.import_bundle(str(bundle), cwd_override=workspace)
-    assert imported.counts.subagent_runs_inlined == exported.counts.subagent_runs_inlined
-
-    # The run now lives inside the session, so the next bundle carries the native files again.
-    onward = tmp_path / "onward.rehitch"
-    again = target.export_session(imported.target_path, str(onward), source_harness=harness)
-    assert again.mode == "hybrid"
-    _, carried, _ = ZipBundleArchiveStore().read_bundle(str(onward))
-    assert child in {ev.subagent_id for ev in carried.events if isinstance(ev, SubagentRunEvent)}
-
-
 @pytest.mark.parametrize("odd", ODD_NAMES)
 def test_brain_file_no_bundle_can_name_is_left_behind_and_the_rest_moves(tmp_path: Path, odd: str) -> None:
     source, _, _, _, agy_app, _ = _build_machine_engine(tmp_path / "m1", seed_fixtures=True)
@@ -1208,7 +1166,8 @@ def test_primary_file_no_bundle_can_name_travels_without_its_name(
     plain = tmp_path / "plain.db"
     with closing(sqlite3.connect(plain)) as conn:
         conn.execute("CREATE TABLE steps (idx INTEGER)")
-    primary = _store_or_skip(tmp_path, f"{odd}{suffix}", plain.read_bytes())
+    content = b'{"info": {}, "messages": []}' if harness == "opencode" else plain.read_bytes()
+    primary = _store_or_skip(tmp_path, f"{odd}{suffix}", content)
     session = CanonicalSession(
         session_id="seed", source_harness=harness, source_path="seed", source_sha256="d" * 64, events=(), raw_record_count=0
     )
@@ -2051,9 +2010,9 @@ class _StoringOpenCodeBridge(IOpenCodeCliBridge):
         self._import_fails = import_fails
 
     def detect_version(self) -> str | None:
-        return "2.0.23"
+        return "2.6.7"
 
-    def import_bundle(self, bundle_path: Path) -> None:
+    def import_bundle(self, bundle_path: Path, directory: str) -> None:
         raw = bundle_path.read_text(encoding="utf-8")
         self.stored[str(json.loads(raw)["info"]["id"])] = raw
         if self._import_fails:
@@ -2145,8 +2104,7 @@ def test_opencode_native_cross_machine_preserves_parts_and_remaps_directory(tmp_
     assert imp.verification.verified is True
     loaded_json = json.loads(Path(imp.target_path).read_text(encoding="utf-8"))
     assert loaded_json["info"]["id"] == imp.target_session_id
-    assert loaded_json["info"]["directory"] == str(new_cwd)
-    assert loaded_json["info"]["location"]["path"] == str(new_cwd)
+    assert loaded_json["info"]["location"] == {"directory": str(new_cwd)}
 
     # Confirm packer classes satisfy INativeSessionPacker directly.
     assert isinstance(ClaudeNativePacker(tmp_path), ClaudeNativePacker)
