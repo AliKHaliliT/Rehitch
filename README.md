@@ -101,7 +101,7 @@ Token counts are offline estimates. Text the model will see is scored with Byte-
 
 - **Sessions of the Antigravity desktop editor stay closed.** Its `.pb` files are encrypted on disk. Support covers the SQLite databases of the Antigravity command-line tool and the readable `transcript.jsonl` logs in its brain folder.
 - **Token counts are approximate.** Whole sessions of English, code, and JSON land within `-3.3%` to `+6.2%` of `o200k_base` and `cl100k_base` (see [0010. Estimate context tokens with a content-only offline heuristic](arrows/rehitch/docs/decisions/0010-estimate-tokens-with-content-only-offline-heuristic.md)). Other scripts vary more, and an attachment that is not an image counts as 512 tokens.
-- **There is no cloud sync, by design.** Still open are a compact handoff for moves to a stronger model [ganz2026], sending a bundle directly over SSH, branching from a chosen turn, incremental handoffs, a Model Context Protocol server, ATIF export, and automatic redaction of secrets.
+- **Some features are not built yet.** These are a compact handoff for moves to a stronger model [ganz2026], sending a bundle directly over SSH, branching from a chosen turn, incremental handoffs, a Model Context Protocol server, ATIF export, and automatic redaction of secrets.
 
 ### What Each Harness Stores
 
