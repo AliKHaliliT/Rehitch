@@ -8,4 +8,4 @@
   - [0010. XML provenance round-trips verified across multi-hop chains](../claims/0010-xml-provenance-round-trips-verified-across-multi-hop-chains.md)
   - [0011. Project-slug and URI codecs verified across three operating systems](../claims/0011-project-slug-and-uri-codecs-verified-across-three-oses.md)
   - [0012. Boundary trimming and offline overflow archival verified](../claims/0012-boundary-trim-and-overflow-archival-verified-offline.md)
-- **Verified**: 0009 at f4e036f202167b1d8b9166208beb1e7597b830ba, 0010 at f4e036f202167b1d8b9166208beb1e7597b830ba, 0011 at f4e036f202167b1d8b9166208beb1e7597b830ba, 0012 at f4e036f202167b1d8b9166208beb1e7597b830ba.
+- **Verified**: 0009 at 055447b9f8714ef15257330ef6edd0085bd560b7, 0010 at 055447b9f8714ef15257330ef6edd0085bd560b7, 0011 at 055447b9f8714ef15257330ef6edd0085bd560b7, 0012 at 055447b9f8714ef15257330ef6edd0085bd560b7.
