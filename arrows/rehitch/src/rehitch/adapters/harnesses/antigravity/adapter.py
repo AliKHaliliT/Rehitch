@@ -610,7 +610,7 @@ class AntigravityAdapter(IHarnessAdapter):
         if effective_cwd[:7].lower() == "file://":
             effective_cwd = file_uri_to_path(effective_cwd)
 
-        attachments_dir = self._app_root() / "brain" / target_session_id / "attachments"
+        attachments_dir = self._cli_root() / "brain" / target_session_id / "attachments"
         built = build_antigravity_db_bytes(
             session=session,
             origin=origin,
@@ -620,7 +620,7 @@ class AntigravityAdapter(IHarnessAdapter):
         )
         title = session.title or f"Rehitch from {origin.source_harness}"
         brain_sidecars = write_brain_artifacts(
-            antigravity_home=self._app_root(),
+            brain_home=self._cli_root(),
             target_session_id=target_session_id,
             artifacts=built.artifacts,
             memories=built.memories,

@@ -630,7 +630,7 @@ def test_antigravity_wal_summary_write_and_rollback_leaves_zero_corruption(tmp_p
     )
     assert outcome.verification.verified is True
     # H10: imported_memories.md is ALWAYS materialized inside session-scoped brain/<id>/ even when sync_memories=False.
-    assert (app_home / "brain" / outcome.target_session_id / "imported_memories.md").is_file()
+    assert (cli_home / "brain" / outcome.target_session_id / "imported_memories.md").is_file()
     with closing(sqlite3.connect(str(sum_db))) as conn:
         ids = {str(r[0]) for r in conn.execute("SELECT conversation_id FROM conversation_summaries").fetchall()}
     assert "wal-preexisting-1" in ids
@@ -931,7 +931,7 @@ def test_antigravity_brain_attachments_round_trip_and_refuse_traversal(tmp_path:
 
     out = service.transfer(seed_written.primary_path, "claude", TransferOptions(target_harness="antigravity"))
     assert out.verification.verified is True
-    att_dir = app_home / "brain" / out.target_session_id / "attachments"
+    att_dir = cli_home / "brain" / out.target_session_id / "attachments"
     saved_pngs = sorted(att_dir.glob("*.png"))
     assert len(saved_pngs) == 2
     assert all(p.read_bytes() == png_bytes for p in saved_pngs)
@@ -951,6 +951,20 @@ def test_antigravity_brain_attachments_round_trip_and_refuse_traversal(tmp_path:
     )
     assert escaped_atts == ()
     assert "[attachment omitted: image/png (evil.png)]" in escaped_text
+
+
+def test_plan_is_read_from_the_folder_of_agy_before_that_of_the_editor(tmp_path: Path) -> None:
+    cli_home, app_home, db_path = _build_native_antigravity_store(tmp_path)
+    shutil.rmtree(app_home / "brain")
+    adapter = AntigravityAdapter(antigravity_cli_home=cli_home, antigravity_home=app_home)
+    plans: list[list[str]] = []
+    for home, text in ((app_home, "Plan of the editor"), (cli_home, "Plan of agy")):
+        folder = home / "brain" / CONV_ID
+        folder.mkdir(parents=True)
+        (folder / "implementation_plan.md").write_text(text, encoding="utf-8")
+        events = adapter.read_session(str(db_path)).events
+        plans.append([ev.content for ev in events if isinstance(ev, ArtifactSnapshotEvent) and ev.artifact_kind == "plan"])
+    assert plans == [["Plan of the editor"], ["Plan of agy"]]
 
 
 def test_antigravity_1_5_31_field14_opaque_signature_is_stripped_and_counted(tmp_path: Path) -> None:

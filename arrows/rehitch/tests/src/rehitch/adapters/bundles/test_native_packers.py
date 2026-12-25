@@ -356,15 +356,15 @@ def test_preserved_id_that_a_disk_ignoring_case_would_mix_up_with_a_stored_one_i
         engine.import_bundle(str(second), cwd_override=str(tmp_path), preserve_session_id=True)
 
 
-@pytest.mark.parametrize("left", ["brain folder", "summary row"])
+@pytest.mark.parametrize("left", ["brain folder", "brain folder of the editor", "summary row"])
 def test_antigravity_preserved_id_of_a_conversation_no_listing_shows_is_refused(tmp_path: Path, left: str) -> None:
     bundle, session_id = _export_bundle(tmp_path, "antigravity")
     engine, _, _, agy_cli, agy_app, _ = _build_machine_engine(tmp_path / "m2", seed_fixtures=False)
-    brain = agy_app / "brain" / session_id
+    brain = (agy_app if left.endswith("editor") else agy_cli) / "brain" / session_id
     if left == "summary row":
         engine.import_bundle(str(bundle), cwd_override=_workspace(tmp_path), preserve_session_id=True)
         (agy_cli / "conversations" / f"{session_id}.db").unlink()
-        shutil.rmtree(brain)
+        shutil.rmtree(brain, ignore_errors=True)
     else:
         (brain / "attachments").mkdir(parents=True)
         (brain / "attachments" / "own.png").write_bytes(b"kept")
@@ -387,12 +387,12 @@ def test_antigravity_id_can_still_be_preserved_after_an_import_that_failed(tmp_p
         )
 
     attached = str(_edit_bundle(bundle, _attach_a_file))
-    engine, _, _, agy_cli, agy_app, _ = _build_machine_engine(tmp_path / "m2", seed_fixtures=False)
+    engine, _, _, agy_cli, *_ = _build_machine_engine(tmp_path / "m2", seed_fixtures=False)
     summaries = agy_cli / "conversation_summaries.db"
     summaries.write_bytes(b"no database")
     with pytest.raises(CorruptSessionError, match="summary DB"):
         engine.import_bundle(attached, cwd_override=_workspace(tmp_path), preserve_session_id=True)
-    assert [path.is_dir() for path in (agy_app / "brain" / session_id).rglob("*")] == [True]
+    assert [path.is_dir() for path in (agy_cli / "brain" / session_id).rglob("*")] == [True]
     summaries.unlink()
     imported = engine.import_bundle(attached, cwd_override=_workspace(tmp_path), preserve_session_id=True)
     assert imported.target_session_id == session_id
@@ -905,7 +905,7 @@ def test_antigravity_child_conversations_travel_as_conversations_of_their_own(tm
     assert [listed[one].is_subagent for one in new_ids] == [False, True, True]
     assert {Path(str(row.cwd)) for row in listed.values()} == {folder}
     for name, old_id, new_id in zip(FAMILY, old_ids, new_ids, strict=True):
-        assert (agy_app / "brain" / new_id / "walkthrough.md").read_text(encoding="utf-8") == f"Done by the {name}."
+        assert (agy_cli / "brain" / new_id / "walkthrough.md").read_text(encoding="utf-8") == f"Done by the {name}."
         before = _step_values(source_cli / "conversations" / f"{old_id}.db")
         after = _step_values(agy_cli / "conversations" / f"{new_id}.db")
         expected = [row[4] for row in before]
@@ -1115,6 +1115,31 @@ def test_import_whose_child_run_reads_back_changed_is_rolled_back(tmp_path: Path
     assert list((agy_cli / "conversations").iterdir()) == []
 
 
+def test_brain_files_travel_from_the_folder_of_agy_and_what_agy_keeps_for_itself_stays(tmp_path: Path) -> None:
+    source, _, _, agy_cli, agy_app, _ = _build_machine_engine(tmp_path / "m1", seed_fixtures=True)
+    session_id = source.transfer(OPENCODE_ID, "antigravity", cwd_override=_workspace(tmp_path)).target_session_id
+    files = {
+        agy_cli: {"walkthrough.md": "of agy", ".user_uploaded/photo.png": "upload", ".system_generated/log.txt": "log"},
+        agy_app: {"walkthrough.md": "of the editor", "task.md": "- [x] Done"},
+    }
+    for home, contents in files.items():
+        for name, content in contents.items():
+            path = home / "brain" / session_id / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content, encoding="utf-8")
+    bundle = tmp_path / "brain.rehitch"
+    assert source.export_session(session_id, str(bundle), source_harness="antigravity").mode == "hybrid"
+    target, _, _, target_cli, target_app, _ = _build_machine_engine(tmp_path / "m2", seed_fixtures=False)
+    imported = target.import_bundle(str(bundle), cwd_override=_workspace(tmp_path))
+    restored = target_cli / "brain" / imported.target_session_id
+    found = {path.relative_to(restored).as_posix(): path.read_text(encoding="utf-8") for path in restored.rglob("*.*") if path.is_file()}
+    assert {name: found.get(name) for name in ("walkthrough.md", "task.md", ".user_uploaded/photo.png")} == {
+        "walkthrough.md": "of agy", "task.md": "- [x] Done", ".user_uploaded/photo.png": "upload"
+    }
+    assert not any(name.startswith(".system_generated") for name in found)
+    assert not (target_app / "brain" / imported.target_session_id).exists()
+
+
 @pytest.mark.parametrize("odd", ODD_NAMES)
 def test_brain_file_no_bundle_can_name_is_left_behind_and_the_rest_moves(tmp_path: Path, odd: str) -> None:
     source, _, _, _, agy_app, _ = _build_machine_engine(tmp_path / "m1", seed_fixtures=True)
@@ -1124,10 +1149,10 @@ def test_brain_file_no_bundle_can_name_is_left_behind_and_the_rest_moves(tmp_pat
 
     bundle = tmp_path / "odd.rehitch"
     assert source.export_session(session_id, str(bundle), source_harness="antigravity").mode == "hybrid"
-    target, _, _, _, target_app, _ = _build_machine_engine(tmp_path / "m2", seed_fixtures=False)
+    target, _, _, target_cli, *_ = _build_machine_engine(tmp_path / "m2", seed_fixtures=False)
     imported = target.import_bundle(str(bundle), cwd_override=_workspace(tmp_path))
     assert imported.applied_mode == "native"
-    restored = {path.name for path in (target_app / "brain" / imported.target_session_id).iterdir()}
+    restored = {path.name for path in (target_cli / "brain" / imported.target_session_id).iterdir()}
     assert "plain.txt" in restored
     assert f"{odd}.txt" not in restored
 
@@ -1742,7 +1767,7 @@ def test_antigravity_native_cross_machine_preserves_checkpoint_brain_wal_and_gua
         assert str(new_cwd_dir.name) in (first_text(decode_fields(ws_blob), 1) or "")
 
     # Verify brain attachment restored byte-for-byte under the new conversation UUID.
-    restored_attachments = list((m2_agy_app / "brain" / imp.target_session_id / "attachments").glob("*.png"))
+    restored_attachments = list((m2_agy_cli / "brain" / imp.target_session_id / "attachments").glob("*.png"))
     assert len(restored_attachments) == 1
     assert sha256(restored_attachments[0].read_bytes()).hexdigest() == png_sha
     # Keep build_antigravity_db_bytes imported cleanly check avoided if unused.
@@ -1775,19 +1800,19 @@ def test_memory_notes_in_another_encoding_stop_a_sync_and_stay_as_they_are(
 
 @pytest.mark.parametrize("kept", [None, "# Imported Memories\n\nKept by hand.\n"])
 def test_synced_memories_join_the_memory_file_an_antigravity_bundle_brings(tmp_path: Path, kept: str | None) -> None:
-    source, _, _, _, agy_app, _ = _build_machine_engine(tmp_path / "m1", seed_fixtures=True)
+    source, _, _, agy_cli, *_ = _build_machine_engine(tmp_path / "m1", seed_fixtures=True)
     session_id = source.transfer(CLAUDE_ID, "antigravity", cwd_override=_workspace(tmp_path)).target_session_id
-    memory_file = agy_app / "brain" / session_id / "imported_memories.md"
+    memory_file = agy_cli / "brain" / session_id / "imported_memories.md"
     complete = memory_file.read_text(encoding="utf-8")
     if kept is not None:
         memory_file.write_bytes(kept.encode())
     bundle = tmp_path / "memories.rehitch"
     source.export_session(session_id, str(bundle), source_harness="antigravity")
 
-    target, _, _, _, target_app, _ = _build_machine_engine(tmp_path / "m2", seed_fixtures=False)
+    target, _, _, target_cli, *_ = _build_machine_engine(tmp_path / "m2", seed_fixtures=False)
     imported = target.import_bundle(str(bundle), cwd_override=_workspace(tmp_path), sync_memories=True)
     assert imported.applied_mode == "native"
-    restored = (target_app / "brain" / imported.target_session_id / "imported_memories.md").read_text(encoding="utf-8")
+    restored = (target_cli / "brain" / imported.target_session_id / "imported_memories.md").read_text(encoding="utf-8")
     sections = complete.partition("# Imported Memories\n\n")[2]
     assert "## [" in sections
     assert restored == (complete if kept is None else f"{kept}\n{sections}")

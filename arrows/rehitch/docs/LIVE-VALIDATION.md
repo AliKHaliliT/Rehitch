@@ -92,7 +92,7 @@ For EVERY harness marked LIVE in Phase 0, create a fresh multi-turn session work
      * Create a plan / artifact file (for example rehitch-sandbox-plan.md or the harness's native plan/brain artifact such as implementation_plan.md, task.md, walkthrough.md, or Codex update_plan) and a mixed-status task checklist (completed, in-progress, and pending items) if native checklist tools are available in headless mode.
    - Workspace-scoped memory seeding:
      * For Claude Code: create ~/.claude/projects/<sandbox-slug>/memory/MEMORY.md with concise sandbox pricing notes AND a topic file billing_rules.md whose YAML frontmatter uses nested metadata ("metadata:\n  type: feedback") to verify nested frontmatter parsing and multi-hop deduplication.
-     * For Antigravity: verify or create session-scoped brain artifacts under ~/.gemini/antigravity/brain/<session-id>/ (such as implementation_plan.md and task.md) without touching global knowledge/.
+     * For Antigravity: verify or create session-scoped brain artifacts under ~/.gemini/antigravity-cli/brain/<session-id>/ (such as implementation_plan.md and task.md) without touching global knowledge/.
 2. Turn 1 (Mid-session model or reasoning-effort switch + follow-up):
    - Resume the seed session with a different model or reasoning effort setting (for example switching sonnet to opus in Claude, or switching models/effort in Codex / Antigravity / OpenCode).
    - Ask it to summarize the subagent audit findings and quote UNICODE-PATH-SENTINEL-88 from "café notes.txt" so pre-switch and post-switch assistant turns carry distinct model identifiers.

@@ -9,9 +9,10 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Literal, cast
 
-from rehitch.adapters.filesystem import file_uri_to_path, is_safe_file_name, read_bounded_jsonl
+from rehitch.adapters.filesystem import file_uri_to_path, read_bounded_jsonl
 from rehitch.adapters.harnesses.antigravity.brain_io import (
     extract_antigravity_attachments,
+    find_brain_dirs,
     read_brain_artifacts,
 )
 from rehitch.adapters.harnesses.antigravity.knowledge_reader import read_knowledge_memories
@@ -1120,6 +1121,7 @@ def _merge_sidecar_events(
     cwd: str | None,
     session_id: str,
     updated_at: str | None = None,
+    brain_homes: Sequence[Path] = (),
 ) -> tuple[TimelineEvent, ...]:
     allow_host_memories = _has_post_transfer_activity(events, origins, updated_at)
     existing_mem = {(ev.scope, ev.title) for ev in events if isinstance(ev, MemorySnapshotEvent)}
@@ -1149,7 +1151,11 @@ def _merge_sidecar_events(
         if isinstance(ev, ArtifactSnapshotEvent)
     }
     sidecar_artifacts: list[ArtifactSnapshotEvent] = []
-    for art in read_brain_artifacts(antigravity_home, session_id):
+    found: dict[str, ArtifactSnapshotEvent] = {}
+    for home in brain_homes or (antigravity_home,):
+        for art in read_brain_artifacts(home, session_id):
+            found.setdefault(art.title, art)
+    for art in found.values():
         if (art.artifact_kind, art.source_relpath) in existing_art_keys:
             continue
         norm_kind = _norm_artifact_kind(art.artifact_kind)
@@ -1179,11 +1185,8 @@ def _read_antigravity_db(
     if not steps:
         raise CorruptSessionError(f"Empty Antigravity step table in {session_path}")
 
-    attachments_dir = (
-        antigravity_home / "brain" / session_id / "attachments"
-        if is_safe_file_name(session_id)
-        else None
-    )
+    brain_dirs = find_brain_dirs(antigravity_cli_home, antigravity_home, session_id)
+    attachments_dir = next((folder / "attachments" for folder in brain_dirs if (folder / "attachments").is_dir()), None)
     state = _AgyParseState(
         session_id=session_id,
         subagents=child_runs,
@@ -1204,7 +1207,13 @@ def _read_antigravity_db(
 
     state.finalize_unmatched_and_subagents()
     all_events = _merge_sidecar_events(
-        state.events, state.origins, antigravity_home, cwd, session_id, updated_at
+        state.events,
+        state.origins,
+        antigravity_home,
+        cwd,
+        session_id,
+        updated_at,
+        brain_homes=[folder.parent.parent for folder in brain_dirs],
     )
     return CanonicalSession(
         session_id=session_id,

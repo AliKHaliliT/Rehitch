@@ -279,6 +279,41 @@ def _resolve_brain_artifact_path(brain_dir: Path, filename: str) -> Path | None:
     return candidates[0]
 
 
+def find_brain_dirs(antigravity_cli_home: Path, antigravity_home: Path, session_id: str) -> list[Path]:
+
+    """
+
+    Find the brain folders of one conversation, the one `agy` uses first.
+
+
+    Parameters
+    ----------
+    antigravity_cli_home : Path
+        Antigravity CLI root (`~/.gemini/antigravity-cli`), where `agy` keeps the folder.
+    antigravity_home : Path
+        Antigravity app root (`~/.gemini/antigravity`), where the desktop editor does and earlier transfers did.
+    session_id : str
+        Session identifier; one that is no plain file name has no brain folder.
+
+
+    Returns
+    -------
+    folders : list[Path]
+        Existing folders, without symlinks.
+
+
+    Raises
+    ------
+    None.
+
+    """
+
+    if not is_safe_file_name(session_id):
+        return []
+    folders = [home / "brain" / session_id for home in dict.fromkeys((antigravity_cli_home, antigravity_home))]
+    return [folder for folder in folders if folder.is_dir() and not folder.is_symlink()]
+
+
 def read_brain_artifacts(antigravity_home: Path, session_id: str) -> list[ArtifactSnapshotEvent]:
 
     """
@@ -406,7 +441,7 @@ def add_missing_memories(existing: bytes, memories: Sequence[MemorySnapshotEvent
 
 
 def write_brain_artifacts(
-    antigravity_home: Path,
+    brain_home: Path,
     target_session_id: str,
     artifacts: list[ArtifactSnapshotEvent],
     memories: list[MemorySnapshotEvent],
@@ -422,8 +457,8 @@ def write_brain_artifacts(
 
     Parameters
     ----------
-    antigravity_home : Path
-        Antigravity app root (`~/.gemini/antigravity`).
+    brain_home : Path
+        Root whose `brain` folder receives the files, `~/.gemini/antigravity-cli` for a session of `agy`.
     target_session_id : str
         Newly assigned target conversation UUID.
     artifacts : list[ArtifactSnapshotEvent]
@@ -464,7 +499,7 @@ def write_brain_artifacts(
         sections = _render_memory_sections(memories)
         latest_by_name[IMPORTED_MEMORIES_FILE] = "# Imported Memories\n\n" + "\n\n".join(sections) + "\n"
 
-    brain_dir = antigravity_home / "brain" / target_session_id
+    brain_dir = brain_home / "brain" / target_session_id
     sidecars: list[str] = []
     for filename, text in latest_by_name.items():
         path = brain_dir / filename

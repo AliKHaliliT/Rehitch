@@ -31,6 +31,7 @@ from rehitch.adapters.harnesses.antigravity.adapter import (
 from rehitch.adapters.harnesses.antigravity.brain_io import (
     IMPORTED_MEMORIES_FILE,
     add_missing_memories,
+    find_brain_dirs,
     write_brain_artifacts,
 )
 from rehitch.adapters.harnesses.antigravity.db_installer import (
@@ -126,16 +127,7 @@ def _read_summary_meta(
     return meta
 
 
-def _collect_brain_files(
-    app_home: Path,
-    session_id: str,
-    max_total_bytes: int,
-) -> list[NativePayloadFile]:
-    if not is_safe_file_name(session_id):
-        return []
-    brain_dir = app_home / "brain" / session_id
-    if not brain_dir.is_dir() or brain_dir.is_symlink():
-        return []
+def _collect_brain_files(brain_dir: Path, max_total_bytes: int) -> list[NativePayloadFile]:
     out: list[NativePayloadFile] = []
     used = 0
     for candidate in sorted(brain_dir.rglob("*")):
@@ -355,7 +347,7 @@ class AntigravityNativePacker(INativeSessionPacker):
         antigravity_cli_home : Path
             Antigravity CLI root (`~/.gemini/antigravity-cli`).
         antigravity_home : Path
-            Antigravity app/brain root (`~/.gemini/antigravity`).
+            Antigravity app root (`~/.gemini/antigravity`), read for brain files that are not in the CLI root.
         config : RehitchConfig | None
             Runtime byte bounds.
         cli_version_probe : Callable[[], str | None] | None
@@ -410,8 +402,12 @@ class AntigravityNativePacker(INativeSessionPacker):
         return _probe_agy_binary()
 
     def _brain_files(self, session_id: str, max_bytes: int, include_memories: bool) -> list[NativePayloadFile]:
-        found = _collect_brain_files(self._app_home, session_id, max_bytes)
-        return [item for item in found if include_memories or item.relpath != IMPORTED_MEMORIES_FILE]
+        found: dict[str | None, NativePayloadFile] = {}
+        for folder in find_brain_dirs(self._cli_home, self._app_home, session_id):
+            for item in _collect_brain_files(folder, max_bytes):
+                if found.setdefault(item.relpath, item) is item:
+                    max_bytes -= len(item.data)
+        return [item for item in found.values() if include_memories or item.relpath != IMPORTED_MEMORIES_FILE]
 
     def _snapshot_child(
         self, child_id: str, max_bytes: int, include_memories: bool
@@ -553,7 +549,8 @@ class AntigravityNativePacker(INativeSessionPacker):
 
     def _refuse_stored_session(self, session_id: str) -> None:
         # The listing misses a conversation without a readable database, and a rollback leaves empty brain folders.
-        brain_files = (path for path in (self._app_home / "brain" / session_id).rglob("*") if path.is_file())
+        folders = find_brain_dirs(self._cli_home, self._app_home, session_id)
+        brain_files = (path for folder in folders for path in folder.rglob("*") if path.is_file())
         if any(brain_files) or session_id in _summary_index(self._cli_home):
             raise TargetConflictError(
                 f"Antigravity already holds session '{session_id}'; re-run without --preserve-id to import a copy."
@@ -584,7 +581,7 @@ class AntigravityNativePacker(INativeSessionPacker):
         for item in child.brain_files:
             if not item.relpath or not is_safe_relpath(item.relpath):
                 raise CorruptSessionError(f"Unsafe Antigravity brain path in bundle: {item.relpath!r}")
-            dest = self._app_home / "brain" / new_id / item.relpath
+            dest = self._cli_home / "brain" / new_id / item.relpath
             journal.write_bytes_exclusive(str(dest), item.data)
             written.append(str(dest))
         # The run in the parent falls back on title and preview, so neither gets a stand-in here.
@@ -719,7 +716,7 @@ class AntigravityNativePacker(INativeSessionPacker):
             else []
         )
         sidecars: list[str] = []
-        brain_root = self._app_home / "brain" / target_session_id
+        brain_root = self._cli_home / "brain" / target_session_id
         for item in package.files:
             if item.sidecar_kind != "brain_file" or not item.relpath:
                 continue
@@ -735,7 +732,7 @@ class AntigravityNativePacker(INativeSessionPacker):
         if memories:
             sidecars.extend(
                 write_brain_artifacts(
-                    antigravity_home=self._app_home,
+                    brain_home=self._cli_home,
                     target_session_id=target_session_id,
                     artifacts=[],
                     memories=memories,
