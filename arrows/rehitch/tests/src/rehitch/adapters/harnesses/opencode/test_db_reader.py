@@ -1,4 +1,5 @@
 import base64
+import json
 import os
 import sqlite3
 from contextlib import closing
@@ -89,6 +90,24 @@ def test_file_opencode_stores_by_hash_counts_against_the_size_limit(tmp_path: Pa
     (tmp_path / "blobs" / sha256(PNG).hexdigest()).write_bytes(b"x" * 50_000)
     with pytest.raises(CorruptSessionError, match="exceeds maximum"):
         _adapter(db_path, RehitchConfig(max_source_bytes=20_000)).read_session(f"{db_path}#ses_parent")
+
+
+def test_loaded_skill_and_background_result_reach_the_session_and_a_subagent_report_only_its_run(tmp_path: Path) -> None:
+    db_path = _store(tmp_path)
+    notices = (
+        ("msg_s8", "skill", 8, {"skill": "tidy", "name": "tidy", "text": "Tidy up first."}),
+        ("msg_s9", "synthetic", 9, {"description": "npm test", "text": '<background-result kind="shell">2 failed</background-result>'}),
+    )
+    with closing(sqlite3.connect(db_path)) as conn:
+        for message_id, kind, seq, data in notices:
+            row = (message_id, kind, seq, json.dumps({**data, "time": {"created": 1796637600000}}))
+            conn.execute("INSERT INTO session_message VALUES (?, 'ses_parent', ?, ?, 0, 0, ?)", row)
+        conn.commit()
+    events = _adapter(db_path).read_session(f"{db_path}#ses_parent").events
+    carried = {event.tool_name: event.output_text for event in events if isinstance(event, ToolExchangeEvent)}
+    assert carried["opencode_skill"] == "Tidy up first."
+    assert "2 failed" in carried["opencode_notice"]
+    assert not any("Rounding is off." in text for text in carried.values())
 
 
 def test_sessions_that_name_each_other_as_parent_read_without_end(tmp_path: Path) -> None:

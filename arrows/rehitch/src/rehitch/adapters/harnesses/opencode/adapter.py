@@ -26,8 +26,8 @@ from rehitch.domain.schemas.provenance import HarnessId, OriginStamp
 from rehitch.domain.schemas.sessions import CanonicalSession, SessionDescriptor
 from rehitch.domain.schemas.transfers import TransferOptions, WrittenTarget
 
-SUPPORTED_OPENCODE_VERSIONS = "2.6.x"
-_SUPPORTED_VERSION_RE = re.compile(r"(?<!\d)2\.6\.\d+(?!\d)")
+SUPPORTED_OPENCODE_VERSIONS = "2.1.x through 2.6.x"
+_SUPPORTED_VERSION_RE = re.compile(r"(?<![\d.])2\.[1-6]\.\d+(?!\d)")
 
 
 def _quote_shell_arg(path_str: str) -> str:

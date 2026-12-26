@@ -24,7 +24,7 @@ Each harness exposes distinct headless execution flags, native compaction trigge
 | `claude` | `claude` on `PATH` or VS Code extension native binary | `claude -p "<prompt>" --output-format json` | `claude --resume <id>` | `/compact` in resumed session | None (JSONL schema) |
 | `codex` | `codex` on `PATH` or npm / Homebrew global bin | `codex exec "<prompt>"` | `codex resume <id>` | Native compact command when exposed | None (JSONL rollout) |
 | `antigravity` | `agy` on `PATH` | `agy -p="<prompt>"` | `agy --conversation <id>` | `agy --conversation <id> -p="/compact"` | Minor families `1.1.x`, `1.4.x`, `1.5.x`, `1.6.x` |
-| `opencode` | `opencode` on `PATH` | `opencode run "<prompt>"` | `opencode -s <id>` | Native compact command when exposed | Minor family `2.6.x` |
+| `opencode` | `opencode` on `PATH` | `opencode run "<prompt>"` | `opencode -s <id>` | Native compact command when exposed | Minor families `2.1.x` through `2.6.x` |
 
 ## Prompt 1: Full End-to-End Live Validation Suite
 
@@ -117,7 +117,7 @@ For EVERY ordered pair (A -> B):
 
 1. CLI version guard check:
    - Execute "rehitch transfer <seed-A> --from A --to B --json" WITHOUT "--allow-untested-cli" first.
-   - Verify tested minor release families (agy 1.1.x, 1.4.x, 1.5.x, 1.6.x; opencode 2.6.x) succeed natively.
+   - Verify tested minor release families (agy 1.1.x, 1.4.x, 1.5.x, 1.6.x; opencode 2.1.x through 2.6.x) succeed natively.
    - If the host CLI is an untested minor or major version, confirm exit code 1 with zero target files written, record the version string for Prompt 2 schema-drift inspection, and re-run with "--allow-untested-cli".
 2. Dry-run zero-write check:
    - Snapshot target store file count and latest mtime.
@@ -224,7 +224,7 @@ Emit one consolidated Markdown report containing:
    - Cryptographic signature stripping & zero-leak raw byte scan
    - XML provenance & memory-fence escaping
    - Image attachment byte-for-byte round-trip & path-traversal defense
-   - CLI version guards (agy minor families & opencode 2.6.x)
+   - CLI version guards (agy minor families & opencode 2.1.x through 2.6.x)
    - Live concurrent WAL write (Antigravity)
    - Native compaction capture & round-trip (Claude compact_boundary, Antigravity step_type 23, Codex/OpenCode)
    - Claude default reasoning omission & --include-reasoning / --omit-reasoning flags

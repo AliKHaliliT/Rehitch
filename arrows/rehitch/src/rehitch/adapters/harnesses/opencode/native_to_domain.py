@@ -26,6 +26,10 @@ from rehitch.services.formatting import decode_tool_name, extract_embedded_rehit
 
 _SIGNATURE_KEYS = ("native", "providerState", "providerResultState", "encrypted", "signature", "thoughtSignature")
 _ARCHIVE_LINE_RE = re.compile(r"(?:^|\n)(?:Full transcript archive|Archive):\s*(.+)")
+_SUBAGENT_REPORT_RE = re.compile(r"\s*<background-result\b[^>]*\bkind=\"subagent\"")
+_CONTROL_TYPES = frozenset(
+    {"compaction", "model-switched", "agent-switched", "location-switched", "shell", "synthetic", "skill"}
+)
 _INCOMPLETE_STATUSES = frozenset({"pending", "running", "streaming"})
 _OUTCOMES: dict[str, Literal["completed", "failed", "interrupted"]] = {
     "succeeded": "completed",
@@ -362,6 +366,35 @@ class _OpenCodeParser:
             )
         )
 
+    def _handle_shell_or_notice(self, rec_idx: int, mtype: str, msg: Mapping[str, object], ts: str | None) -> None:
+        if mtype == "shell":
+            self._handle_shell(rec_idx, msg, ts)
+            return
+        text = str(msg.get("text") or "")
+        if not text.strip() or _SUBAGENT_REPORT_RE.match(text):
+            # What a subagent reports travels with its run.
+            return
+        label = str((msg.get("name") if mtype == "skill" else msg.get("description")) or "")
+        call_id = str(msg.get("id") or f"notice_{rec_idx}")
+        self.events.append(
+            ToolExchangeEvent(
+                call_id=call_id,
+                tool_name=f"opencode_{'skill' if mtype == 'skill' else 'notice'}",
+                source_harness="opencode",
+                arguments_json=json.dumps({"name": label}, ensure_ascii=False, separators=(",", ":")),
+                output_text=text,
+                timestamp=ts,
+                turn_index=max(0, self.turn_index),
+                provenance=ProvenanceRef(
+                    source_harness="opencode",
+                    source_session_id=self.session_id,
+                    record_index=rec_idx,
+                    native_record_type=mtype,
+                    native_id=call_id,
+                ),
+            )
+        )
+
     def handle_v2_control_or_shell(self, rec_idx: int, mtype: str, msg: Mapping[str, object]) -> None:
         ts = epoch_ms_to_iso(_as_map(msg.get("time")).get("created"))
         if mtype == "compaction":
@@ -445,8 +478,8 @@ class _OpenCodeParser:
                         ),
                     )
                 )
-        elif mtype == "shell":
-            self._handle_shell(rec_idx, msg, ts)
+        else:
+            self._handle_shell_or_notice(rec_idx, mtype, msg, ts)
 
     def _handle_legacy_part(
         self,
@@ -751,7 +784,7 @@ def parse_opencode_bundle(
                 parser.handle_v2_user(idx, msg)
             elif mtype == "assistant":
                 parser.handle_v2_assistant(idx, msg)
-            elif mtype in {"compaction", "model-switched", "agent-switched", "location-switched", "shell"}:
+            elif mtype in _CONTROL_TYPES:
                 parser.handle_v2_control_or_shell(idx, mtype, msg)
 
     for c_idx, (cid, child_bundle) in enumerate(children):

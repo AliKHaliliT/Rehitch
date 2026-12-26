@@ -10,8 +10,9 @@ import pytest
 from rehitch.adapters.filesystem import FileTransactionJournal
 from rehitch.adapters.harnesses.claude import ClaudeAdapter
 from rehitch.adapters.harnesses.opencode import IOpenCodeCliBridge, OpenCodeAdapter
+from rehitch.adapters.harnesses.opencode.adapter import _refuse_untested_version
 from rehitch.core.config import RehitchConfig
-from rehitch.domain.exceptions import CorruptSessionError
+from rehitch.domain.exceptions import CorruptSessionError, UnsupportedVersionError
 from rehitch.domain.schemas.events import (
     CompactionEvent,
     ReasoningSummaryEvent,
@@ -455,6 +456,18 @@ def test_opencode_cli_version_gate_rollback_delete_and_no_primary_model(tmp_path
     report = verify_round_trip(no_primary, re_read, "opencode")
     assert report.verified is True
     journal.commit()
+
+
+@pytest.mark.parametrize(
+    ("version", "accepted"),
+    [("opencode v2.1.0", True), ("2.6.7", True), ("2.0.32", False), ("2.7.0", False), ("1.2.6", False), ("12.6.1", False)],
+)
+def test_opencode_versions_whose_schema_the_output_passes_are_accepted(version: str, accepted: bool) -> None:
+    if accepted:
+        _refuse_untested_version(version, allow_untested_cli=False)
+    else:
+        with pytest.raises(UnsupportedVersionError, match="through 2.6.x"):
+            _refuse_untested_version(version, allow_untested_cli=False)
 
 
 def test_opencode_shared_db_bounds_per_session_not_whole_database(tmp_path: Path) -> None:
