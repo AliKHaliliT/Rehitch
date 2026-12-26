@@ -251,7 +251,6 @@ def test_native_compaction_replay_passes_through_without_archive(tmp_path: Path)
         session,
         max_tokens=500,
         journal=journal,
-        native_compaction_replay=True,
     )
     journal.commit()
 
@@ -261,32 +260,19 @@ def test_native_compaction_replay_passes_through_without_archive(tmp_path: Path)
     assert est <= 500
 
 
-def test_active_compaction_fit_preserves_latest_llm_summary_for_non_replay_targets(
-    tmp_path: Path,
+@pytest.mark.parametrize(("kept_prompt_tokens", "whole"), [(0, True), (100, True), (20_000, False)])
+def test_prompts_a_harness_keeps_from_before_a_compaction_count_against_the_budget(
+    tmp_path: Path, kept_prompt_tokens: int, whole: bool
 ) -> None:
     journal = FileTransactionJournal(tmp_path / "archives")
     session = _multi_compacted_session()
-
-    fitted, archive_path, est = fit_to_target_window(
-        session,
-        max_tokens=600,
-        journal=journal,
-        native_compaction_replay=False,
-    )
+    fitted, archive_path, est = fit_to_target_window(session, 500, journal, kept_prompt_tokens=kept_prompt_tokens)
     journal.commit()
-
-    assert archive_path is not None
-    assert est <= 600
-    assert Path(archive_path).exists()
-    compactions = [ev for ev in fitted.events if isinstance(ev, CompactionEvent)]
-    assert len(compactions) == 1
-    assert "LLM summary #2: refactored auth module" in compactions[0].summary_text
-    assert compactions[0].archive_path == archive_path
-    assert any(isinstance(ev, UserMessageEvent) and ev.text == "Turn 0 goal" for ev in fitted.events)
-    assert any(isinstance(ev, AssistantMessageEvent) and ev.text == "Edge case handled cleanly." for ev in fitted.events)
+    assert (fitted == session, archive_path is None) == (whole, whole)
+    assert est <= 500
 
 
-def test_tier3_eviction_retains_prior_native_compaction_summary(tmp_path: Path) -> None:
+def test_eviction_retains_prior_native_compaction_summary(tmp_path: Path) -> None:
     journal = FileTransactionJournal(tmp_path / "archives")
     big = "payload " * 600
     events: list[TimelineEvent] = [
@@ -439,8 +425,7 @@ class _UndecodableArchiveJournal(FileTransactionJournal):
 @pytest.mark.parametrize(
     ("max_tokens", "biggest_output"),
     [
-        pytest.param(600, "", id="kept-native-summary"),
-        pytest.param(300, "", id="evicted-turns"),
+        pytest.param(12, "", id="evicted-turns"),
         pytest.param(900, "word " * 4_000, id="truncated-output"),
     ],
 )

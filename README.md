@@ -76,9 +76,8 @@ What happens next depends on the latest compaction, the summary a harness writes
 | Case | When it applies | What the target receives | Archive |
 | --- | --- | --- | --- |
 | Fits | The whole session is within budget | Everything, compactions included | No |
-| Tier 1, native replay (Claude Code, Antigravity, OpenCode) | The whole session is too long, even past 1M tokens, while the part since the latest compaction fits | Everything, because these three harnesses read from their latest compaction on | No |
-| Tier 2, older part archived (Codex) | The same, and the first turn, pinned memories and artifacts, and latest compaction summary fit as well | The first turn, pinned memories and artifacts, the source's own compaction summary with the archive's path, and every turn since | Yes |
-| Tier 3, active part too long | The turns since the latest compaction, or a session never compacted, exceed the budget | The first turn, pinned memories, the latest artifact of each kind, state switches, a summary naming the archive and holding any earlier compaction summary, and the newest turns up to 65% of the budget | Yes |
+| Tier 1, native replay | The whole session is too long, even past 1M tokens, while the part since the latest compaction fits | Everything, because every harness reads from its latest compaction on. Codex and Antigravity also send up to 20,000 and 10,000 tokens of the prompts before it | No |
+| Tier 2, active part too long | The turns since the latest compaction, or a session never compacted, exceed the budget | The first turn, pinned memories, the latest artifact of each kind, state switches, a summary naming the archive and holding any earlier compaction summary, and the newest turns up to 65% of the budget | Yes |
 | One oversized turn | What remains still exceeds the budget because of one tool output or message | The same, with the middle of that text cut out | Yes |
 
 Token counts are offline estimates. Text the model will see is scored with Byte-Pair Encoding patterns, internal metadata is not counted, and a PNG, JPEG, GIF, or WebP image counts by its pixel size, from 256 to 1,600 tokens, instead of by the length of its encoded data.
@@ -132,7 +131,7 @@ Token counts are offline estimates. Text the model will see is scored with Byte-
 | Workspace | The project folder a session belongs to, whose path the session records |
 | Settled turn | A user prompt with a finished answer and no tool call left open |
 | Active part | Everything from the latest compaction on, which is what the model reads. The rest of the file is older history |
-| Overflow archive | The full session as Markdown under `<REHITCH_DATA_HOME>/archives/<id>-overflow.md`, written by Tier 2, Tier 3, and oversized turns |
+| Overflow archive | The full session as Markdown under `<REHITCH_DATA_HOME>/archives/<id>-overflow.md`, written by Tier 2 and oversized turns |
 | `FileTransactionJournal` | The record of every file, backup, and SQLite row a transfer creates, used to undo it |
 | Read-back | The check after every write. The new session is read through the target's own adapter, and its turns, tools, compactions, workspace, and marked events must match |
 | Version family | A tested `major.minor.x` series. Patch updates within it are accepted |

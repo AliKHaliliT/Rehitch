@@ -190,7 +190,7 @@ REHITCH_DATA_HOME, CLAUDE_CONFIG_DIR, CODEX_HOME, ANTIGRAVITY_CLI_HOME, ANTIGRAV
    - Transfer the branched session and verify DEAD-BRANCH-SENTINEL-66 does NOT appear in the transferred target while the active branch survives intact.
 3. Context window tiers, multi-compaction loops, and offline archiving:
    - Tier 1 (Native active-window pass-through with 2+ sequential compactions): transfer a session containing two sequential compaction boundaries whose post-latest-compaction active slice fits default budget; verify 0 overflow archive files created under <REHITCH_DATA_HOME>/archives/ and both native compactions survive cleanly.
-   - Tier 3 (Forced overflow): transfer a rich session with "--max-tokens 1500 --json"; verify an offline Markdown archive is created under <REHITCH_DATA_HOME>/archives/, contains the full un-truncated history, and the target session preserves Turn 0, pinned artifacts/memories, prior compaction summary + synthetic compaction citing the exact OS archive path, and newest tail turns.
+   - Tier 2 (Forced overflow): transfer a rich session with "--max-tokens 1500 --json"; verify an offline Markdown archive is created under <REHITCH_DATA_HOME>/archives/, contains the full un-truncated history, and the target session preserves Turn 0, pinned artifacts/memories, prior compaction summary + synthetic compaction citing the exact OS archive path, and newest tail turns.
    - Oversized single-turn tool output: construct a copy of a session containing a single tool result embedding the ~220 KB large_fixture.txt and transfer with "--max-tokens 4000"; verify the giant tool output is archived verbatim and replaced inline with a bounded stub pointing to the archive.
    - Default Antigravity 160k budget and vision-header token sizing: verify default Antigravity transfer caps at 160,000 tokens unless overridden by "--max-tokens", and verify sample_1080p.png token estimation derives from raster dimensions rather than raw base64 string length.
 4. Atomic transactional rollback, symlink refusal, path-traversal defense, and payload bounds:
@@ -232,7 +232,7 @@ Emit one consolidated Markdown report containing:
    - Return hop & multi-hop chains (flat origin_chain, tool un-prefixing, model attribution, zero dupes)
    - Memory sync vs non-sync (SHA-256 unchanged, LF-only, dedup, nested YAML frontmatter)
    - Interrupted turn trimming (--exclude-current-turn), crash-truncated JSONL & branched UUID graph
-   - Context window tiers (multi-compaction Tier 1 pass-through, Tier 3 overflow archive, oversized single-turn stub, vision token sizing)
+   - Context window tiers (multi-compaction Tier 1 pass-through, Tier 2 overflow archive, oversized single-turn stub, vision token sizing)
    - Transactional rollback, symlink refusal & source bounds
    - Catalog, short-prefix lookup, spaced/Unicode --cwd override & sentinel-guarded rehitch init
 4. Actionable Fixes section listing exact file paths, line numbers, error messages, and reproduction steps for any FAIL or Caveat.

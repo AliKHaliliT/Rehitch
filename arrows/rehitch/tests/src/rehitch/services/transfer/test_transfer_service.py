@@ -698,9 +698,7 @@ def _write_multi_compacted_claude_jsonl(claude_home: Path, session_id: str) -> P
     return path
 
 
-def test_multi_compacted_transfer_uses_native_passthrough_and_codex_active_fit(tmp_path: Path) -> None:
-    from rehitch.domain.schemas.events import CompactionEvent
-
+def test_multi_compacted_transfer_keeps_every_compaction(tmp_path: Path) -> None:
     adapters, _, archives = _seed_four_harness_env(tmp_path)
     sid = "99999999-9999-4999-8999-999999999999"
     src_path = _write_multi_compacted_claude_jsonl(tmp_path / "claude_home", sid)
@@ -720,15 +718,6 @@ def test_multi_compacted_transfer_uses_native_passthrough_and_codex_active_fit(t
     assert to_opencode.verification.verified is True
     assert to_opencode.archive_path is None
     assert to_opencode.counts.compactions_emitted == 2
-
-    to_codex = service.transfer(str(src_path), "claude", TransferOptions(target_harness="codex", max_tokens=600))
-    assert to_codex.verification.verified is True
-    assert to_codex.archive_path is not None
-    assert to_codex.estimated_tokens <= 600
-    codex_read = adapters["codex"].read_session(to_codex.target_path)
-    codex_comp = [ev for ev in codex_read.events if isinstance(ev, CompactionEvent)]
-    assert len(codex_comp) == 1
-    assert "Exact LLM checkpoint #2" in codex_comp[0].summary_text
 
 
 def test_model_aware_budget_supports_1m_claude_and_gemini_in_opencode(tmp_path: Path) -> None:
@@ -900,10 +889,8 @@ def test_claude_target_omits_reasoning_summaries_by_default_and_honors_overrides
     assert "Checking Antigravity thinking trace." not in Path(codex_omitted.target_path).read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize(("target", "whole"), [("claude", True), ("antigravity", True), ("opencode", True), ("codex", False)])
-def test_long_compacted_session_moves_whole_into_a_harness_that_reads_from_its_latest_compaction(
-    tmp_path: Path, target: HarnessId, whole: bool
-) -> None:
+@pytest.mark.parametrize("target", ["claude", "codex", "antigravity", "opencode"])
+def test_long_compacted_session_moves_whole_into_every_harness(tmp_path: Path, target: HarnessId) -> None:
     adapters, _, archives = _seed_four_harness_env(tmp_path)
     service = TransferService(
         adapters=adapters, config=RehitchConfig(), journal_factory=lambda: FileTransactionJournal(archives)
@@ -927,7 +914,7 @@ def test_long_compacted_session_moves_whole_into_a_harness_that_reads_from_its_l
     )
     outcome = service.transfer_loaded_session(session, TransferOptions(target_harness=target, max_tokens=2_000))
     assert outcome.verification.verified is True
-    assert (outcome.archive_path is None) is whole
+    assert outcome.archive_path is None
     moved = adapters[target].read_session(outcome.target_path).events
-    assert any(isinstance(ev, AssistantMessageEvent) and ev.text.startswith("Answer 1") for ev in moved) is whole
-    assert sum(isinstance(ev, CompactionEvent) for ev in moved) == (2 if whole else 1)
+    assert any(isinstance(ev, AssistantMessageEvent) and ev.text.startswith("Answer 1") for ev in moved)
+    assert sum(isinstance(ev, CompactionEvent) for ev in moved) == 2

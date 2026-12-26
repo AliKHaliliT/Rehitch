@@ -41,7 +41,8 @@ _PROVENANCE_KINDS = (
     "memory_snapshot",
     "interrupted_turn",
 )
-_NATIVE_COMPACTION_REPLAY_TARGETS: frozenset[HarnessId] = frozenset({"claude", "antigravity", "opencode"})
+# Codex keeps its user's newest messages from before a compaction, and agy sends the prompts a checkpoint lists.
+_KEPT_PROMPT_TOKENS: dict[HarnessId, int] = {"codex": 20_000, "antigravity": 10_000}
 _OMIT_REASONING_BY_DEFAULT_TARGETS: frozenset[HarnessId] = frozenset({"claude"})
 
 
@@ -500,7 +501,6 @@ class TransferService:
             else _omit_reasoning_summaries(bounded_session)
         )
         budget = _resolve_target_budget(target_adapter, self._config, prepared_session, options)
-        native_replay = target_adapter.harness_id() in _NATIVE_COMPACTION_REPLAY_TARGETS
         effective_cwd = options.cwd_override or raw_session.cwd
         journal = self._journal_factory()
         try:
@@ -508,7 +508,7 @@ class TransferService:
                 prepared_session,
                 budget,
                 journal,
-                native_compaction_replay=native_replay,
+                kept_prompt_tokens=_KEPT_PROMPT_TOKENS.get(target_adapter.harness_id(), 0),
             )
             origin = OriginStamp(
                 source_harness=raw_session.source_harness,
