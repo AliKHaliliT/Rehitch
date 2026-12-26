@@ -33,6 +33,7 @@ from rehitch.domain.schemas.bundles import (
     NativePayloadFile,
     NativeSessionPackage,
 )
+from rehitch.domain.schemas.events import ReasoningSummaryEvent
 from rehitch.domain.schemas.memories import MemorySnapshotEvent
 from rehitch.domain.schemas.provenance import HarnessId
 from rehitch.domain.schemas.sessions import CanonicalSession
@@ -156,6 +157,16 @@ def _rewrite_family(
 
 def _dump_bundle(bundle: Mapping[str, object]) -> bytes:
     return (json.dumps(bundle, ensure_ascii=False, indent=2) + "\n").encode("utf-8", "backslashreplace")
+
+
+def _child_items(package: NativeSessionPackage) -> list[NativePayloadFile]:
+    items = [item for item in package.files if item.sidecar_kind == _CHILD_KIND]
+    return sorted(items, key=lambda item: int(re.sub(r"\D", "", item.arcname) or 0))
+
+
+def _holds_signatures(bundle: Mapping[str, object]) -> bool:
+    session = parse_opencode_bundle(bundle, source_path="child", source_sha256="0" * 64)
+    return any(isinstance(event, ReasoningSummaryEvent) and event.opaque_signature_omitted for event in session.events)
 
 
 def _holds_memories(bundle: Mapping[str, object]) -> bool:
@@ -343,6 +354,7 @@ class OpenCodeNativePacker(INativeSessionPacker):
                     for number, (_, child) in enumerate(children, start=1)
                 ),
             ),
+            children_hold_signatures=any(_holds_signatures(child) for _, child in children),
         )
 
     def _effective_db(self) -> Path:
@@ -373,6 +385,35 @@ class OpenCodeNativePacker(INativeSessionPacker):
                 delete_fn(target_session_id)
 
             journal.register_cleanup(_cleanup)
+
+    def check_native(self, package: NativeSessionPackage) -> None:
+
+        """
+
+        Refuse a package whose sessions an import would refuse, without writing anything.
+
+
+        Parameters
+        ----------
+        package : NativeSessionPackage
+            Native payload extracted from a verified `.rehitch` archive.
+
+
+        Returns
+        -------
+        None.
+
+
+        Raises
+        ------
+        None.
+
+        """
+
+        children = _child_items(package)
+        primary = [item.data for item in package.files if item.role == "native_primary"]
+        if primary:
+            _rewrite_family([*primary, *(item.data for item in children)], package.session_id, "")
 
     def unpack_native(
         self,
@@ -430,10 +471,7 @@ class OpenCodeNativePacker(INativeSessionPacker):
             if options.output_bundle_path
             else self._bundles_dir / f"{target_session_id}.opencode.json"
         )
-        children = sorted(
-            (item for item in package.files if item.sidecar_kind == _CHILD_KIND),
-            key=lambda item: int(re.sub(r"\D", "", item.arcname) or 0),
-        )
+        children = _child_items(package)
         family, renamed = _rewrite_family(
             [primary_item.data, *(item.data for item in children)], target_session_id, effective_cwd
         )

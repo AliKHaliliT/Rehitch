@@ -181,6 +181,16 @@ def test_import_leaves_no_copy_behind_once_opencode_holds_the_family(tmp_path: P
     assert engine.list_sessions(harness="opencode", include_subagents=True) == ()
 
 
+def test_signature_that_only_a_child_session_holds_is_declared(tmp_path: Path) -> None:
+    unsigned = "UPDATE session_part SET data = json_remove(data, '$.native') WHERE message_id = 'msg_y2'"
+    signed = "UPDATE session_part SET data = json_set(data, '$.native', json('{\"signature\":\"X\"}')), type = 'reasoning' WHERE message_id = 'msg_g2'"
+    for changes, declared in (((unsigned,), False), ((unsigned, signed), True)):
+        root = tmp_path / str(declared)
+        root.mkdir()
+        manifest = _engine(root / "m2", _OpenCodeStore()).inspect_bundle(str(_export_family(root, *changes)))
+        assert manifest.includes_opaque_signatures is declared
+
+
 def test_same_family_can_be_imported_twice_into_one_store(tmp_path: Path) -> None:
     store, bundle = _OpenCodeStore(), _export_family(tmp_path)
     engine = _engine(tmp_path / "m2", store)
@@ -226,8 +236,9 @@ def test_child_whose_parent_is_not_in_the_bundle_is_refused(tmp_path: Path, pare
     store = _OpenCodeStore()
     store.sessions["ses_stored"] = {"info": {"id": "ses_stored", "title": "Stored"}, "messages": []}
     edited = _edit_child(_export_family(tmp_path), lambda child: child["info"].update(parentID=parent))
-    with pytest.raises(CorruptSessionError, match="does not belong"):
-        _engine(tmp_path / "m2", store).import_bundle(str(edited), cwd_override=_workspace(tmp_path))
+    for dry_run in (True, False):
+        with pytest.raises(CorruptSessionError, match="does not belong"):
+            _engine(tmp_path / "m2", store).import_bundle(str(edited), cwd_override=_workspace(tmp_path), dry_run=dry_run)
     assert list(store.sessions) == ["ses_stored"]
 
 

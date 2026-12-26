@@ -136,6 +136,8 @@ class NativeSessionPackage(BaseModel):
     session_id: str
     source_cwd: str | None = None
     files: tuple[NativePayloadFile, ...] = ()
+    # The main session answers for itself. Its subagents are only summarized there, without their signatures.
+    children_hold_signatures: bool = False
 
 
 class ExportOptions(BaseModel):

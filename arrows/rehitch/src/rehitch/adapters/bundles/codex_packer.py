@@ -24,6 +24,8 @@ from rehitch.services.bundles import choose_target_session_id
 
 _ROLLOUT_STAMP_RE = re.compile(r"^(rollout-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2})-")
 
+_SIGNATURE_RE = re.compile(rb'"encrypted_content"\s*:\s*"[^"]')
+
 
 # Codex resumes under the approval and sandbox settings of a rollout, and under its own configuration without them.
 _PERMISSION_KEYS = frozenset(
@@ -293,7 +295,34 @@ class CodexNativePacker(INativeSessionPacker):
             session_id=session.session_id,
             source_cwd=session.cwd,
             files=tuple(files),
+            children_hold_signatures=any(
+                item.sidecar_kind == "subagent" and _SIGNATURE_RE.search(item.data) for item in files
+            ),
         )
+
+    def check_native(self, package: NativeSessionPackage) -> None:
+
+        """
+
+        Find nothing to refuse ahead of an import, since every check of this harness reads the records it writes.
+
+
+        Parameters
+        ----------
+        package : NativeSessionPackage
+            Native payload extracted from a verified `.rehitch` archive.
+
+
+        Returns
+        -------
+        None.
+
+
+        Raises
+        ------
+        None.
+
+        """
 
     def unpack_native(
         self,

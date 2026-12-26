@@ -509,7 +509,7 @@ class BundleService:
             isinstance(ev, ReasoningSummaryEvent) and ev.opaque_signature_omitted
             for ev in raw_session.events
         )
-        includes_opaque = bool(native_pkg is not None and has_opaque_sigs)
+        includes_opaque = native_pkg is not None and (has_opaque_sigs or native_pkg.children_hold_signatures)
         git_hint = _merge_git_hint(
             self._workspace_resolver.detect_git_context(working_session.cwd),
             working_session.git_branch,
@@ -535,6 +535,8 @@ class BundleService:
         counts = _count_session_events(raw_session, working_session, trimmed_count)
         est_tokens = sum(estimate_event_tokens(ev) for ev in working_session.events)
         if options.dry_run:
+            if not options.overwrite:
+                self._bundle_store.refuse_taken_path(options.output_path)
             archive = self._bundle_store.pack_bundle(manifest, working_session, native_pkg)
             return ExportOutcome(
                 bundle_path=options.output_path,
@@ -668,6 +670,7 @@ class BundleService:
         counts = _count_session_events(canonical_session, canonical_session, 0)
         est_tokens = sum(estimate_event_tokens(ev) for ev in canonical_session.events)
         if options.dry_run:
+            self._native_packers[target_harness].check_native(native_pkg)
             dry_report = VerificationReport(
                 verified=True,
                 expected_user_turns=counts.user_messages,

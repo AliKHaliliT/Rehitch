@@ -9,7 +9,7 @@ from pydantic import ValidationError
 
 from rehitch.adapters.filesystem import is_safe_relpath, read_bounded_bytes
 from rehitch.core.config import RehitchConfig
-from rehitch.domain.exceptions import CorruptSessionError, RehitchError
+from rehitch.domain.exceptions import CorruptSessionError, RehitchError, TargetConflictError
 from rehitch.domain.interfaces import IBundleArchiveStore, ITransactionJournal
 from rehitch.domain.schemas.bundles import (
     CANONICAL_ENTRY_NAME,
@@ -289,6 +289,34 @@ class ZipBundleArchiveStore(IBundleArchiveStore):
         archive_bytes = buf.getvalue()
         self._refuse_what_an_import_refuses(archive_bytes)
         return archive_bytes
+
+    def refuse_taken_path(self, path: str) -> None:
+
+        """
+
+        Refuse an output path that a file has already, as writing the bundle would.
+
+
+        Parameters
+        ----------
+        path : str
+            Destination `.rehitch` file path.
+
+
+        Returns
+        -------
+        None.
+
+
+        Raises
+        ------
+        TargetConflictError
+            When something exists at `path`.
+
+        """
+
+        if Path(path).exists() or Path(path).is_symlink():
+            raise TargetConflictError(f"Target path already exists: {path}")
 
     def write_bundle(
         self,

@@ -29,6 +29,8 @@ class IBundleArchiveStore(Protocol):
         native_package: NativeSessionPackage | None,
     ) -> bytes: ...
 
+    def refuse_taken_path(self, path: str) -> None: ...
+
     def write_bundle(
         self,
         path: str,
@@ -66,6 +68,8 @@ class INativeSessionPacker(Protocol):
         *,
         include_memories: bool,
     ) -> NativeSessionPackage | None: ...
+
+    def check_native(self, package: NativeSessionPackage) -> None: ...
 
     def unpack_native(
         self,

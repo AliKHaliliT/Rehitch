@@ -1,5 +1,6 @@
 import glob
 import json
+import re
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -8,6 +9,7 @@ from rehitch.adapters.filesystem import (
     is_safe_file_name,
     parse_jsonl_records,
     read_bounded_bytes,
+    storable_relpath,
 )
 from rehitch.adapters.harnesses.claude.memory_io import sync_claude_memory_file
 from rehitch.adapters.harnesses.claude.todo_plan_io import find_plan_slug
@@ -25,6 +27,8 @@ from rehitch.domain.schemas.provenance import HarnessId
 from rehitch.domain.schemas.sessions import CanonicalSession
 from rehitch.domain.schemas.transfers import WrittenTarget
 from rehitch.services.bundles import choose_target_session_id
+
+_SIGNATURE_RE = re.compile(rb'"signature"\s*:\s*"[^"]')
 
 
 def _plan_stem(target_session_id: str) -> str:
@@ -208,11 +212,12 @@ def _restore_claude_memories(
     sidecars: list[str] = []
     mem_dir = claude_home / "projects" / claude_project_slug(effective_cwd) / "memory"
     need_merge = False
+    taken: set[str] = set()
     for item in memory_files:
         name = item.relpath or Path(item.arcname).name
         if not name.endswith(".md"):
             continue
-        target = mem_dir / name
+        target = mem_dir / storable_relpath(name, taken)
         normalized = item.data.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
         if name == "MEMORY.md":
             if target.exists():
@@ -373,6 +378,9 @@ class ClaudeNativePacker(INativeSessionPacker):
             session_id=session.session_id,
             source_cwd=session.cwd,
             files=tuple(files),
+            children_hold_signatures=any(
+                item.sidecar_kind == "subagent" and _SIGNATURE_RE.search(item.data) for item in files
+            ),
         )
 
     def _restore_sidecar(
@@ -400,6 +408,30 @@ class ClaudeNativePacker(INativeSessionPacker):
             sidecars.append(str(todo_path))
         elif item.sidecar_kind == "memory":
             memory_files.append(item)
+
+    def check_native(self, package: NativeSessionPackage) -> None:
+
+        """
+
+        Find nothing to refuse ahead of an import, since every check of this harness reads the records it writes.
+
+
+        Parameters
+        ----------
+        package : NativeSessionPackage
+            Native payload extracted from a verified `.rehitch` archive.
+
+
+        Returns
+        -------
+        None.
+
+
+        Raises
+        ------
+        None.
+
+        """
 
     def unpack_native(
         self,

@@ -26,8 +26,15 @@ from rehitch.adapters.bundles.antigravity_family import rename_ids_in_database
 from rehitch.adapters.filesystem import FileTransactionJournal, claude_project_slug, resolve_paths
 from rehitch.adapters.harnesses.antigravity import AntigravityAdapter
 from rehitch.adapters.harnesses.antigravity.domain_to_native import build_antigravity_db_bytes
-from rehitch.adapters.harnesses.antigravity.proto_wire import decode_fields, first_bytes, first_text
+from rehitch.adapters.harnesses.antigravity.proto_wire import (
+    decode_fields,
+    field_text,
+    first_bytes,
+    first_text,
+)
 from rehitch.adapters.harnesses.claude.todo_plan_io import read_claude_todos_and_plans
+from rehitch.adapters.harnesses.claude import ClaudeAdapter
+from rehitch.adapters.harnesses.codex import CodexAdapter
 from rehitch.adapters.harnesses.opencode import IOpenCodeCliBridge, OpenCodeAdapter
 from rehitch.core.config import RehitchConfig
 from rehitch.domain.exceptions import (
@@ -2167,3 +2174,92 @@ def test_one_session_with_an_odd_value_never_stops_the_others(tmp_path: Path, od
         source.with_name(source.name.replace(session_id, other_id)).write_text(f'{{"odd":{odd}}}\n{text}', encoding="utf-8")
     assert expected <= {row.session_id for row in engine.list_sessions()}
     assert engine.transfer(CLAUDE_ID, "codex", dry_run=True, cwd_override=_workspace(tmp_path)).dry_run is True
+
+
+@pytest.mark.parametrize(("harness", "key"), [("claude", "signature"), ("codex", "encrypted_content")])
+def test_signature_that_only_a_subagent_holds_is_declared(tmp_path: Path, harness: HarnessId, key: str) -> None:
+    packers = {"claude": ClaudeNativePacker(tmp_path / "claude"), "codex": CodexNativePacker(tmp_path / "codex")}
+    session_id = CLAUDE_ID if harness == "claude" else CODEX_ID
+    engine, claude_home, codex_home, *_ = _build_machine_engine(tmp_path / "m1", seed_fixtures=True)
+    home = claude_home if harness == "claude" else codex_home
+    session = engine.list_sessions(harness=harness)
+    source = Path(next(row.source_path for row in session if row.session_id == session_id))
+    loaded = {"claude": ClaudeAdapter(claude_home), "codex": CodexAdapter(codex_home)}[harness].read_session(str(source))
+    children = [path for path in home.rglob("*.jsonl") if path != source and (harness == "codex" or "subagents" in path.parts)]
+    for value, declared in (("", False), ("opaque", True)):
+        for child in children:
+            lines = [json.loads(line) for line in child.read_text(encoding="utf-8").splitlines()]
+            for line in lines:
+                line.pop("probe", None)
+            text = "".join(json.dumps(line) + "\n" for line in [*lines[:-1], {**lines[-1], "probe": {key: value}}])
+            child.write_text(re.sub(rf'"{key}": "[^"]*"', f'"{key}": "{value}"', text), encoding="utf-8")
+        package = packers[harness].pack_native(str(source), loaded, include_memories=True)
+        assert package is not None
+        assert any(item.sidecar_kind == "subagent" for item in package.files)
+        assert package.children_hold_signatures is declared
+
+
+def test_dry_run_of_an_import_names_the_database_that_the_import_refuses(tmp_path: Path) -> None:
+    bundle, _ = _export_bundle(tmp_path, "antigravity")
+
+    def _add_a_view(manifest: Any, members: dict[str, bytes]) -> None:
+        edited = tmp_path / "edited.db"
+        edited.write_bytes(members["native/antigravity/session.db"])
+        with closing(sqlite3.connect(edited)) as conn:
+            conn.execute("PRAGMA journal_mode = DELETE")
+            conn.execute("CREATE VIEW recent AS SELECT idx FROM steps")
+            conn.commit()
+        members["native/antigravity/session.db"] = edited.read_bytes()
+
+    engine, *_ = _build_machine_engine(tmp_path / "m2", seed_fixtures=False)
+    before = _everything_under(tmp_path / "m2")
+    with pytest.raises(CorruptSessionError, match="Refusing the Antigravity database"):
+        engine.import_bundle(str(_edit_bundle(bundle, _add_a_view)), cwd_override=_workspace(tmp_path), dry_run=True)
+    assert _everything_under(tmp_path / "m2") == before
+
+
+def test_antigravity_metadata_beyond_any_need_is_refused_with_nothing_written(tmp_path: Path) -> None:
+    bundle, _ = _export_bundle(tmp_path, "antigravity")
+
+    def _bloat(manifest: Any, members: dict[str, bytes]) -> None:
+        edited = tmp_path / "edited.db"
+        edited.write_bytes(members["native/antigravity/session.db"])
+        with closing(sqlite3.connect(edited)) as conn:
+            conn.execute("PRAGMA journal_mode = DELETE")
+            conn.execute("UPDATE trajectory_metadata_blob SET data = CAST(data || ? AS BLOB)", (field_text(99, "x" * 2_000_000),))
+            conn.commit()
+        members["native/antigravity/session.db"] = edited.read_bytes()
+
+    engine, *_ = _build_machine_engine(tmp_path / "m2", seed_fixtures=False)
+    before = _everything_under(tmp_path / "m2")
+    with pytest.raises(CorruptSessionError, match="larger than any conversation needs"):
+        engine.import_bundle(str(_edit_bundle(bundle, _bloat)), cwd_override=_workspace(tmp_path))
+    assert _everything_under(tmp_path / "m2") == before
+
+
+def test_dry_run_of_an_export_refuses_a_path_that_is_taken(tmp_path: Path) -> None:
+    engine, *_ = _build_machine_engine(tmp_path / "m1", seed_fixtures=True)
+    taken = tmp_path / "taken.rehitch"
+    taken.write_bytes(b"kept")
+    with pytest.raises(TargetConflictError, match="already exists"):
+        engine.export_session(CLAUDE_ID, str(taken), source_harness="claude", dry_run=True)
+    assert engine.export_session(CLAUDE_ID, str(taken), source_harness="claude", dry_run=True, overwrite=True).dry_run is True
+    assert taken.read_bytes() == b"kept"
+
+
+def test_brain_files_with_names_this_system_cannot_store_are_restored_under_close_ones(tmp_path: Path) -> None:
+    bundle, _ = _export_bundle(tmp_path, "antigravity")
+    contents = {"what?.md": b"one", "Plan.txt": b"two", "plan.txt": b"three", "aux.log": b"four"}
+
+    def _attach(manifest: Any, members: dict[str, bytes]) -> None:
+        for name, data in contents.items():
+            arcname = f"native/antigravity/brain/{name}"
+            members[arcname] = data
+            manifest["entries"].append({"arcname": arcname, "role": "artifact", "sidecar_kind": "brain_file", "relpath": name})
+
+    engine, _, _, agy_cli, *_ = _build_machine_engine(tmp_path / "m2", seed_fixtures=False)
+    imported = engine.import_bundle(str(_edit_bundle(bundle, _attach)), cwd_override=_workspace(tmp_path))
+    brain = agy_cli / "brain" / imported.target_session_id
+    restored = {path.read_bytes() for path in brain.iterdir() if path.is_file()}
+    assert set(contents.values()) <= restored
+

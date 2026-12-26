@@ -4,7 +4,7 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from rehitch.adapters.filesystem import is_safe_file_name, is_safe_relpath
+from rehitch.adapters.filesystem import is_safe_file_name, is_safe_relpath, storable_relpath
 
 _PIECE = st.one_of(st.sampled_from(["..", ".", "/", "\\", "D:", "plan"]), st.characters())
 
@@ -42,3 +42,20 @@ def test_ordinary_name_is_not_refused(name: str) -> None:
 @pytest.mark.parametrize("path", ["/plan.md", "plans/", "plans//plan.md", "../plan.md", "plans/../../plan.md"])
 def test_relpath_that_is_rooted_or_climbs_is_refused(path: str) -> None:
     assert is_safe_relpath(path) is False
+
+
+@pytest.mark.parametrize(
+    ("platform", "names", "expected"),
+    [
+        ("win32", ("what?.md", "aux.log", "end.", "a/b*.txt"), ("what_.md", "_aux.log", "end_", "a/b_.txt")),
+        ("win32", ("what?.md", "what*.md"), ("what_.md", "what_~2.md")),
+        ("win32", ("Plan.md", "plan.md", "PLAN.md"), ("Plan.md", "plan~2.md", "PLAN~3.md")),
+        ("darwin", ("what?.md", "Plan.md", "plan.md"), ("what?.md", "Plan.md", "plan~2.md")),
+        ("linux", ("what?.md", "aux.log", "Plan.md", "plan.md"), ("what?.md", "aux.log", "Plan.md", "plan.md")),
+    ],
+)
+def test_names_a_system_cannot_store_become_close_ones(
+    platform: str, names: tuple[str, ...], expected: tuple[str, ...]
+) -> None:
+    taken: set[str] = set()
+    assert tuple(storable_relpath(name, taken, platform) for name in names) == expected

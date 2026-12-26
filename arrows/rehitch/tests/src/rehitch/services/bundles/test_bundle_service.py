@@ -146,6 +146,9 @@ class _InMemoryBundleStore(IBundleArchiveStore):
         _ = manifest, canonical_session, native_package
         return b"zip-bytes"
 
+    def refuse_taken_path(self, path: str) -> None:
+        assert path
+
     def write_bundle(
         self,
         path: str,
@@ -199,6 +202,9 @@ class _FakePacker(INativeSessionPacker):
                 ),
             ),
         )
+
+    def check_native(self, package: NativeSessionPackage) -> None:
+        assert package.files
 
     def unpack_native(
         self,
