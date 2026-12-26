@@ -180,6 +180,9 @@ def _counts_to_report(counts: TransformationCounts) -> TransferCountsReport:
         memories_carried=counts.memories_carried,
         compactions_emitted=counts.compactions_emitted,
         interrupted_events_trimmed=counts.interrupted_events_trimmed,
+        files_attached=counts.files_attached,
+        files_as_text=counts.files_as_text,
+        files_left_out=counts.files_left_out,
     )
 
 

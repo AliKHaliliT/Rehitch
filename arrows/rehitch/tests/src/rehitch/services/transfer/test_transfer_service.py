@@ -17,7 +17,7 @@ from rehitch.adapters.harnesses.antigravity.proto_wire import (
 from rehitch.adapters.harnesses.claude import ClaudeAdapter
 from rehitch.adapters.harnesses.codex import CodexAdapter
 from rehitch.adapters.harnesses.opencode import IOpenCodeCliBridge, OpenCodeAdapter
-from rehitch.core.config import RehitchConfig
+from rehitch.core.config import FileKind, RehitchConfig
 from rehitch.domain.exceptions import (
     AmbiguousSessionError,
     SessionNotFoundError,
@@ -918,3 +918,77 @@ def test_long_compacted_session_moves_whole_into_every_harness(tmp_path: Path, t
     moved = adapters[target].read_session(outcome.target_path).events
     assert any(isinstance(ev, AssistantMessageEvent) and ev.text.startswith("Answer 1") for ev in moved)
     assert sum(isinstance(ev, CompactionEvent) for ev in moved) == 2
+
+
+def _write_claude_records(home: Path, session_id: str, *records: dict[str, object]) -> Path:
+    path = home / "projects" / "-workspace-demo" / f"{session_id}.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    parent: str | None = None
+    lines = []
+    for number, record in enumerate(records):
+        base = {"uuid": f"u{number}", "parentUuid": parent, "sessionId": session_id, "cwd": "/workspace/demo"}
+        lines.append(json.dumps({**base, "timestamp": f"2026-12-07T09:00:{number:02d}.000Z", **record}))
+        parent = f"u{number}"
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return path
+
+
+def _claude_said(text: str) -> dict[str, object]:
+    message = {"id": f"m-{text}", "role": "assistant", "model": "m", "content": [{"type": "text", "text": text}]}
+    return {"type": "assistant", "message": message}
+
+
+@pytest.mark.parametrize("target", ["codex", "antigravity", "opencode"])
+def test_files_and_queued_prompts_of_a_claude_session_reach_every_other_harness(tmp_path: Path, target: HarnessId) -> None:
+    adapters, _, archives = _seed_four_harness_env(tmp_path)
+    pdf = {"type": "document", "title": "report.pdf", "source": {"type": "base64", "media_type": "application/pdf", "data": "JVBERi0="}}
+    linked = {"type": "document", "title": "far.pdf", "source": {"type": "url", "url": "https://example.com/far.pdf"}}
+    mention = {"type": "file", "filename": "/workspace/demo/notes.md", "displayPath": "notes.md", "content": {"type": "text", "file": {"content": "Remember the milk."}}}
+    queued = {"type": "queued_command", "commandMode": "prompt", "origin": {"kind": "human"}, "prompt": [{"type": "text", "text": "And be quick."}]}
+    report = {"type": "queued_command", "commandMode": "task-notification", "origin": {"kind": "task-notification"}, "prompt": "Agent done."}
+    path = _write_claude_records(
+        tmp_path / "claude_home",
+        "77777777-7777-4777-8777-777777777777",
+        {"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "Read @notes.md"}, pdf, linked]}},
+        {"type": "attachment", "attachment": mention},
+        _claude_said("Reading."),
+        {"type": "attachment", "attachment": report},
+        {"type": "attachment", "attachment": queued},
+        _claude_said("Done."),
+    )
+    service = TransferService(adapters, RehitchConfig(), lambda: FileTransactionJournal(archives))
+    outcome = service.transfer(str(path), "claude", TransferOptions(target_harness=target))
+    assert outcome.verification.verified is True
+    first, second = [ev for ev in adapters[target].read_session(outcome.target_path).events if isinstance(ev, UserMessageEvent)]
+    assert second.text == "And be quick."
+    assert "[file not carried over: far.pdf, its content is not in the session]" in first.text
+    names = {item.filename for item in first.attachments}
+    if target == "codex":
+        assert "Remember the milk." in first.text
+        assert "[file not carried over: report.pdf, Codex can't take this type (application/pdf)]" in first.text
+        assert (outcome.counts.files_attached, outcome.counts.files_as_text, outcome.counts.files_left_out) == (0, 1, 1)
+    else:
+        assert {"report.pdf", "notes.md"} <= names
+        assert outcome.counts.files_attached == 2
+
+
+@pytest.mark.parametrize(
+    ("target", "chosen", "kept"),
+    [("codex", None, False), ("claude", None, True), ("codex", ("images",), True), ("claude", (), False)],
+    ids=["settings apply between harnesses", "not within one", "a choice wins", "within one too"],
+)
+def test_file_settings_leave_a_move_within_one_harness_alone_unless_asked(
+    tmp_path: Path, target: HarnessId, chosen: tuple[FileKind, ...] | None, kept: bool
+) -> None:
+    adapters, _, archives = _seed_four_harness_env(tmp_path)
+    image = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "iVBORw0KGgo="}}
+    path = _write_claude_records(
+        tmp_path / "claude_home",
+        "66666666-6666-4666-8666-666666666666",
+        {"type": "user", "message": {"role": "user", "content": [{"type": "text", "text": "See"}, image]}},
+        _claude_said("Seen."),
+    )
+    service = TransferService(adapters, RehitchConfig(files=()), lambda: FileTransactionJournal(archives))
+    outcome = service.transfer(str(path), "claude", TransferOptions(target_harness=target, files=chosen))
+    assert outcome.verification.verified is True
+    assert (outcome.counts.files_attached, outcome.counts.files_left_out) == ((1, 0) if kept else (0, 1))

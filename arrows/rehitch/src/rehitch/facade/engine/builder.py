@@ -1,4 +1,5 @@
 from importlib.metadata import PackageNotFoundError, version
+from pathlib import Path
 
 from rehitch.adapters.bundles import (
     AntigravityNativePacker,
@@ -16,7 +17,8 @@ from rehitch.adapters.harnesses.codex import CodexAdapter
 from rehitch.adapters.harnesses.opencode import OpenCodeAdapter
 from rehitch.adapters.registry import HarnessRegistry
 from rehitch.adapters.skills import RehitchSkillInstaller
-from rehitch.core.config import RehitchConfig
+from rehitch.core.config import SETTINGS_FILE_NAME, RehitchConfig, load_settings
+from rehitch.domain.exceptions import RehitchError
 from rehitch.domain.interfaces import (
     IBundleArchiveStore,
     ICatalogStore,
@@ -384,6 +386,13 @@ class RehitchEngineBuilder:
         self._load_entry_points = enabled
         return self
 
+    @staticmethod
+    def _read_settings(path: Path) -> RehitchConfig:
+        try:
+            return load_settings(path)
+        except ValueError as exc:
+            raise RehitchError(str(exc)) from exc
+
     def build(self) -> RehitchEngine:
 
         """
@@ -408,8 +417,8 @@ class RehitchEngineBuilder:
 
         """
 
-        config = self._config or RehitchConfig()
         paths = self._paths if self._paths is not None else resolve_paths()
+        config = self._config or self._read_settings(paths.rehitch_data_dir / SETTINGS_FILE_NAME)
 
         registry = HarnessRegistry()
         registry.register(ClaudeAdapter(claude_home=paths.claude_home, config=config))

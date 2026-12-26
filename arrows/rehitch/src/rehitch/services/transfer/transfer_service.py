@@ -2,7 +2,7 @@ from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 
-from rehitch.core.config import RehitchConfig
+from rehitch.core.config import FILE_KINDS, RehitchConfig
 from rehitch.domain.exceptions import (
     AmbiguousSessionError,
     CorruptSessionError,
@@ -31,7 +31,7 @@ from rehitch.domain.schemas.transfers import (
     VerificationReport,
 )
 from rehitch.services.formatting import extract_embedded_rehitch_items
-from rehitch.services.normalization import fit_to_target_window, normalize_turn_boundary
+from rehitch.services.normalization import carry_files, fit_to_target_window, normalize_turn_boundary
 
 _PROVENANCE_KINDS = (
     "reasoning_summary",
@@ -500,6 +500,10 @@ class TransferService:
             if _should_include_reasoning(target_adapter.harness_id(), options)
             else _omit_reasoning_summaries(bounded_session)
         )
+        # A move within one harness keeps every file, unless this move says otherwise.
+        within_one = raw_session.source_harness == target_adapter.harness_id()
+        kinds = options.files if options.files is not None else FILE_KINDS if within_one else self._config.files
+        prepared_session, files = carry_files(prepared_session, target_adapter.harness_id(), kinds)
         budget = _resolve_target_budget(target_adapter, self._config, prepared_session, options)
         effective_cwd = options.cwd_override or raw_session.cwd
         journal = self._journal_factory()
@@ -520,7 +524,13 @@ class TransferService:
                 transferred_at=_utc_now_rfc3339(),
                 prior_hops=raw_session.origin_chain,
             )
-            counts = _count_events(raw_session, fitted, trimmed_count)
+            counts = _count_events(raw_session, fitted, trimmed_count).model_copy(
+                update={
+                    "files_attached": files.attached,
+                    "files_as_text": files.as_text,
+                    "files_left_out": files.left_out,
+                }
+            )
             if options.dry_run:
                 outcome = self._dry_run_outcome(
                     raw_session,

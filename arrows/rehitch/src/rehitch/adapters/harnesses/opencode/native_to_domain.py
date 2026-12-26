@@ -23,6 +23,7 @@ from rehitch.domain.schemas.events import (
 from rehitch.domain.schemas.provenance import OriginStamp, ProvenanceRef
 from rehitch.domain.schemas.sessions import CanonicalSession
 from rehitch.services.formatting import decode_tool_name, extract_embedded_rehitch_items
+from rehitch.services.normalization import file_note
 
 _SIGNATURE_KEYS = ("native", "providerState", "providerResultState", "encrypted", "signature", "thoughtSignature")
 _ARCHIVE_LINE_RE = re.compile(r"(?:^|\n)(?:Full transcript archive|Archive):\s*(.+)")
@@ -89,6 +90,21 @@ def _canonical_args(raw: object) -> str:
     return json.dumps({"raw_input": str(raw)}, ensure_ascii=False, separators=(",", ":"))
 
 
+def _split_files(entries: Sequence[object]) -> tuple[tuple[MediaAttachment, ...], list[str]]:
+    files: list[MediaAttachment] = []
+    notes: list[str] = []
+    for entry in entries:
+        if not isinstance(entry, Mapping):
+            continue
+        found = _parse_file_attachment(entry)
+        if found is not None:
+            files.append(found)
+        else:
+            name = entry.get("name") or entry.get("filename") or entry.get("mime") or "file"
+            notes.append(file_note(str(name), "its content is not in the session"))
+    return tuple(files), notes
+
+
 def _parse_file_attachment(entry: Mapping[str, object]) -> MediaAttachment | None:
     data = entry.get("data")
     mime = str(entry.get("mime") or "application/octet-stream")
@@ -139,14 +155,8 @@ class _OpenCodeParser:
         next_turn = max(0, self.turn_index + 1)
         cleaned = self._absorb_embedded(str(msg.get("text") or ""), next_turn)
         self.turn_index = next_turn
-        raw_files = _as_list(msg.get("files"))
-        attachments = tuple(
-            att
-            for f in raw_files
-            if isinstance(f, Mapping)
-            for att in [_parse_file_attachment(f)]
-            if att is not None
-        )
+        attachments, notes = _split_files(_as_list(msg.get("files")))
+        cleaned = "\n\n".join([*([cleaned] if cleaned else []), *notes])
         self.events.append(
             UserMessageEvent(
                 text=cleaned,
@@ -177,9 +187,9 @@ class _OpenCodeParser:
             if b.get("type") == "text" and isinstance(b.get("text"), str):
                 texts.append(b["text"])
             elif b.get("type") == "file":
-                att = _parse_file_attachment(b)
-                if att is not None:
-                    files.append(att)
+                found, notes = _split_files([b])
+                files.extend(found)
+                texts.extend(notes)
         if status == "error":
             err = state.get("error")
             msg_text = str(err.get("message") if isinstance(err, Mapping) else err or "")
@@ -562,13 +572,10 @@ class _OpenCodeParser:
         ts = epoch_ms_to_iso(_as_map(info.get("time")).get("created"))
         if role == "user":
             texts = [str(p.get("text") or "") for p in parts if isinstance(p, Mapping) and p.get("type") == "text"]
-            attachments = tuple(
-                att
-                for p in parts
-                if isinstance(p, Mapping) and p.get("type") == "file"
-                for att in [_parse_file_attachment(p)]
-                if att is not None
+            attachments, notes = _split_files(
+                [p for p in parts if isinstance(p, Mapping) and p.get("type") == "file"]
             )
+            texts.extend(notes)
             next_turn = max(0, self.turn_index + 1)
             cleaned = self._absorb_embedded("\n".join(texts), next_turn)
             self.turn_index = next_turn

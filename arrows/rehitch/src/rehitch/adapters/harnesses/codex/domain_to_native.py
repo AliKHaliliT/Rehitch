@@ -38,10 +38,11 @@ def _ms_rfc3339(ts: str | None = None) -> str:
     return datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
-def _image_block(att: MediaAttachment) -> dict[str, object]:
+def _file_block(att: MediaAttachment) -> dict[str, object]:
+    kind = "audio" if att.mime_type.lower().startswith("audio/") else "image"
     return {
-        "type": "input_image",
-        "image_url": f"data:{att.mime_type};base64,{att.base64_data}",
+        "type": f"input_{kind}",
+        f"{kind}_url": f"data:{att.mime_type};base64,{att.base64_data}",
     }
 
 
@@ -139,7 +140,7 @@ class _CodexWriterState:
         content_blocks: list[dict[str, object]] = []
         if text:
             content_blocks.append({"type": "input_text", "text": text})
-        content_blocks.extend(_image_block(att) for att in ev.attachments)
+        content_blocks.extend(_file_block(att) for att in ev.attachments)
         if not content_blocks:
             content_blocks.append({"type": "input_text", "text": ""})
         self.records.append(
@@ -201,7 +202,7 @@ class _CodexWriterState:
             out_parts.append(ev.output_text)
         out_text = "\n".join(out_parts)
         output_payload: object = (
-            [{"type": "input_text", "text": out_text}, *(_image_block(a) for a in ev.output_attachments)]
+            [{"type": "input_text", "text": out_text}, *(_file_block(a) for a in ev.output_attachments)]
             if ev.output_attachments
             else out_text
         )

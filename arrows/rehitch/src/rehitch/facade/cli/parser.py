@@ -2,6 +2,7 @@ import argparse
 from collections.abc import Sequence
 from importlib.metadata import PackageNotFoundError, version
 
+from rehitch.core.config import FILE_KINDS
 from rehitch.domain.schemas.provenance import HARNESS_IDS
 
 
@@ -28,6 +29,25 @@ def _add_source_limit_args(target_parser: argparse.ArgumentParser, *, is_root: b
     )
 
 
+def _parse_file_kinds(raw: str) -> tuple[str, ...]:
+    if raw.strip().lower() in {"none", "all"}:
+        return () if raw.strip().lower() == "none" else FILE_KINDS
+    kinds = tuple(part.strip().lower() for part in raw.split(",") if part.strip())
+    unknown = [kind for kind in kinds if kind not in FILE_KINDS]
+    if unknown or not kinds:
+        raise argparse.ArgumentTypeError(f"choose from {', '.join(FILE_KINDS)}, all, or none, separated by commas")
+    return kinds
+
+
+def _add_files_arg(target_parser: argparse.ArgumentParser, note: str) -> None:
+    target_parser.add_argument(
+        "--files",
+        type=_parse_file_kinds,
+        metavar="KINDS",
+        help=f"Attached files to carry: images,text,documents,other, or all, or none{note}.",
+    )
+
+
 def _register_transfer_subparser(sub: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
     p_xfer = sub.add_parser("transfer", help="Convert one session cleanly into a target harness store.")
     p_xfer.add_argument("target", nargs="?", help="Source session ID, prefix, or path on disk.")
@@ -42,6 +62,7 @@ def _register_transfer_subparser(sub: argparse._SubParsersAction[argparse.Argume
     _add_source_limit_args(p_xfer)
     p_xfer.add_argument("--output-bundle", help="Custom output bundle file path (for OpenCode standalone bundles).")
     p_xfer.add_argument("--allow-untested-cli", action="store_true", help="Allow writing when target CLI version is untested.")
+    _add_files_arg(p_xfer, " (default: the `files` setting)")
     reasoning_group = p_xfer.add_mutually_exclusive_group()
     reasoning_group.add_argument(
         "--include-reasoning",
@@ -125,6 +146,7 @@ def _register_import_subparser(sub: argparse._SubParsersAction[argparse.Argument
     p_imp.add_argument("--max-tokens", type=int, help="Override target token budget (forces canonical pipeline).")
     p_imp.add_argument("--output-bundle", help="Custom output bundle file path (for OpenCode standalone bundles).")
     p_imp.add_argument("--allow-untested-cli", action="store_true", help="Allow writing when target CLI version is untested.")
+    _add_files_arg(p_imp, " (forces canonical pipeline)")
     reasoning_group = p_imp.add_mutually_exclusive_group()
     reasoning_group.add_argument(
         "--include-reasoning",

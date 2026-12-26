@@ -35,9 +35,11 @@ def _now_ts(fallback: str | None = None) -> str:
     return fallback or datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
-def _image_block(att: MediaAttachment) -> dict[str, object]:
+def _file_block(att: MediaAttachment) -> dict[str, object]:
+    is_image = att.mime_type.lower().startswith("image/")
     return {
-        "type": "image",
+        "type": "image" if is_image else "document",
+        **({"title": att.filename} if att.filename and not is_image else {}),
         "source": {
             "type": "base64",
             "media_type": att.mime_type,
@@ -179,7 +181,7 @@ class _ClaudeWriterState:
             blocks: list[dict[str, object]] = []
             if combined_text:
                 blocks.append({"type": "text", "text": combined_text})
-            blocks.extend(_image_block(a) for a in ev.attachments)
+            blocks.extend(_file_block(a) for a in ev.attachments)
             content: object = blocks
         else:
             content = combined_text
@@ -235,7 +237,7 @@ class _ClaudeWriterState:
             res_blocks: list[dict[str, object]] = []
             if out_text:
                 res_blocks.append({"type": "text", "text": out_text})
-            res_blocks.extend(_image_block(a) for a in ev.output_attachments)
+            res_blocks.extend(_file_block(a) for a in ev.output_attachments)
             result_content: object = res_blocks
         else:
             result_content = out_text

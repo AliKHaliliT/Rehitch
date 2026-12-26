@@ -1,5 +1,6 @@
 from pydantic import BaseModel, ConfigDict, Field
 
+from rehitch.core.config import FileKind
 from rehitch.domain.schemas.provenance import HarnessId
 from rehitch.domain.schemas.text import EncodableText
 
@@ -23,6 +24,7 @@ class TransferOptions(BaseModel):
     output_bundle_path: str | None = None
     allow_untested_cli: bool = False
     include_reasoning: bool | None = None
+    files: tuple[FileKind, ...] | None = None
 
 
 class TransformationCounts(BaseModel):
@@ -46,6 +48,9 @@ class TransformationCounts(BaseModel):
     memories_carried: int = 0
     compactions_emitted: int = 0
     interrupted_events_trimmed: int = 0
+    files_attached: int = 0
+    files_as_text: int = 0
+    files_left_out: int = 0
 
 
 class WrittenTarget(BaseModel):

@@ -1,7 +1,8 @@
+from collections.abc import Sequence
 from datetime import UTC, datetime
 
 from rehitch.adapters.filesystem import normalize_cwd_path, paths_match
-from rehitch.core.config import RehitchConfig
+from rehitch.core.config import FileKind, RehitchConfig
 from rehitch.domain.exceptions import SessionNotFoundError
 from rehitch.domain.interfaces import ICatalogStore, IHarnessAdapter, ISkillInstaller
 from rehitch.domain.schemas.bundles import ExportOptions, ImportMode, ImportOptions
@@ -294,6 +295,7 @@ class RehitchEngine:
         output_bundle_path: str | None = None,
         allow_untested_cli: bool = False,
         include_reasoning: bool | None = None,
+        files: Sequence[FileKind] | None = None,
     ) -> TransferReport:
 
         """
@@ -325,6 +327,8 @@ class RehitchEngine:
             Bypass untested CLI version guards on targets such as `agy`.
         include_reasoning : bool | None
             Override whether reasoning summaries are inlined (`None` omits them for Claude and keeps them elsewhere).
+        files : Sequence[FileKind] | None
+            Kinds of attached files to carry (`None` follows the settings, and keeps all within one harness).
 
 
         Returns
@@ -350,6 +354,7 @@ class RehitchEngine:
             output_bundle_path=output_bundle_path,
             allow_untested_cli=allow_untested_cli,
             include_reasoning=include_reasoning,
+            files=tuple(files) if files is not None else None,
         )
         outcome = self._transfer_service.transfer(
             source_spec=source_spec,
@@ -470,6 +475,7 @@ class RehitchEngine:
         output_bundle_path: str | None = None,
         allow_untested_cli: bool = False,
         include_reasoning: bool | None = None,
+        files: Sequence[FileKind] | None = None,
     ) -> ImportReport:
 
         """
@@ -505,6 +511,8 @@ class RehitchEngine:
             Bypass untested CLI version guards on targets such as `agy`.
         include_reasoning : bool | None
             Explicit reasoning summary override (triggers canonical pipeline).
+        files : Sequence[FileKind] | None
+            Kinds of attached files to carry (`None` follows the settings, and keeps all within one harness).
 
 
         Returns
@@ -532,6 +540,7 @@ class RehitchEngine:
             output_bundle_path=output_bundle_path,
             allow_untested_cli=allow_untested_cli,
             include_reasoning=include_reasoning,
+            files=tuple(files) if files is not None else None,
         )
         outcome = self._bundle_service.import_bundle(options)
         return import_outcome_to_report(outcome)

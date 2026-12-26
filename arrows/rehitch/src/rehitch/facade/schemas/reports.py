@@ -95,6 +95,9 @@ class TransferCountsReport(BaseModel):
     memories_carried: int = 0
     compactions_emitted: int = 0
     interrupted_events_trimmed: int = 0
+    files_attached: int = 0
+    files_as_text: int = 0
+    files_left_out: int = 0
 
 
 class VerificationSummaryReport(BaseModel):

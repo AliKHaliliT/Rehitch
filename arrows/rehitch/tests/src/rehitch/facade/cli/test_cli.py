@@ -17,6 +17,7 @@ from rehitch.domain.schemas.provenance import HARNESS_IDS, HarnessId, OriginStam
 from rehitch.domain.schemas.sessions import CanonicalSession, SessionDescriptor
 from rehitch.domain.schemas.transfers import TransferOptions, WrittenTarget
 from rehitch.facade.cli import main as cli_main
+from rehitch.facade.cli.parser import parse_args
 from rehitch.facade.engine import RehitchEngine, RehitchEngineBuilder
 
 FIXTURES_ROOT = Path(__file__).resolve().parents[4] / "fixtures"
@@ -692,3 +693,16 @@ def test_cli_transfer_binds_a_relative_cwd_to_the_folder_it_names(
     assert report["effective_cwd"] == expected
     assert engine.inspect(report["target_path"]).cwd == expected
     assert report["target_session_id"] in [row.session_id for row in engine.list_sessions(harness=target, cwd=expected)]
+
+
+@pytest.mark.parametrize(
+    ("given", "kinds"),
+    [("images,text", ("images", "text")), ("none", ()), ("ALL", ("images", "text", "documents", "other")), ("pictures", None), ("", None)],
+)
+def test_cli_takes_file_kinds_as_a_list_and_refuses_an_unknown_one(given: str, kinds: tuple[str, ...] | None) -> None:
+    words = ["transfer", "--latest", "--to", "codex", "--files", given]
+    if kinds is None:
+        with pytest.raises(SystemExit):
+            parse_args(words)
+    else:
+        assert parse_args(words).files == kinds

@@ -651,7 +651,9 @@ class BundleService:
             return "native"
         if options.mode == "canonical":
             return "canonical"
-        forces_canonical = (options.max_tokens is not None) or (options.include_reasoning is not None)
+        forces_canonical = any(
+            choice is not None for choice in (options.max_tokens, options.include_reasoning, options.files)
+        )
         if same_harness and packer_available and not forces_canonical:
             return "native"
         return "canonical"
@@ -822,6 +824,7 @@ class BundleService:
             output_bundle_path=options.output_bundle_path,
             allow_untested_cli=options.allow_untested_cli,
             include_reasoning=options.include_reasoning,
+            files=options.files,
         )
         outcome = self._transfer_service.transfer_loaded_session(canonical_session, transfer_opts)
         return ImportOutcome(

@@ -1,4 +1,9 @@
+from typing import Literal
+
 from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+FileKind = Literal["images", "text", "documents", "other"]
+FILE_KINDS: tuple[FileKind, ...] = ("images", "text", "documents", "other")
 
 
 _DEFAULT_MAX_TOKENS_BY_HARNESS: dict[str, int] = {
@@ -53,6 +58,8 @@ class RehitchConfig(BaseModel):
         Default maximum session rows returned by catalog search and listing calls.
     max_tokens_by_harness : dict[str, int]
         Default target context token budgets indexed by harness identifier.
+    files : tuple[FileKind, ...]
+        Kinds of attached files a move between two harnesses carries along.
 
     """
 
@@ -65,6 +72,7 @@ class RehitchConfig(BaseModel):
     max_tokens_by_harness: dict[str, int] = Field(
         default_factory=lambda: dict(_DEFAULT_MAX_TOKENS_BY_HARNESS)
     )
+    files: tuple[FileKind, ...] = FILE_KINDS
 
     @field_validator("max_tokens_by_harness")
     @classmethod

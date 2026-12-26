@@ -26,6 +26,7 @@ from rehitch.domain.schemas.memories import MemorySnapshotEvent
 from rehitch.domain.schemas.provenance import OriginStamp, ProvenanceRef
 from rehitch.domain.schemas.sessions import CanonicalSession
 from rehitch.services.formatting import decode_tool_name, extract_embedded_rehitch_items
+from rehitch.services.normalization import file_note
 
 _TODO_STATUSES = frozenset({"pending", "in_progress", "completed", "cancelled"})
 _UUID_SUFFIX_RE = re.compile(r"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$")
@@ -104,7 +105,7 @@ def _is_codex_boilerplate(text: str) -> bool:
     return stripped.startswith(_BOILERPLATE_PREFIXES)
 
 
-def _parse_data_uri_image(raw_url: object) -> MediaAttachment | None:
+def _parse_data_uri_file(raw_url: object) -> MediaAttachment | None:
     if not isinstance(raw_url, str):
         return None
     m = _DATA_URI_RE.match(raw_url.strip())
@@ -126,10 +127,12 @@ def _extract_response_content(content: object) -> tuple[str, tuple[MediaAttachme
         itype = item.get("type")
         if itype in {"input_text", "output_text", "text", "Text"} and isinstance(item.get("text"), str):
             parts.append(item["text"])
-        elif itype in {"input_image", "image"}:
-            img = _parse_data_uri_image(item.get("image_url") or item.get("url"))
-            if img is not None:
-                images.append(img)
+        elif itype in {"input_image", "image", "input_audio"}:
+            found = _parse_data_uri_file(item.get("image_url") or item.get("audio_url") or item.get("url"))
+            if found is None:
+                parts.append(file_note(str(itype).removeprefix("input_"), "its content is not in the session"))
+            else:
+                images.append(found)
     return "\n".join(parts), tuple(images)
 
 

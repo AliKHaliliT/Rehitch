@@ -12,6 +12,7 @@ from rehitch.facade.schemas import (
     SessionInspectReport,
     SessionSummaryReport,
     SkillInitReport,
+    TransferCountsReport,
     TransferReport,
 )
 
@@ -182,6 +183,12 @@ def format_inspect(report: SessionInspectReport) -> str:
     return "\n".join(lines)
 
 
+def _file_lines(counts: TransferCountsReport) -> list[str]:
+    if not (counts.files_attached or counts.files_as_text or counts.files_left_out):
+        return []
+    return [f"Files:   {counts.files_attached} attached, {counts.files_as_text} as text, {counts.files_left_out} left out with a note"]
+
+
 def format_transfer(report: TransferReport) -> str:
 
     """
@@ -220,6 +227,7 @@ def format_transfer(report: TransferReport) -> str:
     ]
     if report.archive_path:
         lines.append(f"Archive: {report.archive_path}")
+    lines.extend(_file_lines(c))
     lines.append(f"Resume:  {report.resume_command}")
     return "\n".join(lines)
 
@@ -399,5 +407,6 @@ def format_import(report: ImportReport) -> str:
     ]
     if report.archive_path:
         lines.append(f"Archive:   {report.archive_path}")
+    lines.extend(_file_lines(c))
     lines.append(f"Resume:    {report.resume_command}")
     return "\n".join(lines)

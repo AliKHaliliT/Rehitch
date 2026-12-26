@@ -1,3 +1,4 @@
+import base64
 import json
 import re
 from collections.abc import Mapping, Sequence
@@ -27,8 +28,10 @@ from rehitch.domain.schemas.memories import MemorySnapshotEvent
 from rehitch.domain.schemas.provenance import OriginStamp, ProvenanceRef
 from rehitch.domain.schemas.sessions import CanonicalSession
 from rehitch.services.formatting import decode_tool_name, extract_embedded_rehitch_items
+from rehitch.services.normalization import file_note
 
 # No block is given back once it is matched, so the first tag that nothing closes ends the search.
+_FILE_BLOCKS = frozenset({"image", "document"})
 _LOCAL_COMMAND_BLOCKS_RE = re.compile(
     r"(?:<(?P<tag>command-name|command-message|command-args|local-command-stdout|local-command-caveat)>"
     r".*?</(?P=tag)>\s*)++",
@@ -178,13 +181,38 @@ def _extract_claude_meta(records: Sequence[Mapping[str, object]], path: Path) ->
     return meta
 
 
-def _parse_image_block(block: Mapping[str, object]) -> MediaAttachment | None:
+def _text_attachment(text: str, name: str | None, mime: str = "text/plain") -> MediaAttachment:
+    encoded = base64.b64encode(text.encode("utf-8", "replace")).decode("ascii")
+    return MediaAttachment(mime_type=mime, base64_data=encoded, filename=name)
+
+
+def _parse_file_block(block: Mapping[str, object]) -> MediaAttachment | str:
     src = block.get("source")
-    if isinstance(src, Mapping) and src.get("type") == "base64":
-        data = _string_val(src.get("data"))
-        mime = _string_val(src.get("media_type")) or "image/png"
-        if data:
-            return MediaAttachment(mime_type=mime, base64_data=data)
+    source: Mapping[str, object] = src if isinstance(src, Mapping) else {}
+    name = _string_val(block.get("title"))
+    fallback = "image/png" if block.get("type") == "image" else "application/pdf"
+    mime = _string_val(source.get("media_type")) or fallback
+    data = _string_val(source.get("data"))
+    if data and source.get("type") == "base64":
+        return MediaAttachment(mime_type=mime, base64_data=data, filename=name)
+    if data and source.get("type") == "text":
+        return _text_attachment(data, name, mime)
+    return file_note(name or str(block.get("type")), "its content is not in the session")
+
+
+def _parse_mentioned_file(attachment: Mapping[str, object]) -> MediaAttachment | None:
+    # What `@name` in a prompt brought in. Newer releases keep a bare reference, and the assistant then reads the file.
+    raw = attachment.get("content")
+    content: Mapping[str, object] = raw if isinstance(raw, Mapping) else {}
+    inner = content.get("file")
+    file: Mapping[str, object] = inner if isinstance(inner, Mapping) else {}
+    name = _string_val(attachment.get("displayPath")) or _string_val(attachment.get("filename"))
+    text, data = file.get("content"), _string_val(file.get("base64"))
+    if isinstance(text, str):
+        return _text_attachment(text, name)
+    if data:
+        fallback = "application/pdf" if content.get("type") == "pdf" else "image/png"
+        return MediaAttachment(mime_type=_string_val(file.get("type")) or fallback, base64_data=data, filename=name)
     return None
 
 
@@ -200,10 +228,12 @@ def _tool_result_text_and_images(content: object) -> tuple[str, tuple[MediaAttac
             if isinstance(item, Mapping):
                 if item.get("type") == "text" and isinstance(item.get("text"), str):
                     texts.append(item["text"])
-                elif item.get("type") == "image":
-                    img = _parse_image_block(item)
-                    if img is not None:
-                        images.append(img)
+                elif item.get("type") in _FILE_BLOCKS:
+                    found = _parse_file_block(item)
+                    if isinstance(found, str):
+                        texts.append(found)
+                    else:
+                        images.append(found)
         return "\n".join(texts), tuple(images)
     return str(content), ()
 
@@ -331,10 +361,12 @@ class _ClaudeParseState:
                 tool_results.append((b_idx, block))
             elif b_type == "text" and isinstance(block.get("text"), str):
                 text_parts.append(block["text"])
-            elif b_type == "image":
-                img = _parse_image_block(block)
-                if img is not None:
-                    attachments.append(img)
+            elif b_type in _FILE_BLOCKS:
+                found = _parse_file_block(block)
+                if isinstance(found, str):
+                    text_parts.append(found)
+                else:
+                    attachments.append(found)
         return text_parts, attachments, tool_results
 
     def _emit_user_blocks(
@@ -365,6 +397,26 @@ class _ClaudeParseState:
                 )
             )
         self.events.extend(trailing)
+
+    def handle_attachment(self, rec: Mapping[str, object], rec_idx: int) -> None:
+        raw = rec.get("attachment")
+        if not isinstance(raw, Mapping):
+            return
+        if raw.get("type") == "queued_command":
+            origin = raw.get("origin")
+            author = origin.get("kind") if isinstance(origin, Mapping) else "human"
+            if raw.get("commandMode", "prompt") == "prompt" and author == "human" and not raw.get("isMeta"):
+                # Typed while the assistant was at work, and kept nowhere else.
+                self.handle_user({**rec, "message": {"role": "user", "content": raw.get("prompt")}}, rec_idx)
+            return
+        found = _parse_mentioned_file(raw) if raw.get("type") == "file" else None
+        if found is None:
+            return
+        for idx in range(len(self.events) - 1, -1, -1):
+            event = self.events[idx]
+            if isinstance(event, UserMessageEvent):
+                self.events[idx] = event.model_copy(update={"attachments": (*event.attachments, found)})
+                return
 
     def handle_user(self, rec: Mapping[str, object], rec_idx: int) -> None:
         if bool(rec.get("isMeta")):
@@ -769,6 +821,8 @@ def read_claude_session(
             state.handle_user(rec, idx)
         elif rtype == "assistant":
             state.handle_assistant(rec, idx)
+        elif rtype == "attachment":
+            state.handle_attachment(rec, idx)
 
     state.attach_unmatched_subagents()
     state.flush_incomplete_tools()

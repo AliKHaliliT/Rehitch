@@ -2,6 +2,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from rehitch.core.config import FileKind
 from rehitch.domain.schemas.provenance import HarnessId
 from rehitch.domain.schemas.sessions import CanonicalSession
 from rehitch.domain.schemas.text import EncodableText, NativePath
@@ -180,6 +181,7 @@ class ImportOptions(BaseModel):
     output_bundle_path: str | None = None
     allow_untested_cli: bool = False
     include_reasoning: bool | None = None
+    files: tuple[FileKind, ...] | None = None
 
 
 class ExportOutcome(BaseModel):

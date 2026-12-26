@@ -53,7 +53,7 @@ rehitch/
 │       ├── py.typed            # PEP 561 marker; ships the package as typed
 │       │
 │       ├── core/               # Package-wide infrastructure
-│       │   ├── config/         # Frozen RehitchConfig bounds and default harness token budgets
+│       │   ├── config/         # Frozen RehitchConfig bounds and token budgets, and the user's settings file
 │       │   ├── json_text/      # The one reader of JSON that Rehitch did not write
 │       │   ├── logging/        # Namespaced logger helpers without global handlers
 │       │   ├── paths/          # Text-only tests for a path that is absolute or leaves the local disk
@@ -68,7 +68,7 @@ rehitch/
 │       │   ├── bundles/        # Cross-machine portable `.rehitch` export, inspection, and import orchestration
 │       │   ├── catalog/        # Metadata refresh and query orchestration
 │       │   ├── formatting/     # Base64url XML provenance codec and cross-harness tool prefixing
-│       │   ├── normalization/  # Settled turn-boundary trimmer, offline token estimator, and window fitter
+│       │   ├── normalization/  # Settled turn-boundary trimmer, attached-file carrier, offline token estimator, and window fitter
 │       │   └── transfer/       # Atomic transfer pipeline and read-back parity verifier
 │       │
 │       ├── adapters/           # Concrete IO and harness implementations

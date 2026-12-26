@@ -21,7 +21,7 @@ _TEXT = st.text(min_size=1, max_size=64)
     dst_harness=st.sampled_from(HARNESS_IDS),
     dry_run=st.booleans(),
     tokens=_INT_GE0,
-    counts_vals=st.tuples(*([_INT_GE0] * 11)),
+    counts_vals=st.tuples(*([_INT_GE0] * 14)),
     ver_vals=st.tuples(*([_INT_GE0] * 8)),
     verified=st.booleans(),
     warnings=st.lists(st.text(min_size=1, max_size=40), max_size=4),
@@ -56,6 +56,9 @@ def test_property_transfer_outcome_crosses_facade_without_loss(
         memories_carried=counts_vals[8],
         compactions_emitted=counts_vals[9],
         interrupted_events_trimmed=counts_vals[10],
+        files_attached=counts_vals[11],
+        files_as_text=counts_vals[12],
+        files_left_out=counts_vals[13],
     )
     verification = VerificationReport(
         verified=verified,

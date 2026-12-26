@@ -7,8 +7,8 @@ import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
 
-from rehitch.adapters.filesystem import find_program
-from rehitch.core.config import RehitchConfig
+from rehitch.adapters.filesystem import find_program, resolve_paths
+from rehitch.core.config import SETTINGS_FILE_NAME, RehitchConfig, load_settings
 from rehitch.domain.exceptions import (
     AmbiguousSessionError,
     RehitchError,
@@ -196,6 +196,7 @@ def _handle_transfer(
         output_bundle_path=args.output_bundle,
         allow_untested_cli=bool(args.allow_untested_cli),
         include_reasoning=args.include_reasoning,
+        files=args.files,
     )
     print(to_json(report) if args.json else format_transfer(report))
     if bool(getattr(args, "launch", False)) and not report.dry_run:
@@ -268,6 +269,7 @@ def _run_import_call(
         output_bundle_path=args.output_bundle,
         allow_untested_cli=bool(args.allow_untested_cli),
         include_reasoning=args.include_reasoning,
+        files=args.files,
     )
 
 
@@ -364,21 +366,23 @@ def _dispatch_command(
     return 2
 
 
-def _resolve_cli_config(args: argparse.Namespace) -> tuple[RehitchConfig | None, str | None]:
-    max_source_bytes = getattr(args, "max_source_bytes", None)
-    max_records = getattr(args, "max_records", None)
-    if max_source_bytes is not None and max_source_bytes <= 0:
-        return None, "`--max-source-bytes` must be a positive integer."
-    if max_records is not None and max_records <= 0:
-        return None, "`--max-records` must be a positive integer."
-    if max_source_bytes is None and max_records is None:
-        return None, None
+def _limit_overrides(args: argparse.Namespace) -> tuple[dict[str, int], str | None]:
     overrides: dict[str, int] = {}
-    if max_source_bytes is not None:
-        overrides["max_source_bytes"] = max_source_bytes
-    if max_records is not None:
-        overrides["max_records"] = max_records
-    return RehitchConfig(**overrides), None
+    for name in ("max_source_bytes", "max_records"):
+        value = getattr(args, name, None)
+        if value is None:
+            continue
+        if value <= 0:
+            return {}, f"`--{name.replace('_', '-')}` must be a positive integer."
+        overrides[name] = value
+    return overrides, None
+
+
+def _load_cli_config(overrides: dict[str, int]) -> RehitchConfig:
+    try:
+        return load_settings(resolve_paths().rehitch_data_dir / SETTINGS_FILE_NAME, **overrides)
+    except ValueError as exc:
+        raise RehitchError(str(exc)) from exc
 
 
 def main(
@@ -431,7 +435,7 @@ def main(
         code = exc.code if isinstance(exc.code, int) else 2
         return 0 if code == 0 else 2
 
-    cli_config, config_err = _resolve_cli_config(args)
+    overrides, config_err = _limit_overrides(args)
     if config_err is not None:
         print(config_err, file=sys.stderr)
         return 2
@@ -440,10 +444,7 @@ def main(
         if engine is not None:
             active_engine = engine
         else:
-            builder = RehitchEngineBuilder()
-            if cli_config is not None:
-                builder = builder.with_config(cli_config)
-            active_engine = builder.build()
+            active_engine = RehitchEngineBuilder().with_config(_load_cli_config(overrides)).build()
         return _dispatch_command(args, active_engine, picker, launcher, workspace_prompt, is_tty)
     except AmbiguousSessionError as exc:
         print(f"error: {plain_line(str(exc))}", file=sys.stderr)
