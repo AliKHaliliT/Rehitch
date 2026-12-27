@@ -5,6 +5,7 @@ import re
 import shutil
 import sqlite3
 import struct
+import tarfile
 import zipfile
 import zlib
 from collections.abc import Callable
@@ -2307,3 +2308,45 @@ def test_export_of_a_range_leaves_the_other_turns_out_of_every_member(tmp_path: 
     first_prompt = listed[0].prompt.removesuffix("...").encode()
     with zipfile.ZipFile(bundle) as archive:
         assert not any(first_prompt in archive.read(name) for name in archive.namelist())
+
+
+@pytest.mark.parametrize("harness", HARNESS_IDS)
+def test_every_harness_exports_an_atif_trajectory_with_all_its_words(tmp_path: Path, harness: HarnessId) -> None:
+    engine, *_ = _build_machine_engine(tmp_path / "m1", seed_fixtures=True)
+    session_id = next(row.session_id for row in engine.list_sessions(harness=harness, limit=50))
+    report = engine.export_session(session_id, str(tmp_path / "out"), source_harness=harness, export_format="atif")
+    path = Path(report.bundle_path)
+    assert (report.mode, path.stat().st_size) == ("atif", report.byte_size)
+    raw = path.read_bytes()
+    if path.name.endswith(".tar.zst"):
+        with tarfile.open(path) as archive:
+            member = archive.extractfile("atif.jsonl")
+            assert member is not None
+            raw = member.read()
+    records = [json.loads(line) for line in raw.splitlines()]
+    assert len(records) == report.entry_count
+    steps = [record["step"] for record in records if record["type"] == "step" and record["trajectory_id"] == session_id]
+    assert [step["step_id"] for step in steps] == list(range(1, len(steps) + 1))
+    assert sum(step["source"] == "user" for step in steps) == report.counts.user_messages
+    assert sum(len(step.get("actions", [])) for step in steps) == report.counts.tool_exchanges
+    said = [part for step in steps if step["source"] == "agent" for part in step["content"] if part["type"] == "text"]
+    assert 0 < len(said) <= report.counts.assistant_messages
+    with pytest.raises(TargetConflictError):
+        engine.export_session(session_id, str(path), source_harness=harness, export_format="atif")
+
+
+def test_atif_export_can_be_redacted(tmp_path: Path) -> None:
+    engine, claude_home, *_ = _build_machine_engine(tmp_path / "m1", seed_fixtures=True)
+    source = next(claude_home.rglob(f"{CLAUDE_ID}.jsonl"))
+    token = "ghp_" + "a1B2" * 9
+    lines = source.read_text(encoding="utf-8").splitlines()
+    index = next(i for i, line in enumerate(lines) if json.loads(line).get("type") == "user" and isinstance(json.loads(line)["message"]["content"], str))
+    record = json.loads(lines[index])
+    record["message"]["content"] += f" {token}"
+    lines[index] = json.dumps(record)
+    source.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    plain = engine.export_session(CLAUDE_ID, str(tmp_path / "a.jsonl"), source_harness="claude", export_format="atif")
+    assert plain.secrets_found == {"github-token": 1}
+    assert token.encode() in (tmp_path / "a.jsonl").read_bytes()
+    engine.export_session(CLAUDE_ID, str(tmp_path / "b.jsonl"), source_harness="claude", export_format="atif", redact=True)
+    assert token.encode() not in (tmp_path / "b.jsonl").read_bytes()

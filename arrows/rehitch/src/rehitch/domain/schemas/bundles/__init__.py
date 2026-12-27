@@ -5,6 +5,7 @@ from rehitch.domain.schemas.bundles.bundle import (
     BundleEntryRole,
     BundleManifest,
     BundleMode,
+    ExportFormat,
     ExportOptions,
     ExportOutcome,
     GitContextHint,

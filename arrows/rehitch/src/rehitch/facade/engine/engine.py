@@ -5,7 +5,7 @@ from rehitch.adapters.filesystem import normalize_cwd_path, paths_match
 from rehitch.core.config import FileKind, RehitchConfig
 from rehitch.domain.exceptions import SessionNotFoundError
 from rehitch.domain.interfaces import ICatalogStore, IHarnessAdapter, ISkillInstaller
-from rehitch.domain.schemas.bundles import ExportOptions, ImportMode, ImportOptions
+from rehitch.domain.schemas.bundles import ExportFormat, ExportOptions, ImportMode, ImportOptions
 from rehitch.domain.schemas.provenance import HARNESS_IDS, HarnessId
 from rehitch.domain.schemas.sessions import SessionDescriptor
 from rehitch.domain.schemas.transfers import TransferOptions, TurnRange
@@ -422,6 +422,7 @@ class RehitchEngine:
         overwrite: bool = False,
         redact: bool = False,
         turns: tuple[int, int | None] | None = None,
+        export_format: ExportFormat = "rehitch",
     ) -> ExportReport:
 
         """
@@ -453,6 +454,8 @@ class RehitchEngine:
             Put labels in the place of the secrets that are found, and leave the harness's original files out.
         turns : tuple[int, int | None] | None
             First and last turn to keep, counted from one, with `None` for an open end; leaves the original files out.
+        export_format : ExportFormat
+            `rehitch` for a bundle that can be imported, or `atif` for a trajectory that evaluation and training tools read.
 
 
         Returns
@@ -476,6 +479,7 @@ class RehitchEngine:
             overwrite=overwrite,
             redact=redact,
             turns=TurnRange(first=turns[0], last=turns[1]) if turns is not None else None,
+            format=export_format,
         )
         outcome = self._bundle_service.export_session(
             source_spec=source_spec,

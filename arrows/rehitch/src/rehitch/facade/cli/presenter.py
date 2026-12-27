@@ -393,7 +393,7 @@ def _secret_lines(report: ExportReport) -> list[str]:
             lines.append(f"Secrets: {kinds} replaced by labels")
         else:
             verb = "would be" if report.dry_run else "are"
-            lines.append(f"WARNING: {kinds} {verb} in this bundle. Add --redact to replace them.")
+            lines.append(f"WARNING: {kinds} {verb} in this file. Add --redact to replace them.")
     if report.unclear_strings:
         lines.append(f"Note:    {report.unclear_strings} other strings look random and were left as they are")
     return lines
@@ -425,7 +425,8 @@ def format_export(report: ExportReport) -> str:
     """
 
     report = _printable(report)
-    mode_label = "Dry run export" if report.dry_run else "Exported bundle"
+    is_atif = report.mode == "atif"
+    mode_label = "Dry run export" if report.dry_run else "Exported trajectory" if is_atif else "Exported bundle"
     c = report.counts
     lines = [
         f"{mode_label}: {report.source_harness} ({report.source_session_id[:12]}) -> {report.bundle_path}",
@@ -444,6 +445,8 @@ def format_export(report: ExportReport) -> str:
     if report.git and report.git.remote_url:
         branch_note = f" ({report.git.branch})" if report.git.branch else ""
         lines.append(f"Git:     {report.git.remote_url}{branch_note}")
+    if c.files_left_out:
+        lines.append(f"Files:   {c.files_left_out} named by digest alone. An output name that ends in .atif.tar.zst takes them along.")
     lines.extend(_secret_lines(report))
     return "\n".join(lines)
 

@@ -54,6 +54,7 @@ Every harness shows the same chat window, and below it they agree on almost noth
 - **Attached files:** Images, text files, documents, and other files move along unless you turn a kind off. A text file the target cannot attach becomes part of the message. A file it cannot take at all leaves a line such as `[file not carried over: report.pdf, ...]` where it was, and the report counts it. Files that a prompt only names stay in your project folder, and what the assistant read of them is in the session. A move within one harness keeps every file, unless you give `--files`.
 - **Branches:** `--turns` moves a range of turns into a new session and leaves the original alone. A turn is one of your prompts and everything up to the next. Memories and the latest plan come along, and the first prompt says how many turns were left out before it. A bundle with a range holds the neutral copy alone.
 - **Earlier copies:** `--replace` removes the copy an earlier transfer made of the same session, once the new one is written and verified. A copy that changed since, or that is open, stays, and the report says so. The old copy is first saved as a bundle under `<REHITCH_DATA_HOME>/backups/`, and `rehitch import` brings it back. Whether OpenCode has a session open cannot be seen.
+- **Trajectories:** `rehitch export --format atif` writes a session in the [Agent Trajectory Interchange Format](https://atif.harborframework.com/spec/v2.0.md), version 2.0, for tools that evaluate or train agents. Subagents become trajectories of their own, and attached files travel in a `.atif.tar.zst` archive. No harness resumes such a file, and token counts are left out because sessions are not read for them.
 - **Damaged files:** Abandoned branches of a Claude session are left out, a last line cut off by a crash is dropped, and half an emoji, which some programs leave when they cut text, becomes a replacement character. Byte-order marks and Windows line endings are accepted. Any other malformed line stops the read.
 - **Version checks:** Antigravity `1.1.x`, `1.4.x`, `1.5.x`, and `1.6.x` and OpenCode `2.1.x` through `2.6.x` are accepted, patch updates included. A transfer into any other version of these two stops before a file is written, unless `--allow-untested-cli` is given. Claude Code and Codex versions are not checked.
 - **Running harnesses:** The Antigravity summary database is updated in one `BEGIN IMMEDIATE` transaction on its write-ahead log (WAL), so a transfer succeeds on Windows while `agy.exe` has it open.
@@ -104,7 +105,6 @@ Token counts are offline estimates. Text the model will see is scored with Byte-
 
 - **Sessions of the Antigravity desktop editor stay closed.** Its `.pb` files are encrypted on disk. Support covers the SQLite databases of the Antigravity command-line tool and the readable `transcript.jsonl` logs in its brain folder.
 - **Token counts are approximate.** Whole sessions of English, code, and JSON land within `-3.3%` to `+6.2%` of `o200k_base` and `cl100k_base` (see [0010. Estimate context tokens with a content-only offline heuristic](arrows/rehitch/docs/decisions/0010-estimate-tokens-with-content-only-offline-heuristic.md)). Other scripts vary more, and an attachment that is not an image counts as 512 tokens.
-- **One feature is not built yet.** It is ATIF export.
 
 ### What Each Harness Stores
 
@@ -283,6 +283,7 @@ rehitch export 7c0f3b52 --canonical-only --no-memories -o shareable.rehitch
 | Keep more or less of a long session | `--max-tokens 800000` |
 | Carry only some kinds of attached files, `images`, `text`, `documents`, or `other` | `--files images,text`, `--files none` |
 | Replace the secrets an export finds by labels | `rehitch export <session-id> --redact` |
+| Export for evaluation or training tools, which read ATIF 2.0 | `rehitch export <session-id> --format atif` |
 | List old backups and unused archives, then delete them | `rehitch clean`, `rehitch clean --yes` |
 | Keep reasoning summaries for Claude Code, or drop them for another target | `--include-reasoning`, `--omit-reasoning` |
 | Write for a harness version that has not been tested | `--allow-untested-cli` |

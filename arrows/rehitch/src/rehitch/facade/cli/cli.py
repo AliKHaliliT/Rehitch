@@ -15,6 +15,7 @@ from rehitch.domain.exceptions import (
     SessionNotFoundError,
     WorkspaceResolutionError,
 )
+from rehitch.domain.schemas.bundles import ExportFormat
 from rehitch.domain.schemas.provenance import HarnessId
 from rehitch.facade.cli.parser import parse_args
 from rehitch.facade.cli.picker import prompt_import_workspace, select_transfer_interactively
@@ -214,12 +215,15 @@ def _resolve_export_output_path(
     source_harness: HarnessId | None,
     cwd_filter: str | None,
     active_engine: RehitchEngine,
+    export_format: ExportFormat,
 ) -> str:
     if raw_output and not Path(raw_output).is_dir():
         return raw_output
     inspected = active_engine.inspect(source_spec, harness=source_harness, cwd=cwd_filter)
     short_id = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in inspected.session_id[:12]) or "session"
-    filename = f"rehitch-{inspected.harness}-{short_id}.rehitch"
+    # The export adds the ending of an ATIF file, which depends on whether the session holds files.
+    ending = ".rehitch" if export_format == "rehitch" else ""
+    filename = f"rehitch-{inspected.harness}-{short_id}{ending}"
     base_dir = Path(raw_output) if raw_output else Path.cwd()
     return str(base_dir / filename)
 
@@ -238,6 +242,7 @@ def _handle_export(args: argparse.Namespace, active_engine: RehitchEngine) -> in
         args.source_harness,
         args.cwd,
         active_engine,
+        args.export_format,
     )
     report = active_engine.export_session(
         source_spec=source_spec,
@@ -251,6 +256,7 @@ def _handle_export(args: argparse.Namespace, active_engine: RehitchEngine) -> in
         overwrite=bool(args.overwrite),
         redact=bool(args.redact),
         turns=args.turns,
+        export_format=args.export_format,
     )
     print(to_json(report) if args.json else format_export(report))
     return 0

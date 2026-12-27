@@ -70,6 +70,7 @@ rehitch/
 │       │   ├── formatting/     # Base64url XML provenance codec and cross-harness tool prefixing
 │       │   ├── normalization/  # Settled turn-boundary trimmer, turn range, attached-file carrier, offline token estimator, and window fitter
 │       │   ├── redaction/      # Finder of secrets in what an export is about to write
+│       │   ├── trajectories/   # Writer of ATIF documents for evaluation and training tools
 │       │   ├── transfer/       # Atomic transfer pipeline, read-back parity verifier, and session fingerprint
 │       │   └── upkeep/         # Record of transfers, replacement of untouched copies, and cleanup of backups and archives
 │       │

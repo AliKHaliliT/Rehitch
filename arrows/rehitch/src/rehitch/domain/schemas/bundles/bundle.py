@@ -12,6 +12,7 @@ MANIFEST_ENTRY_NAME = "manifest.json"
 CANONICAL_ENTRY_NAME = "canonical.json"
 
 BundleMode = Literal["hybrid", "canonical"]
+ExportFormat = Literal["rehitch", "atif"]
 ImportMode = Literal["auto", "native", "canonical"]
 SourceOsId = Literal["linux", "darwin", "nt", "unknown"]
 BundleEntryRole = Literal["canonical", "native_primary", "native_sidecar", "memory", "artifact"]
@@ -159,6 +160,7 @@ class ExportOptions(BaseModel):
     overwrite: bool = False
     redact: bool = False
     turns: TurnRange | None = None
+    format: ExportFormat = "rehitch"
 
 
 class ImportOptions(BaseModel):
@@ -197,7 +199,7 @@ class ExportOutcome(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     bundle_path: str
-    mode: BundleMode
+    mode: BundleMode | Literal["atif"]
     source_harness: HarnessId
     source_session_id: str
     source_cwd: str | None = None

@@ -143,6 +143,13 @@ def _register_export_subparser(sub: argparse._SubParsersAction[argparse.Argument
         action="store_true",
         help="Replace the secrets that are found by labels; leaves the raw native files out.",
     )
+    p_exp.add_argument(
+        "--format",
+        dest="export_format",
+        choices=("rehitch", "atif"),
+        default="rehitch",
+        help="Write a .rehitch bundle, or an ATIF 2.0 trajectory for evaluation and training tools, which no harness resumes.",
+    )
     p_exp.add_argument("--dry-run", action="store_true", help="Validate and compute bundle metadata without writing.")
     _add_source_limit_args(p_exp)
     p_exp.add_argument("--json", action="store_true", help="Emit structured JSON output.")

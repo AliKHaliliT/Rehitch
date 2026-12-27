@@ -37,6 +37,7 @@ from rehitch.domain.schemas.bundles import (
 from rehitch.domain.schemas.events import (
     AssistantMessageEvent,
     CompactionEvent,
+    MediaAttachment,
     ReasoningSummaryEvent,
     StateSwitchEvent,
     SubagentRunEvent,
@@ -55,12 +56,35 @@ from rehitch.domain.schemas.transfers import (
 from rehitch.services.bundles.session_ids import choose_target_session_id, rename_session_ids
 from rehitch.services.formatting import extract_embedded_rehitch_items
 from rehitch.services.normalization import estimate_event_tokens, normalize_turn_boundary, select_turns
-from rehitch.services.redaction import SecretFinder, session_texts
+from rehitch.services.redaction import SecretFinder, SecretReport, session_texts
+from rehitch.services.trajectories import build_atif_document, name_atif_file, pack_atif_file
 from rehitch.services.transfer import TransferService
 
 
 def _utc_now_rfc3339() -> str:
     return datetime.now(UTC).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def _attached_files(event: TimelineEvent) -> tuple[MediaAttachment, ...]:
+    if isinstance(event, UserMessageEvent):
+        return event.attachments
+    return event.output_attachments if isinstance(event, ToolExchangeEvent) else ()
+
+
+def _choose_events(raw: CanonicalSession, options: ExportOptions) -> tuple[CanonicalSession, int, ExportOptions]:
+    session, trimmed_count = raw, 0
+    if options.turns is not None:
+        # The original files hold every turn.
+        session = select_turns(session, options.turns)
+        options = options.model_copy(update={"include_native": False})
+    if options.exclude_current_turn:
+        session, trimmed_count = normalize_turn_boundary(session, exclude_current_turn=True)
+    if not options.include_memories:
+        session = _strip_memories(session)
+        if _holds_transferred_memories(raw):
+            # The raw transcript would still show them.
+            options = options.model_copy(update={"include_native": False})
+    return session, trimmed_count, options
 
 
 def _strip_memories(session: CanonicalSession) -> CanonicalSession:
@@ -451,6 +475,50 @@ class BundleService:
         except ValueError as exc:
             raise RehitchError(str(exc)) from exc
 
+    def _export_trajectory(
+        self,
+        session: CanonicalSession,
+        options: ExportOptions,
+        counts: TransformationCounts,
+        secrets: SecretReport,
+    ) -> ExportOutcome:
+        attached = [file for event in session.events for file in _attached_files(event)]
+        path = name_atif_file(options.output_path, holds_files=bool(attached))
+        with_files = path.lower().endswith(".tar.zst")
+        document = build_atif_document(session, datetime.now(UTC), with_files=with_files)
+        packed = pack_atif_file(path, document)
+        if options.dry_run and not options.overwrite:
+            self._bundle_store.refuse_taken_path(path)
+        if not options.dry_run:
+            journal = self._journal_factory()
+            try:
+                write = journal.replace_bytes_with_backup if options.overwrite else journal.write_bytes_exclusive
+                write(path, packed)
+                journal.commit()
+            except BaseException:
+                journal.rollback()
+                raise
+        moved = {"files_attached" if with_files else "files_left_out": len(attached)}
+        return ExportOutcome(
+            bundle_path=path,
+            mode="atif",
+            source_harness=session.source_harness,
+            source_session_id=session.session_id,
+            source_cwd=session.cwd,
+            includes_native=False,
+            includes_memories=options.include_memories,
+            includes_opaque_signatures=False,
+            entry_count=len(document.records),
+            byte_size=len(packed),
+            bundle_sha256="dry-run" if options.dry_run else sha256(packed).hexdigest(),
+            dry_run=options.dry_run,
+            estimated_tokens=sum(estimate_event_tokens(event) for event in session.events),
+            counts=counts.model_copy(update=moved),
+            secrets_found=secrets.found,
+            secrets_redacted=options.redact,
+            unclear_strings=secrets.unclear,
+        )
+
     def export_session(
         self,
         source_spec: str,
@@ -498,24 +566,9 @@ class BundleService:
             cwd_filter=cwd_filter if source_spec == "--latest" else None,
         )
         raw_session = source_adapter.read_session(resolved_path)
-        if options.turns is not None:
-            # The original files hold every turn.
-            raw_session = select_turns(raw_session, options.turns)
-            options = options.model_copy(update={"include_native": False})
-        if options.exclude_current_turn:
-            working_session, trimmed_count = normalize_turn_boundary(
-                raw_session, exclude_current_turn=True
-            )
-        else:
-            working_session, trimmed_count = raw_session, 0
-        if not options.include_memories:
-            working_session = _strip_memories(working_session)
-            if _holds_transferred_memories(raw_session):
-                # The raw transcript would still show them.
-                options = options.model_copy(update={"include_native": False})
-
+        working_session, trimmed_count, options = _choose_events(raw_session, options)
         finder = self._build_finder(working_session.cwd)
-        if options.redact:
+        if options.redact or options.format == "atif":
             # The original files hold records Rehitch does not read, so only the neutral copy can be cleaned for certain.
             options = options.model_copy(update={"include_native": False})
         native_pkg = self._select_native_package(resolved_path, working_session, options, trimmed_count)
@@ -524,6 +577,9 @@ class BundleService:
         secrets = finder.search(texts)
         if options.redact:
             working_session = finder.redact_session(working_session)
+        if options.format == "atif":
+            counts = _count_session_events(raw_session, working_session, trimmed_count)
+            return self._export_trajectory(working_session, options, counts, secrets)
         mode: BundleMode = "hybrid" if native_pkg is not None else "canonical"
         has_opaque_sigs = any(
             isinstance(ev, ReasoningSummaryEvent) and ev.opaque_signature_omitted
