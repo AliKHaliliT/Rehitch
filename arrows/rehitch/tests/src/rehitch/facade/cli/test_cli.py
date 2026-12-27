@@ -706,3 +706,16 @@ def test_cli_takes_file_kinds_as_a_list_and_refuses_an_unknown_one(given: str, k
             parse_args(words)
     else:
         assert parse_args(words).files == kinds
+
+
+@pytest.mark.parametrize(
+    ("given", "turns"),
+    [("10-20", (10, 20)), ("20-10", (10, 20)), ("10-", (10, None)), ("-20", (1, 20)), ("12", (12, 12)), ("0-3", None), ("a-b", None), ("-", None)],
+)
+def test_cli_takes_a_range_of_turns_in_any_order(given: str, turns: tuple[int, int | None] | None) -> None:
+    words = ["transfer", "--latest", "--to", "codex", f"--turns={given}"]
+    if turns is None:
+        with pytest.raises(SystemExit):
+            parse_args(words)
+    else:
+        assert parse_args(words).turns == turns

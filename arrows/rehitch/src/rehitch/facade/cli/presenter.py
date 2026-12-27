@@ -180,6 +180,9 @@ def format_inspect(report: SessionInspectReport) -> str:
     if report.preview_events:
         lines.append("Preview:")
         lines.extend(f"  - {line}" for line in report.preview_events)
+    if report.turns:
+        lines.append("Turn  Tools  Prompt")
+        lines.extend(f"{turn.number:4d}  {turn.tool_exchanges:5d}  {turn.prompt}" for turn in report.turns)
     return "\n".join(lines)
 
 

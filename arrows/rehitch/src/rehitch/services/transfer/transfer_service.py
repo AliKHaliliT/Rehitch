@@ -31,7 +31,12 @@ from rehitch.domain.schemas.transfers import (
     VerificationReport,
 )
 from rehitch.services.formatting import extract_embedded_rehitch_items
-from rehitch.services.normalization import carry_files, fit_to_target_window, normalize_turn_boundary
+from rehitch.services.normalization import (
+    carry_files,
+    fit_to_target_window,
+    normalize_turn_boundary,
+    select_turns,
+)
 
 _PROVENANCE_KINDS = (
     "reasoning_summary",
@@ -492,6 +497,8 @@ class TransferService:
         if target_adapter is None:
             raise SessionNotFoundError(f"Target harness not registered: {options.target_harness}")
 
+        if options.turns is not None:
+            raw_session = select_turns(raw_session, options.turns)
         bounded_session, trimmed_count = normalize_turn_boundary(
             raw_session, exclude_current_turn=options.exclude_current_turn
         )

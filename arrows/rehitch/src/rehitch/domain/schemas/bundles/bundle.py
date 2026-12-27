@@ -6,7 +6,7 @@ from rehitch.core.config import FileKind
 from rehitch.domain.schemas.provenance import HarnessId
 from rehitch.domain.schemas.sessions import CanonicalSession
 from rehitch.domain.schemas.text import EncodableText, NativePath
-from rehitch.domain.schemas.transfers import TransformationCounts, VerificationReport
+from rehitch.domain.schemas.transfers import TransformationCounts, TurnRange, VerificationReport
 
 MANIFEST_ENTRY_NAME = "manifest.json"
 CANONICAL_ENTRY_NAME = "canonical.json"
@@ -158,6 +158,7 @@ class ExportOptions(BaseModel):
     dry_run: bool = False
     overwrite: bool = False
     redact: bool = False
+    turns: TurnRange | None = None
 
 
 class ImportOptions(BaseModel):

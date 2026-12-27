@@ -164,6 +164,7 @@ def _handle_inspect(args: argparse.Namespace, active_engine: RehitchEngine) -> i
         harness=args.harness,
         cwd=args.cwd,
         verbose=bool(args.verbose),
+        list_turns=bool(args.turns),
     )
     print(to_json(inspected) if args.json else format_inspect(inspected))
     return 0
@@ -197,6 +198,7 @@ def _handle_transfer(
         allow_untested_cli=bool(args.allow_untested_cli),
         include_reasoning=args.include_reasoning,
         files=args.files,
+        turns=args.turns,
     )
     print(to_json(report) if args.json else format_transfer(report))
     if bool(getattr(args, "launch", False)) and not report.dry_run:
@@ -246,6 +248,7 @@ def _handle_export(args: argparse.Namespace, active_engine: RehitchEngine) -> in
         dry_run=bool(args.dry_run),
         overwrite=bool(args.overwrite),
         redact=bool(args.redact),
+        turns=args.turns,
     )
     print(to_json(report) if args.json else format_export(report))
     return 0

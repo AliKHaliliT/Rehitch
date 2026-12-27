@@ -54,7 +54,7 @@ from rehitch.domain.schemas.transfers import (
 )
 from rehitch.services.bundles.session_ids import choose_target_session_id, rename_session_ids
 from rehitch.services.formatting import extract_embedded_rehitch_items
-from rehitch.services.normalization import estimate_event_tokens, normalize_turn_boundary
+from rehitch.services.normalization import estimate_event_tokens, normalize_turn_boundary, select_turns
 from rehitch.services.redaction import SecretFinder, session_texts
 from rehitch.services.transfer import TransferService
 
@@ -498,6 +498,10 @@ class BundleService:
             cwd_filter=cwd_filter if source_spec == "--latest" else None,
         )
         raw_session = source_adapter.read_session(resolved_path)
+        if options.turns is not None:
+            # The original files hold every turn.
+            raw_session = select_turns(raw_session, options.turns)
+            options = options.model_copy(update={"include_native": False})
         if options.exclude_current_turn:
             working_session, trimmed_count = normalize_turn_boundary(
                 raw_session, exclude_current_turn=True

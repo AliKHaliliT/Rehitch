@@ -1,4 +1,5 @@
 import argparse
+import re
 from collections.abc import Sequence
 from importlib.metadata import PackageNotFoundError, version
 
@@ -39,6 +40,26 @@ def _parse_file_kinds(raw: str) -> tuple[str, ...]:
     return kinds
 
 
+def _parse_turns(raw: str) -> tuple[int, int | None]:
+    match = re.fullmatch(r"\s*(\d{0,9})\s*(-?)\s*(\d{0,9})\s*", raw)
+    if match is None or not (match.group(1) or match.group(3)):
+        raise argparse.ArgumentTypeError("name turns as 10-20, 10- (to the end), -20 (from the start), or 12")
+    first = int(match.group(1) or 1)
+    last = first if not match.group(2) else int(match.group(3)) if match.group(3) else None
+    if first < 1 or last == 0:
+        raise argparse.ArgumentTypeError("turns are counted from 1")
+    return (first, last) if last is None or first <= last else (last, first)
+
+
+def _add_turns_arg(target_parser: argparse.ArgumentParser, note: str) -> None:
+    target_parser.add_argument(
+        "--turns",
+        type=_parse_turns,
+        metavar="RANGE",
+        help=f"Keep only these turns, such as 10-20, 10-, or -20{note}.",
+    )
+
+
 def _add_files_arg(target_parser: argparse.ArgumentParser, note: str) -> None:
     target_parser.add_argument(
         "--files",
@@ -62,6 +83,7 @@ def _register_transfer_subparser(sub: argparse._SubParsersAction[argparse.Argume
     _add_source_limit_args(p_xfer)
     p_xfer.add_argument("--output-bundle", help="Custom output bundle file path (for OpenCode standalone bundles).")
     p_xfer.add_argument("--allow-untested-cli", action="store_true", help="Allow writing when target CLI version is untested.")
+    _add_turns_arg(p_xfer, "")
     _add_files_arg(p_xfer, " (default: the `files` setting)")
     reasoning_group = p_xfer.add_mutually_exclusive_group()
     reasoning_group.add_argument(
@@ -110,6 +132,7 @@ def _register_export_subparser(sub: argparse._SubParsersAction[argparse.Argument
     )
     p_exp.add_argument("--exclude-current-turn", action="store_true", help="Trim an active trailing turn before export.")
     p_exp.add_argument("--overwrite", action="store_true", help="Replace an existing output archive with rollback backup.")
+    _add_turns_arg(p_exp, "; leaves the raw native files out")
     p_exp.add_argument(
         "--redact",
         action="store_true",
@@ -253,6 +276,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_inspect.add_argument("--latest", action="store_true", help="Inspect the most recently updated session.")
     p_inspect.add_argument("--harness", choices=HARNESS_IDS, help="Restrict lookup to one harness.")
     p_inspect.add_argument("--cwd", help="Restrict --latest lookup to one workspace directory.")
+    p_inspect.add_argument("--turns", action="store_true", help="List every turn with its number and the start of its prompt.")
     p_inspect.add_argument("--verbose", action="store_true", help="Include short per-event previews.")
     _add_source_limit_args(p_inspect)
     p_inspect.add_argument("--json", action="store_true", help="Emit structured JSON output.")

@@ -8,7 +8,7 @@ from rehitch.domain.interfaces import ICatalogStore, IHarnessAdapter, ISkillInst
 from rehitch.domain.schemas.bundles import ExportOptions, ImportMode, ImportOptions
 from rehitch.domain.schemas.provenance import HARNESS_IDS, HarnessId
 from rehitch.domain.schemas.sessions import SessionDescriptor
-from rehitch.domain.schemas.transfers import TransferOptions
+from rehitch.domain.schemas.transfers import TransferOptions, TurnRange
 from rehitch.facade.schemas import (
     BundleInspectReport,
     ExportReport,
@@ -242,6 +242,7 @@ class RehitchEngine:
         harness: HarnessId | None = None,
         cwd: str | None = None,
         verbose: bool = False,
+        list_turns: bool = False,
     ) -> SessionInspectReport:
 
         """
@@ -259,6 +260,8 @@ class RehitchEngine:
             Optional workspace filter used when `target` is `--latest`.
         verbose : bool
             Whether short event preview lines should populate `preview_events`.
+        list_turns : bool
+            Whether `turns` should list every turn with its number and the start of its prompt.
 
 
         Returns
@@ -279,7 +282,7 @@ class RehitchEngine:
             cwd_filter=cwd if target == "--latest" else None,
         )
         session = adapter.read_session(resolved)
-        return session_to_inspect_report(session, include_preview=verbose)
+        return session_to_inspect_report(session, include_preview=verbose, list_turns=list_turns)
 
     def transfer(
         self,
@@ -296,6 +299,7 @@ class RehitchEngine:
         allow_untested_cli: bool = False,
         include_reasoning: bool | None = None,
         files: Sequence[FileKind] | None = None,
+        turns: tuple[int, int | None] | None = None,
     ) -> TransferReport:
 
         """
@@ -329,6 +333,8 @@ class RehitchEngine:
             Override whether reasoning summaries are inlined (`None` omits them for Claude and keeps them elsewhere).
         files : Sequence[FileKind] | None
             Kinds of attached files to carry (`None` follows the settings, and keeps all within one harness).
+        turns : tuple[int, int | None] | None
+            First and last turn to keep, counted from one, with `None` for an open end.
 
 
         Returns
@@ -355,6 +361,7 @@ class RehitchEngine:
             allow_untested_cli=allow_untested_cli,
             include_reasoning=include_reasoning,
             files=tuple(files) if files is not None else None,
+            turns=TurnRange(first=turns[0], last=turns[1]) if turns is not None else None,
         )
         outcome = self._transfer_service.transfer(
             source_spec=source_spec,
@@ -376,6 +383,7 @@ class RehitchEngine:
         dry_run: bool = False,
         overwrite: bool = False,
         redact: bool = False,
+        turns: tuple[int, int | None] | None = None,
     ) -> ExportReport:
 
         """
@@ -405,6 +413,8 @@ class RehitchEngine:
             Replace an existing archive file at `output_path` safely via rollback backup.
         redact : bool
             Put labels in the place of the secrets that are found, and leave the harness's original files out.
+        turns : tuple[int, int | None] | None
+            First and last turn to keep, counted from one, with `None` for an open end; leaves the original files out.
 
 
         Returns
@@ -427,6 +437,7 @@ class RehitchEngine:
             dry_run=dry_run,
             overwrite=overwrite,
             redact=redact,
+            turns=TurnRange(first=turns[0], last=turns[1]) if turns is not None else None,
         )
         outcome = self._bundle_service.export_session(
             source_spec=source_spec,

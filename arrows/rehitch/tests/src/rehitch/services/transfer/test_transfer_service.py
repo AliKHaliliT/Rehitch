@@ -35,7 +35,7 @@ from rehitch.domain.schemas.events import (
 )
 from rehitch.domain.schemas.provenance import HARNESS_IDS, HarnessId, OriginStamp, ProvenanceRef
 from rehitch.domain.schemas.sessions import CanonicalSession, SessionDescriptor
-from rehitch.domain.schemas.transfers import TransferOptions, WrittenTarget
+from rehitch.domain.schemas.transfers import TransferOptions, TurnRange, WrittenTarget
 from rehitch.services.formatting import (
     extract_embedded_rehitch_items,
     format_origin_block,
@@ -992,3 +992,20 @@ def test_file_settings_leave_a_move_within_one_harness_alone_unless_asked(
     outcome = service.transfer(str(path), "claude", TransferOptions(target_harness=target, files=chosen))
     assert outcome.verification.verified is True
     assert (outcome.counts.files_attached, outcome.counts.files_left_out) == ((1, 0) if kept else (0, 1))
+
+
+@pytest.mark.parametrize("target", HARNESS_IDS)
+def test_range_of_turns_moves_into_every_harness_and_leaves_the_source_alone(tmp_path: Path, target: HarnessId) -> None:
+    adapters, _, archives = _seed_four_harness_env(tmp_path)
+    records: list[dict[str, object]] = []
+    for n in range(1, 5):
+        records += [{"type": "user", "message": {"role": "user", "content": f"Ask {n}"}}, _claude_said(f"Say {n}")]
+    path = _write_claude_records(tmp_path / "claude_home", "55555555-5555-4555-8555-555555555555", *records)
+    before = path.read_bytes()
+    service = TransferService(adapters, RehitchConfig(), lambda: FileTransactionJournal(archives))
+    outcome = service.transfer(str(path), "claude", TransferOptions(target_harness=target, turns=TurnRange(first=2, last=3)))
+    assert outcome.verification.verified is True
+    events = adapters[target].read_session(outcome.target_path).events
+    spoken = [ev.text for ev in events if isinstance(ev, (UserMessageEvent, AssistantMessageEvent))]
+    assert spoken == ["[Turn 1 of this session was left out.]\n\nAsk 2", "Say 2", "Ask 3", "Say 3"]
+    assert path.read_bytes() == before

@@ -2290,3 +2290,17 @@ def test_export_warns_of_a_secret_and_with_redact_no_member_of_the_bundle_holds_
     assert any(b"[redacted: SERVICE_KEY]" in member for member in members)
     target, *_ = _build_machine_engine(tmp_path / "m2", seed_fixtures=False)
     assert target.import_bundle(str(clean), cwd_override=str(workspace)).verification.verified is True
+
+
+def test_export_of_a_range_leaves_the_other_turns_out_of_every_member(tmp_path: Path) -> None:
+    engine, claude_home, *_ = _build_machine_engine(tmp_path / "m1", seed_fixtures=True)
+    listed = engine.inspect(CLAUDE_ID, list_turns=True).turns
+    assert [turn.number for turn in listed] == list(range(1, len(listed) + 1))
+    assert len(listed) > 1
+    bundle = tmp_path / "range.rehitch"
+    last = len(listed)
+    report = engine.export_session(CLAUDE_ID, str(bundle), source_harness="claude", turns=(last, None))
+    assert (report.mode, report.counts.user_messages) == ("canonical", 1)
+    first_prompt = listed[0].prompt.removesuffix("...").encode()
+    with zipfile.ZipFile(bundle) as archive:
+        assert not any(first_prompt in archive.read(name) for name in archive.namelist())

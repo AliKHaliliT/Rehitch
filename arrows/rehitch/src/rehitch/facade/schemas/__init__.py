@@ -10,5 +10,6 @@ from rehitch.facade.schemas.reports import (
     SkillInitReport,
     TransferCountsReport,
     TransferReport,
+    TurnReport,
     VerificationSummaryReport,
 )

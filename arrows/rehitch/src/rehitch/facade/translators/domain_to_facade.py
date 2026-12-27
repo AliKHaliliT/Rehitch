@@ -32,6 +32,7 @@ from rehitch.facade.schemas import (
     SessionSummaryReport,
     TransferCountsReport,
     TransferReport,
+    TurnReport,
     VerificationSummaryReport,
 )
 from rehitch.services.normalization import estimate_event_tokens, normalize_turn_boundary
@@ -102,10 +103,23 @@ def _collect_models(session: CanonicalSession) -> tuple[str, ...]:
     return tuple(models)
 
 
+def _list_turns(session: CanonicalSession) -> tuple[TurnReport, ...]:
+    turns: list[TurnReport] = []
+    for event in session.events:
+        if isinstance(event, UserMessageEvent):
+            prompt = " ".join(event.text.split())
+            shown = prompt if len(prompt) <= 80 else f"{prompt[:77]}..."
+            turns.append(TurnReport(number=len(turns) + 1, prompt=shown or "(no text)"))
+        elif isinstance(event, ToolExchangeEvent) and turns:
+            turns[-1] = turns[-1].model_copy(update={"tool_exchanges": turns[-1].tool_exchanges + 1})
+    return tuple(turns)
+
+
 def session_to_inspect_report(
     session: CanonicalSession,
     *,
     include_preview: bool = False,
+    list_turns: bool = False,
 ) -> SessionInspectReport:
 
     """
@@ -119,6 +133,8 @@ def session_to_inspect_report(
         Loaded canonical session timeline.
     include_preview : bool
         Whether short per-event labels should be included alongside structural counts.
+    list_turns : bool
+        Whether every turn should be listed with its number and the start of its prompt.
 
 
     Returns
@@ -164,6 +180,7 @@ def session_to_inspect_report(
         needs_boundary_trim=needs_trim,
         origin_hops=len(session.origin_chain),
         preview_events=preview,
+        turns=_list_turns(session) if list_turns else (),
     )
 
 

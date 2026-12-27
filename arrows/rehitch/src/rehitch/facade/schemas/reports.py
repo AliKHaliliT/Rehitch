@@ -42,6 +42,21 @@ class SessionSummaryReport(BaseModel):
     parent_session_id: str | None = None
 
 
+class TurnReport(BaseModel):
+
+    """
+
+    One turn of a session as a listing shows it.
+
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    number: int
+    prompt: str
+    tool_exchanges: int = 0
+
+
 class SessionInspectReport(BaseModel):
 
     """
@@ -72,6 +87,7 @@ class SessionInspectReport(BaseModel):
     needs_boundary_trim: bool = False
     origin_hops: int = 0
     preview_events: tuple[str, ...] = ()
+    turns: tuple[TurnReport, ...] = ()
 
 
 class TransferCountsReport(BaseModel):

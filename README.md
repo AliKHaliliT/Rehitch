@@ -52,6 +52,7 @@ Every harness shows the same chat window, and below it they agree on almost noth
 - **Tool calls:** Calls replay natively, failed ones included, without a translation table for each pair. A foreign tool is named `rehitch__<source>__<tool>`, kept to 64 API-safe characters. A name that had to be shortened or cleaned ends in a 6-character SHA-256 digest, and a `[rehitch-tool-meta: <base64url>]` line above the output keeps the original, so a later read restores it.
 - **Unfinished turns:** A session often stops mid-turn, at a rate limit or because `/rehitch` was the last prompt. A prompt without an answer and a tool call without a result are trimmed back to the last settled turn, and a note advises the next assistant to check `git status`. `--exclude-current-turn` also removes the `/rehitch` prompt itself. The records a native `/compact` leaves behind never count as unfinished.
 - **Attached files:** Images, text files, documents, and other files move along unless you turn a kind off. A text file the target cannot attach becomes part of the message. A file it cannot take at all leaves a line such as `[file not carried over: report.pdf, ...]` where it was, and the report counts it. Files that a prompt only names stay in your project folder, and what the assistant read of them is in the session. A move within one harness keeps every file, unless you give `--files`.
+- **Branches:** `--turns` moves a range of turns into a new session and leaves the original alone. A turn is one of your prompts and everything up to the next. Memories and the latest plan come along, and the first prompt says how many turns were left out before it. A bundle with a range holds the neutral copy alone.
 - **Damaged files:** Abandoned branches of a Claude session are left out, a last line cut off by a crash is dropped, and half an emoji, which some programs leave when they cut text, becomes a replacement character. Byte-order marks and Windows line endings are accepted. Any other malformed line stops the read.
 - **Version checks:** Antigravity `1.1.x`, `1.4.x`, `1.5.x`, and `1.6.x` and OpenCode `2.1.x` through `2.6.x` are accepted, patch updates included. A transfer into any other version of these two stops before a file is written, unless `--allow-untested-cli` is given. Claude Code and Codex versions are not checked.
 - **Running harnesses:** The Antigravity summary database is updated in one `BEGIN IMMEDIATE` transaction on its write-ahead log (WAL), so a transfer succeeds on Windows while `agy.exe` has it open.
@@ -102,7 +103,7 @@ Token counts are offline estimates. Text the model will see is scored with Byte-
 
 - **Sessions of the Antigravity desktop editor stay closed.** Its `.pb` files are encrypted on disk. Support covers the SQLite databases of the Antigravity command-line tool and the readable `transcript.jsonl` logs in its brain folder.
 - **Token counts are approximate.** Whole sessions of English, code, and JSON land within `-3.3%` to `+6.2%` of `o200k_base` and `cl100k_base` (see [0010. Estimate context tokens with a content-only offline heuristic](arrows/rehitch/docs/decisions/0010-estimate-tokens-with-content-only-offline-heuristic.md)). Other scripts vary more, and an attachment that is not an image counts as 512 tokens.
-- **Some features are not built yet.** These are branching from a chosen turn, replacing an earlier copy of a session, and ATIF export.
+- **Some features are not built yet.** These are replacing an earlier copy of a session and ATIF export.
 
 ### What Each Harness Stores
 
@@ -274,6 +275,7 @@ rehitch export 7c0f3b52 --canonical-only --no-memories -o shareable.rehitch
 | --- | --- |
 | Take the newest session of this folder instead of naming one | `--latest --cwd .` |
 | Leave out the prompt you are typing right now | `--exclude-current-turn` |
+| Branch from a session by moving some of its turns | `--turns 10-20`, `--turns 10-`, `--turns -20`. `rehitch inspect <session-id> --turns` numbers them |
 | Also write the memories into the target's `MEMORY.md` | `--sync-memories` |
 | Start the target right away | `--launch` |
 | Keep more or less of a long session | `--max-tokens 800000` |

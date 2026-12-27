@@ -5,6 +5,46 @@ from rehitch.domain.schemas.provenance import HarnessId
 from rehitch.domain.schemas.text import EncodableText
 
 
+class TurnRange(BaseModel):
+
+    """
+
+    Turns to keep of a session, counted from one, with an open end where `last` is unset.
+
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    first: int = Field(default=1, ge=1)
+    last: int | None = Field(default=None, ge=1)
+
+    def label(self) -> str:
+
+        """
+
+        Write the range as the command line takes it.
+
+
+        Parameters
+        ----------
+        None.
+
+
+        Returns
+        -------
+        label : str
+            Text such as `10-20` or `10-`.
+
+
+        Raises
+        ------
+        None.
+
+        """
+
+        return f"{self.first}-{self.last or ''}"
+
+
 class TransferOptions(BaseModel):
 
     """
@@ -25,6 +65,7 @@ class TransferOptions(BaseModel):
     allow_untested_cli: bool = False
     include_reasoning: bool | None = None
     files: tuple[FileKind, ...] | None = None
+    turns: TurnRange | None = None
 
 
 class TransformationCounts(BaseModel):

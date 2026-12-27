@@ -68,7 +68,7 @@ rehitch/
 │       │   ├── bundles/        # Cross-machine portable `.rehitch` export, inspection, and import orchestration
 │       │   ├── catalog/        # Metadata refresh and query orchestration
 │       │   ├── formatting/     # Base64url XML provenance codec and cross-harness tool prefixing
-│       │   ├── normalization/  # Settled turn-boundary trimmer, attached-file carrier, offline token estimator, and window fitter
+│       │   ├── normalization/  # Settled turn-boundary trimmer, turn range, attached-file carrier, offline token estimator, and window fitter
 │       │   ├── redaction/      # Finder of secrets in what an export is about to write
 │       │   └── transfer/       # Atomic transfer pipeline and read-back parity verifier
 │       │
