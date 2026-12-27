@@ -65,5 +65,10 @@ def test_no_module_imports_a_unix_only_stdlib_module() -> None:
     assert not offenders, f"Unix-only stdlib imports forbidden: {offenders}"
 
 
+def test_changelog_opens_with_the_version_the_package_names() -> None:
+    changelog = (PACKAGE_ROOT.parents[1] / "CHANGELOG.md").read_text(encoding="utf-8")
+    assert next(line for line in changelog.splitlines() if line.startswith("## ")) == f"## {__version__}"
+
+
 def test_main_entrypoint_returns_zero() -> None:
     assert main(["--version"]) == 0

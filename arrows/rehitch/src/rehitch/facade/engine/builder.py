@@ -1,4 +1,3 @@
-from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 from rehitch.adapters.bundles import (
@@ -19,6 +18,7 @@ from rehitch.adapters.registry import HarnessRegistry
 from rehitch.adapters.skills import RehitchSkillInstaller
 from rehitch.adapters.upkeep import FolderUpkeepStore
 from rehitch.core.config import SETTINGS_FILE_NAME, RehitchConfig, load_settings
+from rehitch.core.version import VERSION
 from rehitch.domain.exceptions import RehitchError
 from rehitch.domain.interfaces import (
     IBundleArchiveStore,
@@ -35,13 +35,6 @@ from rehitch.services.bundles import BundleService
 from rehitch.services.catalog import CatalogService
 from rehitch.services.transfer import TransferService
 from rehitch.services.upkeep import CopyService
-
-
-def _resolve_version() -> str:
-    try:
-        return version("rehitch")
-    except PackageNotFoundError:
-        return "0.0.1"
 
 
 class RehitchEngineBuilder:
@@ -514,7 +507,7 @@ class RehitchEngineBuilder:
             workspace_resolver=workspace_resolver,
             config=config,
             journal_factory=lambda: FileTransactionJournal(archive_dir),
-            rehitch_version=_resolve_version(),
+            rehitch_version=VERSION,
         )
         keepers: dict[HarnessId, ICopyKeeper] = {
             "claude": ClaudeCopyKeeper(paths.claude_home),

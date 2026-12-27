@@ -1,9 +1,9 @@
 import logging
-from importlib.metadata import PackageNotFoundError, version
 
 from rehitch.adapters.filesystem import RehitchPaths
 from rehitch.core.config import RehitchConfig
 from rehitch.core.logging import PACKAGE_LOGGER_NAME
+from rehitch.core.version import VERSION
 from rehitch.domain.exceptions import (
     AmbiguousSessionError,
     CorruptSessionError,
@@ -34,10 +34,7 @@ from rehitch.facade.schemas import (
 
 logging.getLogger(PACKAGE_LOGGER_NAME).addHandler(logging.NullHandler())
 
-try:
-    __version__ = version("rehitch")
-except PackageNotFoundError:
-    __version__ = "0.0.1"
+__version__ = VERSION
 
 __all__ = [
     "AmbiguousSessionError",

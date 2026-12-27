@@ -1,17 +1,17 @@
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling", "hatch-fancy-pypi-readme"]
 build-backend = "hatchling.build"
 
 [project]
 name = "rehitch"
-# An arrow serves an inquiry rather than consumers: it versions no releases.
-version = "0.0.1"
+# The version stands in src/rehitch/core/version/version.py, and the README is adapted for the index page below.
+dynamic = ["version", "readme"]
 description = "Cross-harness session converter preserving full chronological provenance across Claude Code, Codex, Antigravity, and OpenCode."
-readme = "README.md"
 # The style's floor rather than a stack binding. The exemplars name a class in its own annotations
 # unquoted, which only deferred annotations allow, so a project on an older interpreter is off the style.
 requires-python = ">=3.14"
 license = "MIT"
+license-files = ["LICENSE", "NOTICE"]
 authors = [
     { name = "Ali Khalili Tazehkandgheshlagh" },
 ]
@@ -24,10 +24,12 @@ keywords = [
     "opencode",
 ]
 classifiers = [
+    "Environment :: Console",
     "Intended Audience :: Developers",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.14",
+    "Topic :: Software Development",
     "Typing :: Typed",
 ]
 dependencies = [
@@ -52,10 +54,34 @@ dev = [
 rehitch = "rehitch.facade.cli:main"
 
 [project.urls]
+Homepage = "https://github.com/AliKHaliliT/Rehitch"
 Repository = "https://github.com/AliKHaliliT/Rehitch"
+Documentation = "https://github.com/AliKHaliliT/Rehitch/tree/main/arrows/rehitch#readme"
+Changelog = "https://github.com/AliKHaliliT/Rehitch/blob/main/arrows/rehitch/CHANGELOG.md"
+Issues = "https://github.com/AliKHaliliT/Rehitch/issues"
+
+[tool.hatch.version]
+path = "src/rehitch/core/version/version.py"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/rehitch"]
+
+[tool.hatch.build.targets.sdist]
+only-include = ["src/rehitch", "README.md", "CHANGELOG.md", "NOTICE", "pyproject.toml"]
+
+# The license stands at the repository's root. It travels in the source archive, and a wheel built from that archive
+# holds it too, which is why a release builds both with one `python -m build`.
+[tool.hatch.build.targets.sdist.force-include]
+"../../LICENSE" = "LICENSE"
+
+# The README links to its neighbors by relative paths, which lead nowhere on the page of a package index.
+[tool.hatch.metadata.hooks.fancy-pypi-readme]
+content-type = "text/markdown"
+fragments = [{ path = "README.md" }]
+substitutions = [
+    { pattern = '\]\(\.\./\.\./\)', replacement = '](https://github.com/AliKHaliliT/Rehitch)' },
+    { pattern = '\]\((?!https?://|#)([^)]+)\)', replacement = '](https://github.com/AliKHaliliT/Rehitch/blob/v$HFPR_VERSION/arrows/rehitch/\1)' },
+]
 
 [tool.isort]
 known_first_party = ["rehitch"]

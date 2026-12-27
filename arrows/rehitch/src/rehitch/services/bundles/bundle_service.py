@@ -5,6 +5,7 @@ from typing import Literal
 
 from rehitch.core.config import RehitchConfig
 from rehitch.core.paths import is_absolute_path, names_network_path
+from rehitch.core.version import VERSION
 from rehitch.domain.exceptions import (
     CorruptSessionError,
     RehitchError,
@@ -376,7 +377,7 @@ class BundleService:
         workspace_resolver: IWorkspaceResolver,
         config: RehitchConfig,
         journal_factory: Callable[[], ITransactionJournal],
-        rehitch_version: str = "0.0.1",
+        rehitch_version: str = VERSION,
     ) -> None:
 
         """

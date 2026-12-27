@@ -14,6 +14,7 @@ rehitch/
 │   └── workflows/
 │       └── ci.yml              # Standalone package workflow carried inertly inside the host inquiry
 ├── AGENTS.md                   # Agent entry point and the single documentation index
+├── CHANGELOG.md                # What each release brings its users
 ├── NOTICE                      # Clean-room format reference attributions
 ├── pyproject.toml              # PEP 621 metadata, build backend, ruff, mypy, import-linter, pytest
 ├── README.md                   # Package overview, philosophy, and setup guide
@@ -33,6 +34,7 @@ rehitch/
 │   ├── LIVING.md               # The rulebook's rules for living documents (frozen; do not edit)
 │   ├── PROSE.md                # The prose law (frozen; do not edit)
 │   ├── RECORDS.md              # The rulebook's rules for records (frozen; do not edit)
+│   ├── RELEASING.md            # How a version reaches its users, and what the owner sets up once
 │   ├── REPORTING.md            # The upstream report specification (frozen; do not edit)
 │   ├── RULES.md                # The hard rules of the tree (frozen; do not edit)
 │   ├── UPSTREAM.md             # Upstream Keel alignment pin and open items
@@ -42,8 +44,11 @@ rehitch/
 ├── edition/                    # What the package's public editions need of their own (docs/EDITIONS.md)
 │   └── overlay/                # Files laid over the hand-made edition, the plain workflow first
 │
+├── packaging/                  # The standalone program's entry point and the installers of a release
+│
 ├── scripts/
 │   ├── audit_docs.py           # The Docs command; checks living documents, docstrings, layout, and alignment
+│   ├── build_standalone.py     # Builds the standalone program for the system it runs on
 │   └── cut_edition.py          # The edition tool; cuts the tree a public repository receives
 │
 ├── src/                        # The src layout; prevents importing the uninstalled tree
@@ -57,7 +62,8 @@ rehitch/
 │       │   ├── json_text/      # The one reader of JSON that Rehitch did not write
 │       │   ├── logging/        # Namespaced logger helpers without global handlers
 │       │   ├── paths/          # Text-only tests for a path that is absolute or leaves the local disk
-│       │   └── plugins/        # Fault-isolated entry-point discovery
+│       │   ├── plugins/        # Fault-isolated entry-point discovery
+│       │   └── version/        # The one place that names the version
 │       │
 │       ├── domain/             # Absolute source of truth (no IO frameworks)
 │       │   ├── exceptions/     # Typed domain exception hierarchy with deterministic CLI exit codes

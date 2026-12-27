@@ -212,19 +212,39 @@ rehitch/
 
 ### 1. Install
 
-You need Python 3.14 or later. From this folder:
+**With one line, and no Python needed.** This fetches the program for your system, checks it, and puts `rehitch` on your `PATH`. Running it again brings it up to date.
 
 ```bash
-# For everyday use, install the command with pipx
-pipx install .
+# macOS and Linux
+curl -fsSL https://github.com/AliKHaliliT/Rehitch/releases/latest/download/install.sh | sh
+```
 
-# Or work in a virtual environment
+```powershell
+# Windows, in PowerShell
+irm https://github.com/AliKHaliliT/Rehitch/releases/latest/download/install.ps1 | iex
+```
+
+**From PyPI, with Python 3.14 or later.** `uv` fetches the right Python by itself if you do not have it.
+
+```bash
+pipx install rehitch       # or
+uv tool install rehitch
+```
+
+Then see which harnesses it finds:
+
+```bash
+rehitch providers
+```
+
+The program goes into `~/.local/lib/rehitch` with a link in `~/.local/bin`, and on Windows into `%LOCALAPPDATA%\Programs\rehitch`. Deleting them uninstalls it. The archives are also on [the release page](https://github.com/AliKHaliliT/Rehitch/releases) for a download by hand, but they are not signed, so Windows and macOS warn about a copy your browser saved.
+
+To work on the code, use a virtual environment in this folder:
+
+```bash
 python -m venv .venv
 source .venv/bin/activate  # On Windows use: .venv\Scripts\activate
 pip install -e .
-
-# See which harnesses it finds
-rehitch providers
 ```
 
 ### 2. Move a Session to Another Harness
@@ -273,7 +293,7 @@ rehitch export 7c0f3b52 --canonical-only --no-memories -o shareable.rehitch
 
 ### 4. Hand Off From Inside a Harness
 
-`rehitch init` adds a `/rehitch` command to all four harnesses. After that, typing `/rehitch codex` in a Claude Code session moves that session to Codex and replies with the command that resumes it. The harness runs `rehitch` itself, so the command has to be on your `PATH`, which the `pipx` install above takes care of. `rehitch init --uninstall` removes only what it added.
+`rehitch init` adds a `/rehitch` command to all four harnesses. After that, typing `/rehitch codex` in a Claude Code session moves that session to Codex and replies with the command that resumes it. The harness runs `rehitch` itself, so the command has to be on your `PATH`, which every installation above takes care of. `rehitch init --uninstall` removes only what it added.
 
 ### 5. Options and Settings
 

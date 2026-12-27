@@ -48,7 +48,7 @@ Rehitch/
 ├── .editorconfig           # Vendor-neutral line endings and indentation
 ├── .gitattributes          # End-of-line policy and generated fixture exclusions
 ├── .gitignore              # Ignored virtual environments, caches, and worktrees
-├── .github/workflows/      # Pinned CI workflow running landing, inquiry, and rehitch gates
+├── .github/workflows/      # Pinned CI workflow running landing, inquiry, and rehitch gates, and the release workflow
 ├── AGENTS.md               # Entry point, commands, and single documentation index
 ├── LICENSE                 # MIT license for the repository
 ├── README.md               # Inquiry overview, philosophy, and setup guide

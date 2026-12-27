@@ -1,17 +1,10 @@
 import argparse
 import re
 from collections.abc import Sequence
-from importlib.metadata import PackageNotFoundError, version
 
 from rehitch.core.config import FILE_KINDS
+from rehitch.core.version import VERSION
 from rehitch.domain.schemas.provenance import HARNESS_IDS
-
-
-def _package_version() -> str:
-    try:
-        return version("rehitch")
-    except PackageNotFoundError:
-        return "0.0.1"
 
 
 def _add_source_limit_args(target_parser: argparse.ArgumentParser, *, is_root: bool = False) -> None:
@@ -261,7 +254,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--version",
         action="version",
-        version=f"rehitch {_package_version()}",
+        version=f"rehitch {VERSION}",
     )
     parser.add_argument(
         "--launch",

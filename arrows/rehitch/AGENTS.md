@@ -10,6 +10,7 @@ This is the single index of the project's technical documentation. A document th
 | --- | --- |
 | [README.md](README.md) | Human-facing overview: philosophy, structure, and setup. |
 | [STATE.md](STATE.md) | Living project state (Now / Next / Deferred / Blocked). Read first, always. |
+| [CHANGELOG.md](CHANGELOG.md) | What each release brings its users. Its first section names the version the package carries. Read before releasing. |
 | [docs/RULES.md](docs/RULES.md) | The hard rules of the tree, what its code, checks and records must satisfy. Frozen; do not edit. Read whole before any work. |
 | [docs/CONDUCT.md](docs/CONDUCT.md) | The hard rules of conduct, how a worker reads, writes, pauses and speaks in this tree. Frozen; do not edit. Read whole before any work. |
 | [docs/LANDING.md](docs/LANDING.md) | The hard rules of landing, how a change travels from its branch to main. Frozen; do not edit. Read whole before any work. |
@@ -20,6 +21,7 @@ This is the single index of the project's technical documentation. A document th
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | The annotated map of the whole package. Read before any structural change. |
 | [docs/INVARIANTS.md](docs/INVARIANTS.md) | What must stay true about the arrow, one row per claim with the holder that refuses a violation and the rung that says what its green is worth. Read before changing what the product promises; a change to a claim changes its row. |
 | [docs/LIVE-VALIDATION.md](docs/LIVE-VALIDATION.md) | Harness-agnostic, OS-adaptive live validation, schema-drift, refusal-ablation, and scoped cleanup prompts. Read when validating `rehitch` against real local harnesses on Windows, macOS, or Linux. |
+| [docs/RELEASING.md](docs/RELEASING.md) | What a release holds, what the owner sets up once, and the steps from a version number to its users. Read before releasing or changing the packaging. |
 | [docs/CONVENTIONS.md](docs/CONVENTIONS.md) | The documentation rulebook's core: document species, the spine, the index contract, naming and code-level documentation; its parts are the rows below. Frozen; do not edit. Read before writing or changing any documentation. |
 | [docs/LIVING.md](docs/LIVING.md) | The rulebook's rules for living documents and the invariants ledger. Frozen; do not edit. Read before writing or changing a living document. |
 | [docs/RECORDS.md](docs/RECORDS.md) | The rulebook's rules for decision records. Frozen; do not edit. Read before writing a record. |
@@ -42,6 +44,7 @@ There are no assistant-specific instruction files. Every assistant reads this fi
 - Prove the audit itself: `python scripts/audit_docs.py --selftest` (every rule against a planted defect, because a check that never fires and a check that cannot fire look identical)
 - Cut an edition: `python scripts/cut_edition.py hand-made <destination>` (the tree a public repository receives, at a tier and in a version the editions document defines; `--silent` cuts the version that names nothing of the style)
 - Prove the edition tool: `python scripts/cut_edition.py --selftest` (every tier and version cut from a project of the tool's own making)
+- Build the standalone program: `python scripts/build_standalone.py <output folder>` (for the system it runs on, in an environment with the built wheel and `pyinstaller`)
 
 The checks report at two levels. A failure is a verdict, it stops the
 command, and it means a rule the tool fully decides has been broken. A warning is
