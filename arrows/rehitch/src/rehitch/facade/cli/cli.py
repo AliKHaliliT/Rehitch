@@ -245,6 +245,7 @@ def _handle_export(args: argparse.Namespace, active_engine: RehitchEngine) -> in
         exclude_current_turn=bool(args.exclude_current_turn),
         dry_run=bool(args.dry_run),
         overwrite=bool(args.overwrite),
+        redact=bool(args.redact),
     )
     print(to_json(report) if args.json else format_export(report))
     return 0

@@ -157,6 +157,7 @@ class ExportOptions(BaseModel):
     exclude_current_turn: bool = False
     dry_run: bool = False
     overwrite: bool = False
+    redact: bool = False
 
 
 class ImportOptions(BaseModel):
@@ -209,6 +210,9 @@ class ExportOutcome(BaseModel):
     dry_run: bool
     estimated_tokens: int
     counts: TransformationCounts
+    secrets_found: dict[str, int] = Field(default_factory=dict)
+    secrets_redacted: bool = False
+    unclear_strings: int = 0
 
 
 class ImportOutcome(BaseModel):

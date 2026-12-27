@@ -367,6 +367,9 @@ def export_outcome_to_report(outcome: ExportOutcome) -> ExportReport:
         dry_run=outcome.dry_run,
         estimated_tokens=outcome.estimated_tokens,
         counts=_counts_to_report(outcome.counts),
+        secrets_found=dict(outcome.secrets_found),
+        secrets_redacted=outcome.secrets_redacted,
+        unclear_strings=outcome.unclear_strings,
     )
 
 

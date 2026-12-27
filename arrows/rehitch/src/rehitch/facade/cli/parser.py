@@ -110,6 +110,11 @@ def _register_export_subparser(sub: argparse._SubParsersAction[argparse.Argument
     )
     p_exp.add_argument("--exclude-current-turn", action="store_true", help="Trim an active trailing turn before export.")
     p_exp.add_argument("--overwrite", action="store_true", help="Replace an existing output archive with rollback backup.")
+    p_exp.add_argument(
+        "--redact",
+        action="store_true",
+        help="Replace the secrets that are found by labels; leaves the raw native files out.",
+    )
     p_exp.add_argument("--dry-run", action="store_true", help="Validate and compute bundle metadata without writing.")
     _add_source_limit_args(p_exp)
     p_exp.add_argument("--json", action="store_true", help="Emit structured JSON output.")

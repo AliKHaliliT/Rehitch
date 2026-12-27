@@ -375,6 +375,7 @@ class RehitchEngine:
         exclude_current_turn: bool = False,
         dry_run: bool = False,
         overwrite: bool = False,
+        redact: bool = False,
     ) -> ExportReport:
 
         """
@@ -402,6 +403,8 @@ class RehitchEngine:
             Validate and compute bundle metadata without writing to disk.
         overwrite : bool
             Replace an existing archive file at `output_path` safely via rollback backup.
+        redact : bool
+            Put labels in the place of the secrets that are found, and leave the harness's original files out.
 
 
         Returns
@@ -423,6 +426,7 @@ class RehitchEngine:
             exclude_current_turn=exclude_current_turn,
             dry_run=dry_run,
             overwrite=overwrite,
+            redact=redact,
         )
         outcome = self._bundle_service.export_session(
             source_spec=source_spec,

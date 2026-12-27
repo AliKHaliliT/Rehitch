@@ -2263,3 +2263,30 @@ def test_brain_files_with_names_this_system_cannot_store_are_restored_under_clos
     restored = {path.read_bytes() for path in brain.iterdir() if path.is_file()}
     assert set(contents.values()) <= restored
 
+
+@pytest.mark.parametrize("harness", HARNESS_IDS)
+def test_export_warns_of_a_secret_and_with_redact_no_member_of_the_bundle_holds_it(tmp_path: Path, harness: HarnessId) -> None:
+    engine, claude_home, *_ = _build_machine_engine(tmp_path / "m1", seed_fixtures=True)
+    workspace = Path(_workspace(tmp_path))
+    value = "zebra-" + "umbrella-42"
+    (workspace / ".env").write_text(f"DEBUG=true\nPORT=8080\nexport SERVICE_KEY='{value}'\n", encoding="utf-8")
+    (workspace / ".env.example").write_text("OTHER_KEY=reviewed-already\n", encoding="utf-8")
+    source = claude_home / "projects" / "-workspace-demo" / f"{CLAUDE_ID}.jsonl"
+    text = source.read_text(encoding="utf-8")
+    assert "Prior compaction summary." in text
+    source.write_text(text.replace("Prior compaction summary.", f"The key is {value}, reviewed-already."), encoding="utf-8")
+    session_id = engine.transfer(CLAUDE_ID, harness, cwd_override=str(workspace)).target_session_id
+    plain, clean = tmp_path / "plain.rehitch", tmp_path / "clean.rehitch"
+    first = engine.export_session(session_id, str(plain), source_harness=harness)
+    second = engine.export_session(session_id, str(clean), source_harness=harness, redact=True)
+    for report, redacted in ((first, False), (second, True)):
+        assert report.secrets_found["SERVICE_KEY"] == 1
+        assert "OTHER_KEY" not in report.secrets_found
+        assert report.secrets_redacted is redacted
+    assert (first.mode, second.mode) == ("hybrid", "canonical")
+    with zipfile.ZipFile(clean) as archive:
+        members = [archive.read(name) for name in archive.namelist()]
+    assert not any(value.encode() in member for member in members)
+    assert any(b"[redacted: SERVICE_KEY]" in member for member in members)
+    target, *_ = _build_machine_engine(tmp_path / "m2", seed_fixtures=False)
+    assert target.import_bundle(str(clean), cwd_override=str(workspace)).verification.verified is True

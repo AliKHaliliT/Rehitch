@@ -5,11 +5,25 @@ import sys
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
-from rehitch.adapters.filesystem import find_program, normalize_cwd_path, paths_match
+from rehitch.adapters.filesystem import find_program, normalize_cwd_path, paths_match, read_bounded_bytes
+from rehitch.core.paths import names_network_path
+from rehitch.domain.exceptions import CorruptSessionError
 from rehitch.domain.interfaces import IWorkspaceResolver
 from rehitch.domain.schemas.bundles import GitContextHint, SourceOsId
 
 _SCP_CREDS_RE = re.compile(r"^([^:@/\s]+):([^@/\s]+)@([^:/\s]+:.+)$")
+_MAX_ENV_BYTES = 1_048_576
+_ENV_LINE_RE = re.compile(r"\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]{0,100})\s*=(.{0,20000})")
+_SECRET_NAME_RE = re.compile(r"(?i)key|secret|token|pass|pwd|credential|auth|dsn|database_url|private|salt")
+
+
+def _is_env_secret(name: str, value: str) -> bool:
+    if len(value) < 6 or value.isdigit() or value.lower() in {"development", "production", "localhost", "changeme"}:
+        return False
+    if _SECRET_NAME_RE.search(name):
+        return True
+    is_mixed = any(char.isdigit() for char in value) and any(char.isalpha() for char in value)
+    return len(value) >= 20 and is_mixed and "://" not in value and "/" not in value and "\\" not in value
 
 
 def scrub_remote_url(raw_url: str) -> str:
@@ -168,6 +182,55 @@ class LocalWorkspaceResolver(IWorkspaceResolver):
             head_commit=head_commit,
             repo_name=repo_name,
         )
+
+    def read_env_values(self, cwd: str | None) -> dict[str, str]:
+
+        """
+
+        Read the values in the `.env` files of a workspace that are secrets by their name or their looks.
+
+
+        Parameters
+        ----------
+        cwd : str | None
+            Workspace of the session; a network path is not opened.
+
+
+        Returns
+        -------
+        values : dict[str, str]
+            Value by the name of its variable. They are compared with the session and never leave this process.
+
+
+        Raises
+        ------
+        None.
+
+        """
+
+        if not cwd or names_network_path(cwd, self.current_os()):
+            return {}
+        values: dict[str, str] = {}
+        try:
+            files = sorted(path for path in Path(cwd).glob(".env*") if path.is_file() and not path.is_symlink())
+        except OSError:
+            return {}
+        for path in files:
+            if path.name.lower().endswith((".example", ".sample", ".template", ".dist")):
+                continue
+            try:
+                raw, _ = read_bounded_bytes(path, max_source_bytes=_MAX_ENV_BYTES, reject_symlink=True)
+            except CorruptSessionError:
+                continue
+            for line in raw.decode("utf-8-sig", errors="replace").splitlines():
+                match = _ENV_LINE_RE.match(line)
+                if match is None:
+                    continue
+                name, value = match.group(1), match.group(2).strip()
+                value = value[1:-1] if len(value) > 1 and value[0] == value[-1] and value[0] in "\"'" else value.split(" #", 1)[0].strip()
+                if _is_env_secret(name, value):
+                    values[name] = value
+        return values
 
     def directory_exists(self, path: str) -> bool:
 

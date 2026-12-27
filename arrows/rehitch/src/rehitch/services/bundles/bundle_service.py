@@ -55,6 +55,7 @@ from rehitch.domain.schemas.transfers import (
 from rehitch.services.bundles.session_ids import choose_target_session_id, rename_session_ids
 from rehitch.services.formatting import extract_embedded_rehitch_items
 from rehitch.services.normalization import estimate_event_tokens, normalize_turn_boundary
+from rehitch.services.redaction import SecretFinder, session_texts
 from rehitch.services.transfer import TransferService
 
 
@@ -444,6 +445,12 @@ class BundleService:
             include_memories=options.include_memories,
         )
 
+    def _build_finder(self, cwd: str | None) -> SecretFinder:
+        try:
+            return SecretFinder(self._workspace_resolver.read_env_values(cwd), self._config.redact)
+        except ValueError as exc:
+            raise RehitchError(str(exc)) from exc
+
     def export_session(
         self,
         source_spec: str,
@@ -503,7 +510,16 @@ class BundleService:
                 # The raw transcript would still show them.
                 options = options.model_copy(update={"include_native": False})
 
+        finder = self._build_finder(working_session.cwd)
+        if options.redact:
+            # The original files hold records Rehitch does not read, so only the neutral copy can be cleaned for certain.
+            options = options.model_copy(update={"include_native": False})
         native_pkg = self._select_native_package(resolved_path, working_session, options, trimmed_count)
+        texts = session_texts(working_session)
+        texts += [item.data.decode("utf-8", "ignore") for item in (native_pkg.files if native_pkg is not None else ())]
+        secrets = finder.search(texts)
+        if options.redact:
+            working_session = finder.redact_session(working_session)
         mode: BundleMode = "hybrid" if native_pkg is not None else "canonical"
         has_opaque_sigs = any(
             isinstance(ev, ReasoningSummaryEvent) and ev.opaque_signature_omitted
@@ -554,6 +570,9 @@ class BundleService:
                 dry_run=True,
                 estimated_tokens=est_tokens,
                 counts=counts,
+                secrets_found=secrets.found,
+                secrets_redacted=options.redact,
+                unclear_strings=secrets.unclear,
             )
 
         journal = self._journal_factory()
@@ -587,6 +606,9 @@ class BundleService:
             dry_run=False,
             estimated_tokens=est_tokens,
             counts=counts,
+            secrets_found=secrets.found,
+            secrets_redacted=options.redact,
+            unclear_strings=secrets.unclear,
         )
 
     def _resolve_import_workspace(

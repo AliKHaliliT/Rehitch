@@ -314,6 +314,20 @@ def format_bundle_inspect(report: BundleInspectReport) -> str:
     return "\n".join(lines)
 
 
+def _secret_lines(report: ExportReport) -> list[str]:
+    lines: list[str] = []
+    if report.secrets_found:
+        kinds = ", ".join(f"{count} {label}" for label, count in report.secrets_found.items())
+        if report.secrets_redacted:
+            lines.append(f"Secrets: {kinds} replaced by labels")
+        else:
+            verb = "would be" if report.dry_run else "are"
+            lines.append(f"WARNING: {kinds} {verb} in this bundle. Add --redact to replace them.")
+    if report.unclear_strings:
+        lines.append(f"Note:    {report.unclear_strings} other strings look random and were left as they are")
+    return lines
+
+
 def format_export(report: ExportReport) -> str:
 
     """
@@ -359,6 +373,7 @@ def format_export(report: ExportReport) -> str:
     if report.git and report.git.remote_url:
         branch_note = f" ({report.git.branch})" if report.git.branch else ""
         lines.append(f"Git:     {report.git.remote_url}{branch_note}")
+    lines.extend(_secret_lines(report))
     return "\n".join(lines)
 
 

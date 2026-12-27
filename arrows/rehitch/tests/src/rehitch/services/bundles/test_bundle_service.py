@@ -246,6 +246,9 @@ class _FakeWorkspaceResolver(IWorkspaceResolver):
         _ = cwd
         return self.git_hint
 
+    def read_env_values(self, cwd: str | None) -> dict[str, str]:
+        return {}
+
     def directory_exists(self, path: str) -> bool:
         return path in self.existing_dirs
 

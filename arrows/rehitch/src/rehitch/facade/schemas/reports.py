@@ -1,4 +1,4 @@
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from rehitch.domain.schemas.provenance import HarnessId
 
@@ -247,6 +247,9 @@ class ExportReport(BaseModel):
     dry_run: bool
     estimated_tokens: int
     counts: TransferCountsReport
+    secrets_found: dict[str, int] = Field(default_factory=dict)
+    secrets_redacted: bool = False
+    unclear_strings: int = 0
 
 
 class ImportReport(BaseModel):

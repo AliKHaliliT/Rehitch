@@ -1,4 +1,4 @@
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -60,6 +60,8 @@ class RehitchConfig(BaseModel):
         Default target context token budgets indexed by harness identifier.
     files : tuple[FileKind, ...]
         Kinds of attached files a move between two harnesses carries along.
+    redact : tuple[str, ...]
+        The user's own words, or patterns that start with `regex:`, that count as secrets in an export.
 
     """
 
@@ -73,6 +75,7 @@ class RehitchConfig(BaseModel):
         default_factory=lambda: dict(_DEFAULT_MAX_TOKENS_BY_HARNESS)
     )
     files: tuple[FileKind, ...] = FILE_KINDS
+    redact: tuple[Annotated[str, Field(min_length=3)], ...] = ()
 
     @field_validator("max_tokens_by_harness")
     @classmethod
