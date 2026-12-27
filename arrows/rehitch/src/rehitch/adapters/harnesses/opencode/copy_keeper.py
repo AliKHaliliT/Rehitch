@@ -1,7 +1,7 @@
 from collections.abc import Sequence
 from pathlib import Path
 
-from rehitch.adapters.filesystem import find_in_database, find_in_files
+from rehitch.adapters.filesystem import find_in_database, find_in_files, is_named_by_program
 from rehitch.adapters.harnesses.opencode.cli_bridge import IOpenCodeCliBridge, SubprocessOpenCodeBridge
 from rehitch.adapters.harnesses.opencode.db_reader import holds_opencode_session
 from rehitch.domain.exceptions import RehitchError
@@ -15,7 +15,8 @@ class OpenCodeCopyKeeper(ICopyKeeper):
 
     Looks after the sessions Rehitch put into OpenCode's database.
 
-    OpenCode keeps that database open for all sessions at once, so nothing shows which one is in use.
+    OpenCode keeps that database open for all sessions at once, so only the command that opened one
+    shows that it is in use.
 
     """
 
@@ -132,8 +133,8 @@ class OpenCodeCopyKeeper(ICopyKeeper):
 
         """
 
-        del session_id, path
-        return None
+        del path
+        return "is open in OpenCode" if is_named_by_program(session_id) else None
 
     def remove_session(self, session_id: str, path: str) -> None:
 

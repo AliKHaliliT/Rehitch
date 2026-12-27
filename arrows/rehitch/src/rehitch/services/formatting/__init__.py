@@ -5,3 +5,4 @@ from rehitch.services.formatting.provenance_formatter import (
     format_origin_block,
     format_rehitch_event,
 )
+from rehitch.services.formatting.session_title import choose_title

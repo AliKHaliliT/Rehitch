@@ -750,9 +750,9 @@ def test_presenter_says_what_became_of_the_earlier_copy_and_what_a_cleanup_does(
     assert "Earlier: old removed\nBackup:  /b.rehitch\n" in format_transfer(base.model_copy(update={"earlier_copy": gone}))
     file = StoredFileReport(kind="backup", path="/b.rehitch", byte_size=2_097_152, made_at="2026-11-01T00:00:00Z")
     listed = format_clean(CleanReport(removable=(file,), kept=(file, file)))
-    assert "Would delete 1 files, 2.0 MB." in listed
+    assert "Would delete 1 file, 2.0 MB." in listed
     assert "--yes" in listed
-    assert "Kept 2 files that are recent or in use, 4.0 MB." in listed
+    assert "Kept 2 files, recent or in use, 4.0 MB." in listed
     assert format_clean(CleanReport()) == "Nothing to delete."
 
 

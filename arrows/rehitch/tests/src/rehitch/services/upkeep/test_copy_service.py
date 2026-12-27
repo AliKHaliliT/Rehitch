@@ -1,6 +1,8 @@
 import json
 import os
 import sqlite3
+import subprocess
+import sys
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -145,6 +147,10 @@ def test_replace_leaves_one_copy_and_a_backup_that_brings_the_old_one_back(machi
         log = machine.root / "ANTIGRAVITY_CLI_HOME" / "brain" / first.target_session_id / "system.log"
         log.parent.mkdir(parents=True, exist_ok=True)
         log.write_text("opened", encoding="utf-8")
+        # Opening a conversation makes agy 1.6.4 clear its title.
+        with closing(sqlite3.connect(machine.root / "ANTIGRAVITY_CLI_HOME" / "conversation_summaries.db")) as conn:
+            conn.execute("UPDATE conversation_summaries SET title = ''")
+            conn.commit()
     machine.work()
     second = engine.transfer(SOURCE_ID, target, replace=True)
     copy = second.earlier_copy
@@ -302,3 +308,18 @@ def test_clean_keeps_every_archive_when_a_store_cannot_be_searched(machine: _Mac
     machine.database.write_bytes(b"not a database" * 100)
     report = machine.engine().clean(delete=True)
     assert (report.removable, archive.is_file(), len(report.notes)) == ((), True, 1)
+
+
+@pytest.mark.parametrize(
+    ("target", "name"),
+    [("claude", "Claude Code"), ("codex", "Codex"), ("antigravity", "Antigravity"), ("opencode", "OpenCode")],
+)
+def test_replace_leaves_a_copy_alone_that_a_running_command_names(machine: _Machine, target: HarnessId, name: str) -> None:
+    engine = machine.engine()
+    first = engine.transfer(SOURCE_ID, target)
+    command = [sys.executable, "-c", "import sys; sys.stdin.read()", first.target_session_id]
+    with subprocess.Popen(command, stdin=subprocess.PIPE) as program:  # noqa: S603  # this interpreter, without a shell
+        copy = engine.transfer(SOURCE_ID, target, replace=True).earlier_copy
+        program.communicate()
+    assert copy is not None
+    assert (copy.state, copy.session_id, copy.note) == ("kept", first.target_session_id, f"is open in {name}")

@@ -2,7 +2,7 @@ import shutil
 from collections.abc import Sequence
 from pathlib import Path
 
-from rehitch.adapters.filesystem import find_in_database, find_in_files, is_file_open
+from rehitch.adapters.filesystem import find_in_database, find_in_files, is_file_open, is_named_by_program
 from rehitch.adapters.harnesses.antigravity.brain_io import find_brain_dirs
 from rehitch.adapters.harnesses.antigravity.db_installer import forget_conversation
 from rehitch.domain.interfaces import ICopyKeeper
@@ -130,7 +130,8 @@ class AntigravityCopyKeeper(ICopyKeeper):
 
         """
 
-        return "is open in Antigravity" if is_file_open(Path(path)) else None
+        in_use = is_file_open(Path(path)) or is_named_by_program(session_id)
+        return "is open in Antigravity" if in_use else None
 
     def remove_session(self, session_id: str, path: str) -> None:
 

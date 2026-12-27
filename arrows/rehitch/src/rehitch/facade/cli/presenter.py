@@ -257,6 +257,10 @@ def _readable_size(byte_size: int) -> str:
     return f"{byte_size / 1_048_576:.1f} MB" if byte_size >= 1_048_576 else f"{byte_size / 1_024:.1f} KB"
 
 
+def _count_files(files: Sequence[StoredFileReport]) -> str:
+    return "1 file" if len(files) == 1 else f"{len(files)} files"
+
+
 def _total_size(files: Sequence[StoredFileReport]) -> str:
     return _readable_size(sum(file.byte_size for file in files))
 
@@ -293,13 +297,13 @@ def format_clean(report: CleanReport) -> str:
     ]
     if report.removable:
         verb = "Deleted" if report.deleted else "Would delete"
-        lines.append(f"{verb} {len(report.removable)} files, {_total_size(report.removable)}.")
+        lines.append(f"{verb} {_count_files(report.removable)}, {_total_size(report.removable)}.")
         if not report.deleted:
             lines.append("Run `rehitch clean --yes` to delete them.")
     else:
         lines.append("Nothing to delete.")
     if report.kept:
-        lines.append(f"Kept {len(report.kept)} files that are recent or in use, {_total_size(report.kept)}.")
+        lines.append(f"Kept {_count_files(report.kept)}, recent or in use, {_total_size(report.kept)}.")
     return "\n".join([*lines, *report.notes])
 
 

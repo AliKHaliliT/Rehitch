@@ -1,11 +1,12 @@
 import base64
 import re
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Literal
 
 from rehitch.adapters.filesystem import is_safe_file_name, read_bounded_bytes
+from rehitch.adapters.harnesses.antigravity.proto_wire import decode_fields, first_text
 from rehitch.domain.exceptions import CorruptSessionError
 from rehitch.domain.interfaces import ITransactionJournal
 from rehitch.domain.schemas.artifacts import ArtifactKind, ArtifactSnapshotEvent, TodoItem
@@ -36,6 +37,9 @@ _ARTIFACT_FILES: tuple[tuple[str, ArtifactKind], ...] = (
 )
 IMPORTED_MEMORIES_FILE = "imported_memories.md"
 _MAX_BRAIN_ARTIFACT_BYTES = 16_777_216
+_MEDIA_FOLDER = ".tempmediaStorage"
+_MIME_TYPE_RE = re.compile(r"[a-z]{1,20}/[A-Za-z0-9.+-]{1,100}")
+_DEEPEST_MEDIA = 8
 
 
 @dataclass(frozen=True, slots=True)
@@ -223,6 +227,62 @@ def extract_antigravity_attachments(
             kept_lines.append(f"[attachment omitted: {label}]")
     cleaned = "\n".join(kept_lines).strip()
     return cleaned, tuple(recovered)
+
+
+def _find_media(raw: bytes, depth: int = 0) -> Iterator[tuple[str, str, str]]:
+    # A picture is a message of its own, with its type first, its path in field 5, and its name in field 9.
+    try:
+        fields = decode_fields(raw)
+    except CorruptSessionError:
+        return
+    mime, path = first_text(fields, 1), first_text(fields, 5)
+    if mime and path and _MEDIA_FOLDER in path and _MIME_TYPE_RE.fullmatch(mime):
+        yield mime, PureWindowsPath(path).name, first_text(fields, 9) or ""
+        return
+    for field in fields:
+        if depth < _DEEPEST_MEDIA and isinstance(field.value, bytes) and _MEDIA_FOLDER.encode() in field.value:
+            yield from _find_media(field.value, depth + 1)
+
+
+def read_step_media(raw: bytes | None, brain_dirs: Sequence[Path]) -> tuple[list[str], tuple[MediaAttachment, ...]]:
+
+    """
+
+    Load the pictures and other media that a step refers to, which `agy` keeps in a hidden part of the brain folder.
+
+
+    Parameters
+    ----------
+    raw : bytes | None
+        Encoded content of the step.
+    brain_dirs : Sequence[Path]
+        Brain folders of the conversation. Only the name in a stored path counts, since the folder can have moved.
+
+
+    Returns
+    -------
+    media : tuple[list[str], tuple[MediaAttachment, ...]]
+        A note for each file that is gone, and the files that are there.
+
+
+    Raises
+    ------
+    None.
+
+    """
+
+    if raw is None or _MEDIA_FOLDER.encode() not in raw:
+        return [], ()
+    notes: list[str] = []
+    found: list[MediaAttachment] = []
+    for mime, stored_name, shown_name in _find_media(raw):
+        loads = (_load_confined_attachment(folder / _MEDIA_FOLDER, stored_name, mime, shown_name) for folder in brain_dirs)
+        loaded = next((item for item in loads if item is not None), None)
+        if loaded is not None:
+            found.append(loaded)
+        else:
+            notes.append(f"[attachment omitted: {mime} ({shown_name or stored_name})]")
+    return notes, tuple(found)
 
 
 def _parse_task_markdown(content: str) -> tuple[TodoItem, ...]:

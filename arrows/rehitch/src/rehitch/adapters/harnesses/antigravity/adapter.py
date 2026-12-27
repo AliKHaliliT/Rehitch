@@ -38,6 +38,7 @@ from rehitch.domain.interfaces import IHarnessAdapter, ITransactionJournal
 from rehitch.domain.schemas.provenance import HarnessId, OriginStamp
 from rehitch.domain.schemas.sessions import CanonicalSession, SessionDescriptor
 from rehitch.domain.schemas.transfers import TransferOptions, WrittenTarget
+from rehitch.services.formatting import choose_title
 
 SUPPORTED_AGY_VERSIONS: tuple[str, ...] = ("1.1.x", "1.4.x", "1.5.x", "1.6.x")
 _SUPPORTED_VERSION_RE = re.compile(r"(?<!\d)1\.(?:1|4|5|6)\.\d+(?!\d)")
@@ -618,7 +619,7 @@ class AntigravityAdapter(IHarnessAdapter):
             effective_cwd=effective_cwd,
             attachments_dir=attachments_dir,
         )
-        title = session.title or f"Rehitch from {origin.source_harness}"
+        title = choose_title(session, origin.source_harness)
         brain_sidecars = write_brain_artifacts(
             brain_home=self._cli_root(),
             target_session_id=target_session_id,

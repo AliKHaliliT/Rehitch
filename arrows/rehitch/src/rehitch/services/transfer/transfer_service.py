@@ -183,7 +183,8 @@ def fingerprint_session(session: CanonicalSession) -> str:
     Returns
     -------
     fingerprint : str
-        SHA-256 over the title, the workspace, and every event but the memories, which all sessions of a workspace share.
+        SHA-256 over the workspace and every event but the memories, which all sessions of a workspace share. The
+        title is left out, because a harness changes it by itself.
 
 
     Raises
@@ -192,7 +193,7 @@ def fingerprint_session(session: CanonicalSession) -> str:
 
     """
 
-    digest = sha256(json.dumps([session.title, session.cwd]).encode("utf-8"))
+    digest = sha256(json.dumps(session.cwd).encode("utf-8"))
     for event in session.events:
         if not isinstance(event, MemorySnapshotEvent):
             digest.update(event.model_dump_json(exclude={"provenance"}).encode("utf-8") + b"\n")

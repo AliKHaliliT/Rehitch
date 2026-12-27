@@ -17,6 +17,7 @@ from rehitch.domain.schemas.events import (
 from rehitch.domain.schemas.provenance import OriginStamp
 from rehitch.domain.schemas.sessions import CanonicalSession
 from rehitch.services.formatting import encode_tool_name, format_origin_block, format_rehitch_event
+from rehitch.services.formatting import choose_title
 
 
 class _OpenCodeLocation(BaseModel):
@@ -382,7 +383,7 @@ def serialize_opencode_bundle(
     validated = _OpenCodeTransferBundle(
         info=_OpenCodeSessionInfo(
             id=target_session_id,
-            title=session.title or f"Rehitch from {origin.source_harness}",
+            title=choose_title(session, origin.source_harness),
             location=_OpenCodeLocation(directory=effective_cwd),
             time=_OpenCodeTimeSpan(created=created_ms, updated=updated_ms),
         ),

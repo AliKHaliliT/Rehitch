@@ -1,7 +1,7 @@
 from collections.abc import Sequence
 from pathlib import Path
 
-from rehitch.adapters.filesystem import find_in_files, is_file_open
+from rehitch.adapters.filesystem import find_in_files, is_file_open, is_named_by_program
 from rehitch.domain.interfaces import ICopyKeeper
 from rehitch.domain.schemas.provenance import HarnessId
 
@@ -127,7 +127,7 @@ class ClaudeCopyKeeper(ICopyKeeper):
             return "is open in Claude Code"
         if file.with_suffix("").exists():
             return "was opened in Claude Code, which keeps files of its own for it"
-        return None
+        return "is open in Claude Code" if is_named_by_program(session_id) else None
 
     def remove_session(self, session_id: str, path: str) -> None:
 

@@ -14,6 +14,7 @@ from rehitch.adapters.harnesses.antigravity.brain_io import (
     extract_antigravity_attachments,
     find_brain_dirs,
     read_brain_artifacts,
+    read_step_media,
 )
 from rehitch.adapters.harnesses.antigravity.knowledge_reader import read_knowledge_memories
 from rehitch.adapters.harnesses.antigravity.proto_wire import (
@@ -508,11 +509,13 @@ class _AgyParseState:
         session_id: str,
         subagents: list[SubagentRunEvent],
         attachments_dir: Path | None = None,
+        brain_dirs: Sequence[Path] = (),
     ) -> None:
         self.session_id = session_id
         self.subagents_by_id = {run.subagent_id: run for run in subagents}
         self.consumed_subagents: set[str] = set()
         self.attachments_dir = attachments_dir
+        self.brain_dirs = tuple(brain_dirs)
         self.origins: list[OriginStamp] = []
         self.events: list[TimelineEvent] = []
         self.pending_calls: list[tuple[str, HarnessId, str, str, int, int]] = []
@@ -540,6 +543,8 @@ class _AgyParseState:
         next_turn = max(0, self.turn_index + 1)
         cleaned = self.handle_text_with_embedded(raw_text, next_turn)
         cleaned, attachments = extract_antigravity_attachments(cleaned, self.attachments_dir)
+        notes, media = read_step_media(nested_bytes, self.brain_dirs)
+        cleaned, attachments = "\n".join([*([cleaned] if cleaned else []), *notes]), (*attachments, *media)
         if not attachments and _is_compact_command_step(nested, cleaned):
             return
         self.turn_index = next_turn
@@ -721,6 +726,8 @@ class _AgyParseState:
 
         dec_src, dec_name, clean_out = decode_tool_name(tool_name, "antigravity", raw_out)
         clean_out, out_attachments = extract_antigravity_attachments(clean_out, self.attachments_dir)
+        notes, media = read_step_media(res_bytes, self.brain_dirs)
+        clean_out, out_attachments = "\n".join([*([clean_out] if clean_out else []), *notes]), (*out_attachments, *media)
         final_src = src_h if src_h != "antigravity" else dec_src
         self.events.append(
             ToolExchangeEvent(
@@ -1191,6 +1198,7 @@ def _read_antigravity_db(
         session_id=session_id,
         subagents=child_runs,
         attachments_dir=attachments_dir,
+        brain_dirs=brain_dirs,
     )
     for step_idx, step_type, status, metadata, payload in steps:
         fields = decode_fields(payload)

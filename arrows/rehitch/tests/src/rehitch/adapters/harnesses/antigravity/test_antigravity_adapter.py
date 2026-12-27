@@ -1,3 +1,4 @@
+import base64
 import json
 import shutil
 import sqlite3
@@ -1306,3 +1307,39 @@ def test_antigravity_knowledge_reaches_a_workspace_inside_a_system_folder(tmp_pa
     meta = {"title": "Note", "summary": "Text", "references": ["/usr/src/app/main.py"]}
     (entry / "metadata.json").write_text(json.dumps(meta), encoding="utf-8")
     assert read_knowledge_memories(tmp_path, "/usr/src/app", CONV_ID)
+
+
+def _media(path: str, name: str) -> bytes:
+    # The layout of agy 1.6.4, read from a conversation in which it looked at a picture.
+    return field_text(1, "image/png") + field_bytes(2, b"") + field_text(5, path) + field_text(9, name)
+
+
+def test_pictures_that_agy_looked_at_are_read_from_its_hidden_folder(tmp_path: Path) -> None:
+    cli_home, app_home, db_path = _build_native_antigravity_store(tmp_path)
+    folder = cli_home / "brain" / CONV_ID / ".tempmediaStorage"
+    folder.mkdir(parents=True)
+    (folder / "media_1a.png").write_bytes(b"red")
+    (folder.parent / "secret.png").write_bytes(b"secret")
+    old_home = f"C:/Users/somebody/.gemini/antigravity-cli/brain/{CONV_ID}/.tempmediaStorage"
+    seen = b"".join(
+        field_bytes(4, _media(f"{old_home}/{name}", shown))
+        for name, shown in (("media_1a.png", "red.png"), ("media_2b.png", "gone.png"), ("..", "up.png"), ("../secret.png", "s.png"))
+    )
+    with closing(sqlite3.connect(db_path)) as conn:
+        (idx,) = conn.execute("SELECT MIN(idx) FROM steps WHERE step_type = 132").fetchone()
+        shown = field_bytes(140, field_bytes(2, field_text(1, "Showing a picture") + seen))
+        conn.execute("UPDATE steps SET step_payload = ? WHERE idx = ?", (shown, idx))
+        (first, payload) = conn.execute("SELECT idx, step_payload FROM steps WHERE step_type = 14 ORDER BY idx").fetchone()
+        prompt = next(field.value for field in decode_fields(payload) if field.field_number == 19)
+        assert isinstance(prompt, bytes)
+        pasted = field_bytes(19, prompt + field_bytes(12, _media(f"{old_home}/media_1a.png", "")))
+        conn.execute("UPDATE steps SET step_payload = ? WHERE idx = ?", (pasted, first))
+        conn.commit()
+    events = AntigravityAdapter(antigravity_cli_home=cli_home, antigravity_home=app_home).read_session(str(db_path)).events
+    call = next(ev for ev in events if isinstance(ev, ToolExchangeEvent) and ev.output_text.startswith("Showing"))
+    assert [(file.filename, base64.b64decode(file.base64_data)) for file in call.output_attachments] == [("red.png", b"red")]
+    assert call.output_text.splitlines()[1:] == [
+        f"[attachment omitted: image/png ({name})]" for name in ("gone.png", "up.png", "s.png")
+    ]
+    asked = next(ev for ev in events if isinstance(ev, UserMessageEvent))
+    assert [base64.b64decode(file.base64_data) for file in asked.attachments] == [b"red"]

@@ -76,3 +76,57 @@ def _linux_holds(target: str) -> bool:
             except OSError:
                 continue
     return False
+
+
+def _read_commands() -> str:
+    if sys.platform == "linux":
+        found = []
+        for process in Path("/proc").glob("[0-9]*"):
+            try:
+                found.append((process / "cmdline").read_bytes().decode("utf-8", "replace"))
+            except OSError:
+                continue
+        return "\n".join(found)
+    if sys.platform == "win32":
+        program = find_program("powershell") or find_program("pwsh")
+        ask = "Get-CimInstance Win32_Process -Property CommandLine | ForEach-Object CommandLine"
+        words = ["-NoProfile", "-NonInteractive", "-Command", ask]
+    else:
+        program, words = find_program("ps"), ["-axww", "-o", "command="]
+    if program is None:
+        return ""
+    try:
+        listed = subprocess.run([program, *words], capture_output=True, check=False, timeout=30)  # noqa: S603  # fixed program without a shell
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return listed.stdout.decode("utf-8", "replace")
+
+
+def is_named_by_program(session_id: str) -> bool:
+
+    """
+
+    Tell whether a running program was started with a session's ID, as every resume command does.
+
+    A session that was picked from a list inside its harness goes unseen.
+
+
+    Parameters
+    ----------
+    session_id : str
+        ID to look for in the command lines of all programs.
+
+
+    Returns
+    -------
+    is_named : bool
+        `False` when no command line holds the ID, or when nobody can tell.
+
+
+    Raises
+    ------
+    None.
+
+    """
+
+    return session_id.lower() in _read_commands().lower()

@@ -1,7 +1,7 @@
 from collections.abc import Sequence
 from pathlib import Path
 
-from rehitch.adapters.filesystem import find_in_files, is_file_open
+from rehitch.adapters.filesystem import find_in_files, is_file_open, is_named_by_program
 from rehitch.domain.interfaces import ICopyKeeper
 from rehitch.domain.schemas.provenance import HarnessId
 
@@ -121,7 +121,8 @@ class CodexCopyKeeper(ICopyKeeper):
 
         """
 
-        return "is open in Codex" if is_file_open(Path(path)) else None
+        in_use = is_file_open(Path(path)) or is_named_by_program(session_id)
+        return "is open in Codex" if in_use else None
 
     def remove_session(self, session_id: str, path: str) -> None:
 
