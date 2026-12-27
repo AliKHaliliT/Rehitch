@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.2.0
+
+An export finds the secrets in attached text files, and a session can be written as a text to read.
+
+**Fixed**
+
+- An attached text file, such as a `.env` that a prompt names with `@`, was exported without a warning, and `--redact` left it whole. Every export now searches these files, and `--redact` cleans them. If you made a bundle or an ATIF file with 0.1.0 to share it, export it again.
+
+**New**
+
+- `rehitch export --format markdown` writes a session as one Markdown file, for a chat in the cloud, for a colleague, or for a look at what an export is about to share. Every line quoted from the session has a mark in front, so nothing in a message or on a web page can pass for somebody else's words.
+- `--short` gives each tool call of a transcript one line.
+- `rehitch inspect` reads a bundle that was renamed to `.zip` for an upload.
+
 ## 0.1.0
 
 The first release. It moves coding sessions between Claude Code, OpenAI Codex, Google Antigravity, and OpenCode, and between machines, without a network connection.
