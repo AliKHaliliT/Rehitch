@@ -14,7 +14,7 @@ rehitch import session.rehitch --cwd /path/to/repo   # and continue it there
 
 > **Tested so far:** Claude Code (`2.1.x`), Codex (`0.180.0`), Antigravity (`1.5.x`, `1.6.2`, and `1.6.4`), and OpenCode (`2.6.7`) as installed on Windows, and all four with synthetic sessions on Linux, macOS, and Windows.
 
-[Getting Started](#getting-started) walks through setup and use, [What Carries Over](#what-carries-over-and-what-cannot) says what survives a move, and [Known Limitations](#known-limitations) says what does not work. Built from [Keel](https://github.com/AliKHaliliT/My-Styles/tree/main/Keel), the package template of the My-Styles family, and hosted as an arrow of the [Rehitch](../../) inquiry. Cloud services and remote session sync are outside its scope.
+[Getting Started](#getting-started) walks through setup and use, [What Carries Over](#what-carries-over-and-what-cannot) says what survives a move, and [Known Limitations](#known-limitations) says what does not work. Built from [Keel](https://github.com/AliKHaliliT/My-Styles/tree/main/Keel), the package template of the My-Styles family, and hosted as an arrow of the [Rehitch](../../) inquiry. Cloud services and remote session sync are outside its scope, and [Cloud Chats](#cloud-chats) says why and what comes close.
 
 ## The Philosophy: Why Does This Exist?
 
@@ -37,6 +37,7 @@ It is an independent clean-room tool (see [NOTICE](NOTICE)) and owes ideas to tw
 | Show a session to a colleague or attach it to a report | `rehitch export <session-id> --canonical-only --no-memories --redact`, and read it before you send it |
 | Keep a session longer than its harness does | `rehitch export`. Claude Code deletes transcripts after 30 days unless you change `cleanupPeriodDays` |
 | Hand over from inside a session | Type `/rehitch codex` after a one-time `rehitch init` |
+| Go on in a cloud chat, such as one on claude.ai or in ChatGPT | Not possible as the same conversation. [Cloud Chats](#cloud-chats) shows three ways to come close |
 | Evaluate or train an agent on real sessions | `rehitch export <session-id> --format atif` |
 
 A full history is not always the better start. When the old session went in circles, or the next task has little to do with it, a new session with a short summary costs less and distracts less.
@@ -119,6 +120,43 @@ Token counts are offline estimates. Text the model will see is scored with Byte-
 | Import into the same harness, by default or with `--mode native` | Restores the raw files under new session ids (unless `--preserve-id`), with this machine's workspace path, Claude project slug, and Antigravity `file://` paths, and Claude plans under new names. Signatures, `step_type = 23` compactions, subagents, plans, checklists, and brain files stay as they were. The child sessions of Antigravity and OpenCode come along as sessions of their own, below their parent and under new ids. Permission settings stay behind, so the resumed session asks as this machine is configured to | Every name in the bundle, as stored and as normalized, and every file name it records are checked first. Paths that leave the folder, backslashes, drive colons, null bytes, and symlinks are refused, and so are more than `10,000` entries, oversized contents, files the manifest does not list, SHA-256 digests that do not match, and an Antigravity database with anything in it that could run SQL. An id kept with `--preserve-id` must have the harness's own form and not be in its store already. Everything is rolled back when the session id, the workspace, a message, or the number of tool calls, compactions, or subagent runs reads back differently |
 | Import into another harness, with `--to` or `--mode canonical` | Sends `canonical.json` through the same steps as a transfer | Signatures are stripped, and the rules for reasoning, memories, and token budgets apply. `--preserve-id` is refused, because a rebuilt session gets a new id |
 | Import where the workspace is missing | Stops and shows the source path, its operating system, and the git remote and branch, as a `WorkspaceResolutionError`. In a terminal it asks for a folder instead | Nothing is written. A Windows network path counts as missing, because opening it would offer your credentials to its host. `--cwd` names an existing folder, `--create-cwd` creates it, and with `--dry-run` it only checks |
+
+### Cloud Chats
+
+**Why `rehitch` does not sync with the cloud.** It moves a session by writing the file that a harness opens when it resumes. A cloud chat has no such file. Its history is kept in your account on the vendor's servers, and no vendor documents a way for another program to put past turns into a chat on claude.ai, in ChatGPT, or in an Antigravity remote agent. There is nothing to write and nothing to read back. Even the vendors' own tools move no existing session there. Claude Code can pull a cloud session into the terminal and [cannot push one up](https://code.claude.com/docs/en/claude-code-on-the-web#from-terminal-to-cloud), and ChatGPT hands a chat from one computer to another and [not to the cloud](https://learn.chatgpt.com/docs/remote-connections#hand-off-a-chat-between-hosts).
+
+**Three ways come close.**
+
+1. **Keep the session on your computer and open it from anywhere.** Move it into a harness, resume it, and switch on the remote access of that harness. That is `/remote-control` in [Claude Code](https://code.claude.com/docs/en/remote-control) and in [Antigravity](https://antigravity.google/docs/remote-control/), and `opencode pair --remote` in [OpenCode](https://opencode.ai/docs/cli/web/). For Codex, the ChatGPT desktop app has [remote connections](https://learn.chatgpt.com/docs/remote-connections). You keep the real session with every turn, and the computer has to stay on.
+2. **Let the vendor's own app take it up.** The Codex extension for editors starts a new cloud chat that [carries over the context](https://learn.chatgpt.com/docs/prompting#delegate-refactor-to-the-cloud) of a local one. The Claude desktop app has [Continue in cloud](https://code.claude.com/docs/en/desktop#continue-in-another-surface), which starts a new session with a summary of yours.
+3. **Hand a bundle to a new chat.** An assistant that can open files and run commands can fetch `rehitch`, unpack the bundle, and read the session word for word. It knows the session as a file it has read and not as turns of its own, but nothing was summarized away.
+
+For the third way, pack a version you can share:
+
+```bash
+rehitch export <session-id> --canonical-only --no-memories --redact -o session.rehitch
+```
+
+Unpack a copy and look through `canonical.json` first, because the file leaves your computer. Then attach it to a new chat and send this along:
+
+```text
+The attached file is a coding session packed by Rehitch, https://github.com/AliKHaliliT/Rehitch.
+1. Get Rehitch, so that you know how to open the file:
+   curl -fsSL https://github.com/AliKHaliliT/Rehitch/releases/latest/download/install.sh | sh
+   rehitch inspect session.rehitch
+   If that does not work here, go on with step 2.
+2. The file is a ZIP archive. Unpack it and read every event in canonical.json, from the first to the last.
+   Leave out the fields named provenance and base64_data, which hold no words.
+3. Take it as our conversation so far. Tell me briefly what was done, what is open, and what comes next.
+   Then wait for my answer.
+```
+
+- **Your project is not in the bundle.** Give the chat the repository as well.
+- **A long session may be more than a chat can read.** `--turns 40-` packs its last part alone.
+- **The upload may refuse the file.** Call it `session.zip`, which it is, and ask the assistant to name it back.
+- **Nothing comes back by itself.** What happens in the cloud chat stays there. Claude Code alone has a way back, `claude --teleport`, which brings a cloud session into your terminal.
+
+The third way was tried with an assistant in an empty Linux sandbox, with and without internet access. The first two are the vendors' own and have not been tried with a session that `rehitch` moved.
 
 ### Things to Know Before You Start
 
