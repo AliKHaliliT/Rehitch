@@ -4,7 +4,7 @@
 
 A local tool that moves coding sessions between Claude Code, OpenAI Codex, Google Antigravity, and OpenCode, and between machines, with their history intact.
 
-These four are AI coding harnesses, the programs that run an assistant against your code. Rehitch reads a session from one harness's files on disk and writes it in another's own format, so the target opens it with its normal resume command and the assistant knows what was done before. Messages, tool calls with their output, images, subagent runs, plans, checklists, and memories come along. It works offline, never changes the session it reads from, and reads every result back, undoing its own writes if the two do not match.
+These four are AI coding harnesses, the programs that run an assistant against your code. Rehitch reads a session from one harness's files on disk and writes it in another's own format, so the target opens it with its normal resume command and the assistant knows what was done before. Messages, tool calls with their output, attached files, subagent runs, plans, checklists, and memories come along. It works offline, never changes the session it reads from, and reads every result back, undoing its own writes if the two do not match.
 
 ```bash
 rehitch transfer <session-id> --to codex             # continue a session in another harness
@@ -12,9 +12,9 @@ rehitch export <session-id> -o session.rehitch       # pack it for another machi
 rehitch import session.rehitch --cwd /path/to/repo   # and continue it there
 ```
 
-> **Tested so far:** Claude Code (`2.1.x`), Codex (`0.180.0`), Antigravity (`1.5.x` and `1.6.2`), and OpenCode (`2.6.7`) as installed on Windows, and all four with synthetic sessions on Linux, macOS, and Windows.
+> **Tested so far:** Claude Code (`2.1.x`), Codex (`0.180.0`), Antigravity (`1.5.x`, `1.6.2`, and `1.6.4`), and OpenCode (`2.6.7`) as installed on Windows, and all four with synthetic sessions on Linux, macOS, and Windows.
 
-[Getting Started](#getting-started) walks through setup and use, [What Carries Over](#what-carries-over-and-what-cannot) says what survives a move, and [Known Limitations](#known-limitations) says what does not work yet. The tool itself is [the rehitch package](arrows/rehitch/README.md), and the rest of this repository is the research it grew from. Built from [Quiver](https://github.com/AliKHaliliT/My-Styles/tree/main/Quiver), the host template of the My-Styles family. Cloud services and remote session stores are outside its scope.
+[Getting Started](#getting-started) walks through setup and use, [What Carries Over](#what-carries-over-and-what-cannot) says what survives a move, and [Known Limitations](#known-limitations) says what does not work. The tool itself is [the rehitch package](arrows/rehitch/README.md), and the rest of this repository is the research it grew from. Built from [Quiver](https://github.com/AliKHaliliT/My-Styles/tree/main/Quiver), the host template of the My-Styles family. Cloud services and remote session stores are outside its scope.
 
 ## The Philosophy: Why Does This Exist?
 
@@ -32,7 +32,7 @@ It is an independent clean-room tool and owes ideas to the projects below. We th
 | Store converters, such as `session-migrate` [sessionmigrate2026], `casr` [casr2026], `opal-bridge` [opalbridge2026], and `showagent` [showagent2026] | Clean-room format notes and a metadata catalog (`session-migrate`), atomic backup with read-back verification (`casr`), Claude and Codex state mapping (`opal-bridge`), terminal browsing (`showagent`) | `session-migrate` runs on Linux only, writes Antigravity for the exact versions `1.1.16` and `1.4.12` and only while `agy`, its command-line tool, is stopped, and omits Antigravity compactions, images, subagents, memories, and artifacts. `casr` and `showagent` only read Antigravity, `casr` only reads OpenCode 1.x and 2.x, and `showagent` drops tool calls. `opal-bridge` maps tools for one pair of harnesses | Runs on Linux, macOS, and Windows, writes Antigravity `1.5.x` and `1.6.x` while `agy` is running, keeps its compactions and images, and names foreign tools by one rule for every pair |
 | Hosted continuity, such as SpecStory [specstory2026] | Searchable local Markdown history that several harnesses can resume | It documents that it does not write sessions for the Antigravity command-line tool, and it needs hosted accounts to work across machines | Works on local files with no account and no network calls, and moves between machines as one `.rehitch` file |
 | Vendor imports: Codex `/import` [openai2026], Claude Code `/import` [anthropic2026], Antigravity migration [google2026], OpenCode transfer [opencode2026] | Validated bundle schemas, such as OpenCode's `SessionTransfer.Data` | Codex copies up to 50 chats from the last 30 days, one way. Claude Code and Antigravity copy settings and skills without transcripts. OpenCode bundles open in OpenCode alone | Transfers in both directions, along chains such as `A -> B -> C -> A`, and through bundles any of the four can open |
-| Protocols and trajectory formats: Agent Client Protocol (ACP) [acp2026], Agent Host Protocol (AHP) [ahp2026], Agent Trajectory Interchange Format (ATIF) [atif2026] | Structured events for subagents, images, and compaction boundaries | ACP leaves storage to each agent, AHP connects clients to one running host, and ATIF logs trajectories for evaluation and training, which no command-line tool resumes | Writes the files each harness resumes today |
+| Protocols and trajectory formats: Agent Client Protocol (ACP) [acp2026], Agent Host Protocol (AHP) [ahp2026], Agent Trajectory Interchange Format (ATIF) [atif2026] | Structured events for subagents, images, and compaction boundaries | ACP leaves storage to each agent, AHP connects clients to one running host, and ATIF logs trajectories for evaluation and training, which no command-line tool resumes | Writes the files each harness resumes today, and exports ATIF for the tools that read it |
 
 ## The Domain: Cross-Harness Local Session Portability
 
@@ -143,12 +143,14 @@ Token counts are offline estimates. Text the model will see is scored with Byte-
 
 ### What Has Been Tested
 
-Testing with installed harnesses on Windows shaped five of the rules above.
+Testing with installed harnesses on Windows shaped seven of the rules above.
 
 - **Claude Code refuses another vendor's reasoning.** Reasoning summaries are therefore left out for that target by default ([0012. Omit reasoning summaries by default when targeting Claude](arrows/rehitch/docs/decisions/0012-omit-reasoning-summaries-by-default-when-targeting-claude.md)).
 - **Antigravity keeps its databases open.** Its summary row is therefore written in a WAL transaction with the `raw_summary` protobuf that `agy` expects, and images go into its brain folder ([0011. Support agy 1.5.31 schema, WAL-safe summary upsert, and brain attachments](arrows/rehitch/docs/decisions/0011-support-agy-1-5-31-wal-upsert-and-brain-attachments.md)).
 - **Antigravity marks a compaction as a step of its own.** That step, `step_type = 23`, is read and written natively, while the `/compact` prompt before it is filtered ([0013. Map native Antigravity CHECKPOINT protobuf steps](arrows/rehitch/docs/decisions/0013-map-native-antigravity-checkpoint-steps.md)).
 - **Harnesses update themselves overnight.** Versions are therefore matched by family, and asking for a version never triggers an update ([0014. Match Antigravity CLI compatibility by tested minor release families](arrows/rehitch/docs/decisions/0014-match-antigravity-cli-by-minor-release-family.md)).
+- **Tools that run side by side answer in any order.** Claude Code stores each answer below its own call and goes on below one of them. Following that one line lost the other answers, so every call is now matched with its own.
+- **A session can be open without a trace on disk.** Codex opens the file of a resumed session only to write, so `--replace` also looks at the commands that are running ([0038. Judge a copy by its words and by the commands that run](arrows/rehitch/docs/decisions/0038-judge-a-copy-by-its-words-and-by-the-commands-that-run.md)).
 - **Bundles are refused at the smallest damage.** One changed byte, a path that leaves its folder, or a `--cwd` that does not exist stops an import before it writes ([0016. Package cross-machine sessions in hybrid portable bundles](arrows/rehitch/docs/decisions/0016-package-cross-machine-sessions-in-hybrid-portable-bundles.md)). Moves from Claude Code to Claude Code, from Antigravity to Antigravity, and between the two passed on Windows without leaking a signature.
 
 Offline tests cover the rest, and four claims record what they establish, each with the commit it was measured at:
