@@ -3,7 +3,7 @@ import json
 import re
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import cast
 
 from rehitch.adapters.filesystem import read_bounded_jsonl
@@ -11,6 +11,7 @@ from rehitch.adapters.harnesses.claude.graph_walker import extract_active_record
 from rehitch.adapters.harnesses.claude.memory_io import read_claude_memories
 from rehitch.adapters.harnesses.claude.subagent_reader import read_claude_subagents
 from rehitch.adapters.harnesses.claude.todo_plan_io import read_claude_todos_and_plans
+from rehitch.core.json_text import load_json
 from rehitch.domain.exceptions import CorruptSessionError
 from rehitch.domain.schemas.artifacts import ArtifactSnapshotEvent
 from rehitch.domain.schemas.events import (
@@ -238,6 +239,15 @@ def _tool_result_text_and_images(content: object) -> tuple[str, tuple[MediaAttac
     return str(content), ()
 
 
+def _name_read_files(files: tuple[MediaAttachment, ...], args_json: str) -> tuple[MediaAttachment, ...]:
+    # What the assistant read comes back without a name, which only the call knows.
+    if len(files) != 1 or files[0].filename:
+        return files
+    arguments = load_json(args_json)
+    path = _string_val(arguments.get("file_path")) if isinstance(arguments, dict) else None
+    return (files[0].model_copy(update={"filename": PureWindowsPath(path).name}),) if path else files
+
+
 def _canonical_args_json(raw_input: object) -> str:
     if isinstance(raw_input, dict):
         return json.dumps(raw_input, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
@@ -454,6 +464,7 @@ class _ClaudeParseState:
             call_id, (max(0, self.turn_index), "unknown_tool", "{}", ts, len(self.events))
         )
         raw_out, out_imgs = _tool_result_text_and_images(block.get("content", ""))
+        out_imgs = _name_read_files(out_imgs, args_json)
         src_harness, decoded_name, clean_out = decode_tool_name(raw_name, "claude", raw_out)
         self.events.append(
             ToolExchangeEvent(

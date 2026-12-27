@@ -19,6 +19,7 @@ from rehitch.domain.schemas.events import (
     ReasoningSummaryEvent,
     StateSwitchEvent,
     SubagentRunEvent,
+    ToolExchangeEvent,
 )
 from rehitch.domain.schemas.memories import MemorySnapshotEvent
 from rehitch.domain.schemas.provenance import HarnessId
@@ -545,3 +546,78 @@ def test_claude_session_and_subagent_cut_off_mid_record_keep_their_complete_reco
     assert run.prompt == "Inspect auth subagent"
     assert [(step.tool_name, step.output_preview) for step in run.tool_steps] == [("Grep", "2 matches in auth.py")]
     assert "Auth locks verified" not in run.final_output
+
+
+def _record(kind: str, uuid: str, parent: str | None, content: object, message_id: str | None = None) -> dict[str, object]:
+    message: dict[str, object] = {"role": kind, "content": content}
+    if message_id is not None:
+        message |= {"id": message_id, "model": "claude-opus-5-5"}
+    base = {"sessionId": "99999999-9999-4999-8999-999999999999", "cwd": "/shop", "timestamp": "2026-12-26T10:00:00.000Z"}
+    return {**base, "type": kind, "uuid": uuid, "parentUuid": parent, "message": message}
+
+
+def _use(call_id: str) -> list[dict[str, object]]:
+    return [{"type": "tool_use", "id": call_id, "name": "Read", "input": {"file_path": f"/shop/{call_id}.txt"}}]
+
+
+def _result(call_id: str) -> list[dict[str, object]]:
+    return [{"type": "tool_result", "tool_use_id": call_id, "content": f"out {call_id}"}]
+
+
+@pytest.mark.parametrize("continued_below", ["r1", "r2", "r3"])
+def test_claude_keeps_every_tool_call_that_ran_beside_another(tmp_path: Path, continued_below: str) -> None:
+    # Claude Code 2.1.358 hangs each result below its own call, and goes on below whichever came in last.
+    records = [
+        _record("user", "u1", None, "Read three files"),
+        _record("assistant", "c1", "u1", _use("one"), "msg_1"),
+        _record("assistant", "c2", "c1", _use("two"), "msg_1"),
+        _record("assistant", "c3", "c2", _use("three"), "msg_1"),
+        *(_record("user", f"r{n}", f"c{n}", _result(name)) for n, name in ((2, "two"), (1, "one"), (3, "three"))),
+        _record("assistant", "x1", "u1", _use("abandoned"), "msg_0"),
+        _record("user", "x2", "x1", _result("abandoned")),
+        _record("assistant", "a1", continued_below, [{"type": "text", "text": "Done"}], "msg_2"),
+    ]
+    path = tmp_path / "projects" / "shop" / "99999999-9999-4999-8999-999999999999.jsonl"
+    path.parent.mkdir(parents=True)
+    path.write_text("".join(json.dumps(record) + "\n" for record in records), encoding="utf-8")
+    events = ClaudeAdapter(claude_home=tmp_path).read_session(str(path)).events
+    calls = {ev.call_id: (ev.output_text, ev.is_error) for ev in events if isinstance(ev, ToolExchangeEvent)}
+    assert calls == {name: (f"out {name}", False) for name in ("one", "two", "three")}
+    assert isinstance(events[-1], AssistantMessageEvent)
+
+
+def test_claude_target_never_holds_a_failed_call_without_output(tmp_path: Path) -> None:
+    records = [
+        _record("user", "u1", None, "Read it"),
+        _record("assistant", "c1", "u1", _use("one"), "msg_1"),
+        _record("user", "r1", "c1", [{"type": "tool_result", "tool_use_id": "one", "content": "", "is_error": True}]),
+        _record("assistant", "a1", "r1", [{"type": "text", "text": "Failed"}], "msg_2"),
+    ]
+    path = tmp_path / "projects" / "shop" / "99999999-9999-4999-8999-999999999999.jsonl"
+    path.parent.mkdir(parents=True)
+    path.write_text("".join(json.dumps(record) + "\n" for record in records), encoding="utf-8")
+    adapters: dict[HarnessId, IHarnessAdapter] = {"claude": ClaudeAdapter(claude_home=tmp_path)}
+    service = TransferService(adapters, RehitchConfig(), lambda: FileTransactionJournal(tmp_path / "archives"))
+    written = service.transfer(str(path), "claude", TransferOptions(target_harness="claude")).target_path
+    results = [
+        block
+        for line in Path(written).read_text(encoding="utf-8").splitlines()
+        for block in json.loads(line).get("message", {}).get("content", [])
+        if isinstance(block, dict) and block["type"] == "tool_result"
+    ]
+    assert [(block["content"], block["is_error"]) for block in results] == [("(no output)", True)]
+
+
+def test_claude_names_a_document_after_the_file_the_assistant_read(tmp_path: Path) -> None:
+    document = {"type": "document", "source": {"type": "base64", "media_type": "application/pdf", "data": "JVBERg=="}}
+    records = [
+        _record("user", "u1", None, "Read it"),
+        _record("assistant", "c1", "u1", [{"type": "tool_use", "id": "one", "name": "Read", "input": {"file_path": "D:\\shop\\report.pdf"}}], "msg_1"),
+        _record("user", "r1", "c1", [{"type": "tool_result", "tool_use_id": "one", "content": [document]}]),
+        _record("assistant", "a1", "r1", [{"type": "text", "text": "Read"}], "msg_2"),
+    ]
+    path = tmp_path / "projects" / "shop" / "99999999-9999-4999-8999-999999999999.jsonl"
+    path.parent.mkdir(parents=True)
+    path.write_text("".join(json.dumps(record) + "\n" for record in records), encoding="utf-8")
+    call = next(ev for ev in ClaudeAdapter(claude_home=tmp_path).read_session(str(path)).events if isinstance(ev, ToolExchangeEvent))
+    assert [file.filename for file in call.output_attachments] == ["report.pdf"]

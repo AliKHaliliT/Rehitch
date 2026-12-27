@@ -240,7 +240,8 @@ class _ClaudeWriterState:
             res_blocks.extend(_file_block(a) for a in ev.output_attachments)
             result_content: object = res_blocks
         else:
-            result_content = out_text
+            # Claude refuses to continue a session that holds a failed call without a word of output.
+            result_content = out_text or ("(no output)" if ev.is_error else "")
         self._base_record(
             "user",
             ev.completed_at or ev.timestamp,

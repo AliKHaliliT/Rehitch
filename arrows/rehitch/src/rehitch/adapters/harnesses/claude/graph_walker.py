@@ -82,6 +82,68 @@ def _next_parent_uuid(
     return None, False
 
 
+def _message(rec: Mapping[str, object]) -> Mapping[str, object]:
+    message = rec.get("message")
+    return message if isinstance(message, Mapping) else {}
+
+
+def _block_ids(rec: Mapping[str, object], block_type: str, key: str) -> set[str]:
+    content = _message(rec).get("content")
+    blocks = content if isinstance(content, list) else []
+    found = (block.get(key) for block in blocks if isinstance(block, Mapping) and block.get("type") == block_type)
+    return {value for value in found if isinstance(value, str) and value}
+
+
+def _find_parallel_records(
+    active: Sequence[Mapping[str, object]],
+    records: Sequence[Mapping[str, object]],
+) -> list[Mapping[str, object]]:
+    kept = {id(rec) for rec in active}
+    others = [rec for rec in records if id(rec) not in kept]
+    answers = {_message(rec).get("id") for rec in active if rec.get("type") == "assistant"} - {None, ""}
+    calls = {call for rec in active for call in _block_ids(rec, "tool_use", "id")}
+    results = {call for rec in active for call in _block_ids(rec, "tool_result", "tool_use_id")}
+    missing: list[Mapping[str, object]] = []
+    for rec in others:
+        added = _block_ids(rec, "tool_use", "id") - calls
+        if added and rec.get("type") == "assistant" and _message(rec).get("id") in answers:
+            calls |= added
+            missing.append(rec)
+    for rec in others:
+        answered = _block_ids(rec, "tool_result", "tool_use_id")
+        if answered and answered <= calls and not answered & results:
+            results |= answered
+            missing.append(rec)
+    return missing
+
+
+def _add_parallel_calls(
+    active: list[Mapping[str, object]],
+    records: Sequence[Mapping[str, object]],
+) -> list[Mapping[str, object]]:
+    # Tools that run together form no single line. Each result hangs below its own call, and the conversation goes on
+    # below one of them, so a walk through the parents passes the others by.
+    missing = _find_parallel_records(active, records)
+    if not missing:
+        return active
+    place = {id(rec): idx for idx, rec in enumerate(records)}
+    anchors: dict[tuple[str, object], int] = {}
+    for idx, rec in enumerate(active):
+        anchors["answer", _message(rec).get("id")] = idx
+        anchors |= {("call", call): idx for call in _block_ids(rec, "tool_use", "id")}
+    added: dict[int, list[Mapping[str, object]]] = {}
+    for rec in sorted(missing, key=lambda item: place[id(item)]):
+        calls = _block_ids(rec, "tool_use", "id")
+        spot = anchors["answer", _message(rec).get("id")] if calls else max(
+            anchors["call", call] for call in _block_ids(rec, "tool_result", "tool_use_id")
+        )
+        while spot + 1 < len(active) and place[id(active[spot + 1])] < place[id(rec)]:
+            spot += 1
+        anchors |= {("call", call): spot for call in calls}
+        added.setdefault(spot, []).append(rec)
+    return [rec for idx, kept in enumerate(active) for rec in (kept, *added.get(idx, ()))]
+
+
 def extract_active_records(
     records: Sequence[Mapping[str, object]],
 ) -> list[Mapping[str, object]]:
@@ -100,7 +162,8 @@ def extract_active_records(
     Returns
     -------
     active : list[Mapping[str, object]]
-        Chronological root-to-leaf records representing the active conversation branch.
+        Chronological root-to-leaf records representing the active conversation branch, with every tool call
+        that ran beside another one.
 
 
     Raises
@@ -137,4 +200,4 @@ def extract_active_records(
         curr = nxt
 
     walked.reverse()
-    return walked
+    return _add_parallel_calls(walked, records)
