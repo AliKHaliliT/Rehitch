@@ -11,6 +11,30 @@ if sys.platform == "win32":
     _GENERIC_READ = 0x80000000
     _OPEN_EXISTING = 3
     _SHARING_VIOLATION = 32
+    _QUERY_LIMITED_INFORMATION = 0x1000
+    _COMMAND_LINE = 60
+
+    class _Text(ctypes.Structure):
+        _fields_ = (("length", ctypes.c_ushort), ("room", ctypes.c_ushort), ("start", ctypes.c_void_p))
+
+    def _read_windows_commands() -> str:
+        kernel, system = ctypes.WinDLL("kernel32"), ctypes.WinDLL("ntdll")
+        kernel.OpenProcess.restype = ctypes.c_void_p
+        pids, used = (ctypes.c_ulong * 65_536)(), ctypes.c_ulong()
+        kernel.K32EnumProcesses(pids, ctypes.sizeof(pids), ctypes.byref(used))
+        found: list[str] = []
+        for pid in pids[: used.value // ctypes.sizeof(ctypes.c_ulong)]:
+            process = ctypes.c_void_p(kernel.OpenProcess(_QUERY_LIMITED_INFORMATION, False, pid))
+            if not process:
+                continue
+            size = ctypes.c_ulong()
+            system.NtQueryInformationProcess(process, _COMMAND_LINE, None, 0, ctypes.byref(size))
+            answer = ctypes.create_string_buffer(max(size.value, ctypes.sizeof(_Text)))
+            if system.NtQueryInformationProcess(process, _COMMAND_LINE, answer, len(answer), ctypes.byref(size)) == 0:
+                text = _Text.from_buffer(answer)
+                found.append(ctypes.wstring_at(text.start, text.length // 2) if text.start else "")
+            kernel.CloseHandle(process)
+        return "\n".join(found)
 
 
 def is_file_open(path: Path) -> bool:
@@ -88,15 +112,12 @@ def _read_commands() -> str:
                 continue
         return "\n".join(found)
     if sys.platform == "win32":
-        program = find_program("powershell") or find_program("pwsh")
-        ask = "Get-CimInstance Win32_Process -Property CommandLine | ForEach-Object CommandLine"
-        words = ["-NoProfile", "-NonInteractive", "-Command", ask]
-    else:
-        program, words = find_program("ps"), ["-axww", "-o", "command="]
+        return _read_windows_commands()
+    program = find_program("ps")
     if program is None:
         return ""
     try:
-        listed = subprocess.run([program, *words], capture_output=True, check=False, timeout=30)  # noqa: S603  # fixed program without a shell
+        listed = subprocess.run([program, "-axww", "-o", "command="], capture_output=True, check=False, timeout=30)  # noqa: S603  # fixed program without a shell
     except (OSError, subprocess.TimeoutExpired):
         return ""
     return listed.stdout.decode("utf-8", "replace")
