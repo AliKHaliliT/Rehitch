@@ -292,6 +292,9 @@ class _OfflineOpenCodeBridge(IOpenCodeCliBridge):
     def export_bundle(self, session_id: str) -> str:
         return session_id
 
+    def delete_session(self, session_id: str) -> None:
+        return None
+
 
 _AGY_CONV_ID = "55555555-5555-4555-8555-555555555555"
 _AGY_TRAJ_ID = "66666666-6666-4666-8666-666666666666"

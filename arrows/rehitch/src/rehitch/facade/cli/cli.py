@@ -21,6 +21,7 @@ from rehitch.facade.cli.picker import prompt_import_workspace, select_transfer_i
 from rehitch.facade.cli.plain_text import plain_line
 from rehitch.facade.cli.presenter import (
     format_bundle_inspect,
+    format_clean,
     format_export,
     format_import,
     format_inspect,
@@ -199,6 +200,7 @@ def _handle_transfer(
         include_reasoning=args.include_reasoning,
         files=args.files,
         turns=args.turns,
+        replace=bool(args.replace),
     )
     print(to_json(report) if args.json else format_transfer(report))
     if bool(getattr(args, "launch", False)) and not report.dry_run:
@@ -333,6 +335,35 @@ def _handle_catalog(args: argparse.Namespace, active_engine: RehitchEngine) -> i
     return 0
 
 
+def _handle_providers(args: argparse.Namespace, active_engine: RehitchEngine) -> int:
+    statuses = active_engine.providers()
+    print(to_json(statuses) if args.json else format_providers(statuses))
+    return 0
+
+
+def _handle_clean(args: argparse.Namespace, active_engine: RehitchEngine) -> int:
+    cleaned = active_engine.clean(delete=bool(args.yes))
+    print(to_json(cleaned) if args.json else format_clean(cleaned))
+    return 0
+
+
+def _handle_init(args: argparse.Namespace, active_engine: RehitchEngine) -> int:
+    init_report = active_engine.init_skills(uninstall=bool(args.uninstall), dry_run=bool(args.dry_run))
+    print(to_json(init_report) if args.json else format_skill_init(init_report))
+    return 0
+
+
+_PLAIN_COMMANDS: dict[str, Callable[[argparse.Namespace, RehitchEngine], int]] = {
+    "providers": _handle_providers,
+    "list": _handle_list,
+    "inspect": _handle_inspect,
+    "export": _handle_export,
+    "catalog": _handle_catalog,
+    "clean": _handle_clean,
+    "init": _handle_init,
+}
+
+
 def _dispatch_command(
     args: argparse.Namespace,
     active_engine: RehitchEngine,
@@ -344,29 +375,12 @@ def _dispatch_command(
     cmd = args.command
     if cmd is None:
         return _handle_interactive(args, active_engine, picker, launcher, is_tty)
-    if cmd == "providers":
-        statuses = active_engine.providers()
-        print(to_json(statuses) if args.json else format_providers(statuses))
-        return 0
-    if cmd == "list":
-        return _handle_list(args, active_engine)
-    if cmd == "inspect":
-        return _handle_inspect(args, active_engine)
+    if cmd in _PLAIN_COMMANDS:
+        return _PLAIN_COMMANDS[cmd](args, active_engine)
     if cmd == "transfer":
         return _handle_transfer(args, active_engine, launcher)
-    if cmd == "export":
-        return _handle_export(args, active_engine)
     if cmd == "import":
         return _handle_import(args, active_engine, launcher, workspace_prompt, is_tty)
-    if cmd == "catalog":
-        return _handle_catalog(args, active_engine)
-    if cmd == "init":
-        init_report = active_engine.init_skills(
-            uninstall=bool(args.uninstall),
-            dry_run=bool(args.dry_run),
-        )
-        print(to_json(init_report) if args.json else format_skill_init(init_report))
-        return 0
     return 2
 
 

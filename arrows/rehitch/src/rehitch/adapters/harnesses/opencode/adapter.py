@@ -436,12 +436,7 @@ class OpenCodeAdapter(IHarnessAdapter):
         raise SessionNotFoundError(f"OpenCode session not found: {path_or_id}")
 
     def _register_cli_rollback(self, target_session_id: str, journal: ITransactionJournal) -> None:
-        delete_fn = getattr(self._cli_bridge, "delete_session", None)
-        if callable(delete_fn):
-            def _cleanup() -> None:
-                delete_fn(target_session_id)
-
-            journal.register_cleanup(_cleanup)
+        journal.register_cleanup(lambda: self._cli_bridge.delete_session(target_session_id))
 
     def write_session(
         self,

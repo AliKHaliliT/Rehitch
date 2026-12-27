@@ -107,6 +107,32 @@ class IOpenCodeCliBridge(Protocol):
 
         ...
 
+    def delete_session(self, session_id: str) -> None:
+
+        """
+
+        Delete a stored session with its child sessions, as far as that works.
+
+
+        Parameters
+        ----------
+        session_id : str
+            Session ID (`ses_...`) to delete.
+
+
+        Returns
+        -------
+        None.
+
+
+        Raises
+        ------
+        None.
+
+        """
+
+        ...
+
 
 class SubprocessOpenCodeBridge(IOpenCodeCliBridge):
 
@@ -296,13 +322,13 @@ class SubprocessOpenCodeBridge(IOpenCodeCliBridge):
 
         """
 
-        Best-effort rollback deletion for a newly imported OpenCode session and its child sessions via public CLI.
+        Delete a session and its child sessions through `opencode session delete`, without a word when that fails.
 
 
         Parameters
         ----------
         session_id : str
-            OpenCode session identifier (`ses_...`) to remove on rollback.
+            OpenCode session identifier (`ses_...`) to delete.
 
 
         Returns

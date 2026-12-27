@@ -23,13 +23,17 @@ from rehitch.domain.schemas.transfers import (
     TransformationCounts,
     VerificationReport,
 )
+from rehitch.domain.schemas.upkeep import CleanOutcome
 from rehitch.facade.schemas import (
     BundleInspectReport,
+    CleanReport,
+    EarlierCopyReport,
     ExportReport,
     GitContextReport,
     ImportReport,
     SessionInspectReport,
     SessionSummaryReport,
+    StoredFileReport,
     TransferCountsReport,
     TransferReport,
     TurnReport,
@@ -292,6 +296,40 @@ def outcome_to_transfer_report(outcome: TransferOutcome) -> TransferReport:
         estimated_tokens=outcome.estimated_tokens,
         counts=_counts_to_report(outcome.counts),
         verification=_verification_to_report(outcome.verification),
+        earlier_copy=EarlierCopyReport(**outcome.earlier_copy.model_dump()) if outcome.earlier_copy is not None else None,
+    )
+
+
+def outcome_to_clean_report(outcome: CleanOutcome) -> CleanReport:
+
+    """
+
+    Translate the outcome of a cleanup into its public report.
+
+
+    Parameters
+    ----------
+    outcome : CleanOutcome
+        Files that go and files that stay.
+
+
+    Returns
+    -------
+    report : CleanReport
+        The same files as public models.
+
+
+    Raises
+    ------
+    None.
+
+    """
+
+    return CleanReport(
+        removable=tuple(StoredFileReport(**file.model_dump()) for file in outcome.removable),
+        kept=tuple(StoredFileReport(**file.model_dump()) for file in outcome.kept),
+        deleted=outcome.deleted,
+        notes=outcome.notes,
     )
 
 

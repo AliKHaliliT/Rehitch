@@ -1,1 +1,2 @@
 from rehitch.adapters.harnesses.antigravity.adapter import AntigravityAdapter
+from rehitch.adapters.harnesses.antigravity.copy_keeper import AntigravityCopyKeeper

@@ -84,6 +84,11 @@ def _register_transfer_subparser(sub: argparse._SubParsersAction[argparse.Argume
     p_xfer.add_argument("--output-bundle", help="Custom output bundle file path (for OpenCode standalone bundles).")
     p_xfer.add_argument("--allow-untested-cli", action="store_true", help="Allow writing when target CLI version is untested.")
     _add_turns_arg(p_xfer, "")
+    p_xfer.add_argument(
+        "--replace",
+        action="store_true",
+        help="Back up and remove the copy an earlier transfer of this session made, if it was not touched since.",
+    )
     _add_files_arg(p_xfer, " (default: the `files` setting)")
     reasoning_group = p_xfer.add_mutually_exclusive_group()
     reasoning_group.add_argument(
@@ -285,6 +290,10 @@ def build_parser() -> argparse.ArgumentParser:
     _register_export_subparser(sub)
     _register_import_subparser(sub)
     _register_catalog_subparser(sub)
+
+    p_clean = sub.add_parser("clean", help="List Rehitch's old backups and unused overflow archives, or delete them.")
+    p_clean.add_argument("--yes", action="store_true", help="Delete what is listed.")
+    p_clean.add_argument("--json", action="store_true", help="Emit structured JSON output.")
 
     p_init = sub.add_parser("init", help="Install or remove managed /rehitch SKILL.md helpers.")
     p_init.add_argument("--uninstall", action="store_true", help="Remove only rehitch-managed skill files.")

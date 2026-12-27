@@ -11,6 +11,7 @@ from rehitch.domain.schemas.sessions import SessionDescriptor
 from rehitch.domain.schemas.transfers import TransferOptions, TurnRange
 from rehitch.facade.schemas import (
     BundleInspectReport,
+    CleanReport,
     ExportReport,
     ImportReport,
     ProviderStatusReport,
@@ -25,12 +26,14 @@ from rehitch.facade.translators import (
     export_outcome_to_report,
     import_outcome_to_report,
     manifest_to_inspect_report,
+    outcome_to_clean_report,
     outcome_to_transfer_report,
     session_to_inspect_report,
 )
 from rehitch.services.bundles import BundleService
 from rehitch.services.catalog import CatalogService
 from rehitch.services.transfer import TransferService
+from rehitch.services.upkeep import CopyService
 
 
 def _parse_sort_epoch(ts: str | None) -> float:
@@ -81,6 +84,7 @@ class RehitchEngine:
         catalog_service: CatalogService,
         transfer_service: TransferService,
         bundle_service: BundleService,
+        copy_service: CopyService,
         skill_installer: ISkillInstaller,
     ) -> None:
 
@@ -105,6 +109,8 @@ class RehitchEngine:
             Transactional session transfer pipeline.
         bundle_service : BundleService
             Portable cross-machine `.rehitch` export and import orchestrator.
+        copy_service : CopyService
+            Keeper of what earlier transfers made.
         skill_installer : ISkillInstaller
             Multi-harness `/rehitch` skill installer.
 
@@ -127,6 +133,7 @@ class RehitchEngine:
         self._catalog_service = catalog_service
         self._transfer_service = transfer_service
         self._bundle_service = bundle_service
+        self._copy_service = copy_service
         self._skill_installer = skill_installer
 
     def providers(self) -> tuple[ProviderStatusReport, ...]:
@@ -300,6 +307,7 @@ class RehitchEngine:
         include_reasoning: bool | None = None,
         files: Sequence[FileKind] | None = None,
         turns: tuple[int, int | None] | None = None,
+        replace: bool = False,
     ) -> TransferReport:
 
         """
@@ -335,6 +343,8 @@ class RehitchEngine:
             Kinds of attached files to carry (`None` follows the settings, and keeps all within one harness).
         turns : tuple[int, int | None] | None
             First and last turn to keep, counted from one, with `None` for an open end.
+        replace : bool
+            Back up and remove the copy an earlier transfer of this session made, if nobody touched it.
 
 
         Returns
@@ -362,13 +372,41 @@ class RehitchEngine:
             include_reasoning=include_reasoning,
             files=tuple(files) if files is not None else None,
             turns=TurnRange(first=turns[0], last=turns[1]) if turns is not None else None,
+            replace=replace,
         )
         outcome = self._transfer_service.transfer(
             source_spec=source_spec,
             source_harness=source_harness,
             options=options,
         )
-        return outcome_to_transfer_report(outcome)
+        return outcome_to_transfer_report(self._copy_service.settle(outcome, options))
+
+    def clean(self, *, delete: bool = False) -> CleanReport:
+
+        """
+
+        Find backups past their time and archives no session mentions, and delete them if asked.
+
+
+        Parameters
+        ----------
+        delete : bool
+            Whether to delete what was found, or only to list it.
+
+
+        Returns
+        -------
+        report : CleanReport
+            Files that go and files that stay.
+
+
+        Raises
+        ------
+        None.
+
+        """
+
+        return outcome_to_clean_report(self._copy_service.clean(delete=delete))
 
     def export_session(
         self,

@@ -43,6 +43,9 @@ class _FakeOpenCodeBridge(IOpenCodeCliBridge):
     def export_bundle(self, session_id: str) -> str:
         return self.stored[session_id]
 
+    def delete_session(self, session_id: str) -> None:
+        return None
+
 
 def test_opencode_reads_v2_and_legacy_sqlite_read_only_with_child_subagents(
     tmp_path: Path,

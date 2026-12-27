@@ -583,3 +583,45 @@ def read_opencode_db_bundle(
     except sqlite3.Error as exc:
         raise CorruptSessionError(f"Failed reading OpenCode SQLite DB {db_path}: {exc}") from exc
     raise SessionNotFoundError(f"OpenCode session not found in DB {db_path}: {session_id}")
+
+
+def holds_opencode_session(db_path: Path, session_id: str) -> bool:
+
+    """
+
+    Tell whether a session is in the database.
+
+
+    Parameters
+    ----------
+    db_path : Path
+        OpenCode's database, opened read-only.
+    session_id : str
+        Session ID (`ses_...`) to look for.
+
+
+    Returns
+    -------
+    held : bool
+        `False` when the session or the whole database is gone.
+
+
+    Raises
+    ------
+    CorruptSessionError
+        When the database cannot be read.
+
+    """
+
+    if not db_path.is_file():
+        return False
+    try:
+        with closing(_open_readonly(db_path)) as conn:
+            present = {str(row[0]) for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+            return any(
+                conn.execute(f"SELECT 1 FROM {table} WHERE id = ?", (session_id,)).fetchone() is not None  # noqa: S608  # fixed table names
+                for table in ("session_v2", "session")
+                if table in present
+            )
+    except sqlite3.Error as exc:
+        raise CorruptSessionError(f"Cannot read the OpenCode database {db_path}: {exc}") from exc

@@ -62,6 +62,10 @@ class RehitchConfig(BaseModel):
         Kinds of attached files a move between two harnesses carries along.
     redact : tuple[str, ...]
         The user's own words, or patterns that start with `regex:`, that count as secrets in an export.
+    backup_days : int
+        Days a copy that was replaced stays in the backup folder.
+    last_backup_days : int
+        Days the newest backup of a session stays there.
 
     """
 
@@ -76,6 +80,8 @@ class RehitchConfig(BaseModel):
     )
     files: tuple[FileKind, ...] = FILE_KINDS
     redact: tuple[Annotated[str, Field(min_length=3)], ...] = ()
+    backup_days: int = Field(default=30, gt=0, le=36_500)
+    last_backup_days: int = Field(default=90, gt=0, le=36_500)
 
     @field_validator("max_tokens_by_harness")
     @classmethod

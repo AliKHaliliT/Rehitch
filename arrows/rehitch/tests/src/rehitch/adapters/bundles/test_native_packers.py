@@ -105,6 +105,9 @@ class _SilentOpenCodeBridge(IOpenCodeCliBridge):
     def export_bundle(self, session_id: str) -> str:
         return session_id
 
+    def delete_session(self, session_id: str) -> None:
+        return None
+
 
 def _tiny_png_bytes() -> bytes:
     def _chunk(ctype: bytes, data: bytes) -> bytes:

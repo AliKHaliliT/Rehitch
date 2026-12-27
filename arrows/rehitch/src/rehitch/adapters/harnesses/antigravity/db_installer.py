@@ -204,12 +204,7 @@ def _reencode_raw_field(field_number: int, wire_type: int, value: int | bytes) -
     return b""
 
 
-def _build_updated_summary_cache_bytes(
-    pb_path: Path,
-    target_session_id: str,
-    title: str,
-    step_count: int,
-) -> bytes:
+def _read_other_cache_entries(pb_path: Path, target_session_id: str) -> list[bytes]:
     if pb_path.is_symlink():
         raise CorruptSessionError(f"Refusing symlinked jetbox summary cache: {pb_path}")
     kept_chunks: list[bytes] = []
@@ -224,7 +219,16 @@ def _build_updated_summary_cache_bytes(
                 kept_chunks.append(field_bytes(1, field.value))
             else:
                 kept_chunks.append(_reencode_raw_field(field.field_number, field.wire_type, field.value))
+    return kept_chunks
 
+
+def _build_updated_summary_cache_bytes(
+    pb_path: Path,
+    target_session_id: str,
+    title: str,
+    step_count: int,
+) -> bytes:
+    kept_chunks = _read_other_cache_entries(pb_path, target_session_id)
     summary_proto = field_text(1, title) + field_varint(4, step_count)
     new_entry = field_bytes(1, field_text(1, target_session_id) + field_bytes(2, summary_proto))
     kept_chunks.append(new_entry)
@@ -389,3 +393,46 @@ def install_antigravity_database(
     sidecars.append(str(pb_path))
 
     return str(conv_path), sidecars
+
+
+def forget_conversation(antigravity_cli_home: Path, session_id: str) -> None:
+
+    """
+
+    Take one conversation out of the summary database and the summary cache.
+
+
+    Parameters
+    ----------
+    antigravity_cli_home : Path
+        Antigravity CLI root (`~/.gemini/antigravity-cli`).
+    session_id : str
+        Conversation whose files are gone.
+
+
+    Returns
+    -------
+    None.
+
+
+    Raises
+    ------
+    CorruptSessionError
+        When the summary database refuses the change.
+
+    """
+
+    summary_db = antigravity_cli_home / "conversation_summaries.db"
+    pb_path = antigravity_cli_home / "jetbox_summaries_proto.pb"
+    if summary_db.is_file():
+        _check_summary_symlinks(summary_db)
+        try:
+            with closing(sqlite3.connect(str(summary_db), timeout=5.0)) as conn:
+                conn.execute("DELETE FROM conversation_summaries WHERE conversation_id = ?", (session_id,))
+                conn.commit()
+        except sqlite3.Error as exc:
+            raise CorruptSessionError(f"Failed updating summary DB {summary_db}: {exc}") from exc
+    if pb_path.is_file():
+        fresh = pb_path.with_name(f"{pb_path.name}.{session_id}.tmp")
+        fresh.write_bytes(b"".join(_read_other_cache_entries(pb_path, session_id)))
+        fresh.replace(pb_path)

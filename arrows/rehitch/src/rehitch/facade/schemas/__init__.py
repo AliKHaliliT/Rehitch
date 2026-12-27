@@ -1,5 +1,7 @@
 from rehitch.facade.schemas.reports import (
     BundleInspectReport,
+    CleanReport,
+    EarlierCopyReport,
     ExportReport,
     GitContextReport,
     ImportReport,
@@ -8,6 +10,7 @@ from rehitch.facade.schemas.reports import (
     SessionSummaryReport,
     SkillActionReport,
     SkillInitReport,
+    StoredFileReport,
     TransferCountsReport,
     TransferReport,
     TurnReport,

@@ -1,3 +1,5 @@
+from typing import Literal
+
 from pydantic import BaseModel, ConfigDict, Field
 
 from rehitch.domain.schemas.provenance import HarnessId
@@ -138,6 +140,22 @@ class VerificationSummaryReport(BaseModel):
     warnings: tuple[str, ...] = ()
 
 
+class EarlierCopyReport(BaseModel):
+
+    """
+
+    What `--replace` did with the copy an earlier transfer made.
+
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    state: Literal["replaced", "planned", "kept", "none"]
+    session_id: str | None = None
+    backup_path: str | None = None
+    note: str | None = None
+
+
 class TransferReport(BaseModel):
 
     """
@@ -161,6 +179,39 @@ class TransferReport(BaseModel):
     estimated_tokens: int
     counts: TransferCountsReport
     verification: VerificationSummaryReport
+    earlier_copy: EarlierCopyReport | None = None
+
+
+class StoredFileReport(BaseModel):
+
+    """
+
+    One backup or archive in Rehitch's own folder.
+
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    kind: Literal["backup", "archive"]
+    path: str
+    byte_size: int
+    made_at: str
+
+
+class CleanReport(BaseModel):
+
+    """
+
+    Files that `rehitch clean` deletes, or would delete, and files it keeps.
+
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    removable: tuple[StoredFileReport, ...] = ()
+    kept: tuple[StoredFileReport, ...] = ()
+    deleted: bool = False
+    notes: tuple[str, ...] = ()
 
 
 class SkillActionReport(BaseModel):

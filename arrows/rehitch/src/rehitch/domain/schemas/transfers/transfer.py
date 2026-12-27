@@ -1,3 +1,5 @@
+from typing import Literal
+
 from pydantic import BaseModel, ConfigDict, Field
 
 from rehitch.core.config import FileKind
@@ -66,6 +68,7 @@ class TransferOptions(BaseModel):
     include_reasoning: bool | None = None
     files: tuple[FileKind, ...] | None = None
     turns: TurnRange | None = None
+    replace: bool = False
 
 
 class TransformationCounts(BaseModel):
@@ -135,6 +138,22 @@ class VerificationReport(BaseModel):
     warnings: tuple[EncodableText, ...] = ()
 
 
+class EarlierCopy(BaseModel):
+
+    """
+
+    What became of the copy an earlier transfer of the same session made.
+
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    state: Literal["replaced", "planned", "kept", "none"]
+    session_id: str | None = None
+    backup_path: str | None = None
+    note: EncodableText | None = None
+
+
 class TransferOutcome(BaseModel):
 
     """
@@ -158,3 +177,5 @@ class TransferOutcome(BaseModel):
     estimated_tokens: int
     counts: TransformationCounts
     verification: VerificationReport
+    fingerprint: str = ""
+    earlier_copy: EarlierCopy | None = None

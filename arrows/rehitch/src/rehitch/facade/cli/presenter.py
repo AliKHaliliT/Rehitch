@@ -6,12 +6,15 @@ from pydantic import BaseModel
 from rehitch.facade.cli.plain_text import plain_json, plain_line
 from rehitch.facade.schemas import (
     BundleInspectReport,
+    CleanReport,
+    EarlierCopyReport,
     ExportReport,
     ImportReport,
     ProviderStatusReport,
     SessionInspectReport,
     SessionSummaryReport,
     SkillInitReport,
+    StoredFileReport,
     TransferCountsReport,
     TransferReport,
 )
@@ -192,6 +195,20 @@ def _file_lines(counts: TransferCountsReport) -> list[str]:
     return [f"Files:   {counts.files_attached} attached, {counts.files_as_text} as text, {counts.files_left_out} left out with a note"]
 
 
+def _earlier_copy_lines(copy: EarlierCopyReport | None) -> list[str]:
+    if copy is None:
+        return []
+    if copy.state == "none":
+        return ["Earlier: no earlier copy of this session was found"]
+    name = f"Earlier: {(copy.session_id or '')[:12]}"
+    if copy.state == "planned":
+        return [f"{name} would be backed up and removed"]
+    lines = [f"{name} removed" if copy.state == "replaced" else f"{name} {copy.note}, so it stays beside the new one"]
+    if copy.backup_path:
+        lines.append(f"Backup:  {copy.backup_path}")
+    return lines
+
+
 def format_transfer(report: TransferReport) -> str:
 
     """
@@ -231,8 +248,59 @@ def format_transfer(report: TransferReport) -> str:
     if report.archive_path:
         lines.append(f"Archive: {report.archive_path}")
     lines.extend(_file_lines(c))
+    lines.extend(_earlier_copy_lines(report.earlier_copy))
     lines.append(f"Resume:  {report.resume_command}")
     return "\n".join(lines)
+
+
+def _readable_size(byte_size: int) -> str:
+    return f"{byte_size / 1_048_576:.1f} MB" if byte_size >= 1_048_576 else f"{byte_size / 1_024:.1f} KB"
+
+
+def _total_size(files: Sequence[StoredFileReport]) -> str:
+    return _readable_size(sum(file.byte_size for file in files))
+
+
+def format_clean(report: CleanReport) -> str:
+
+    """
+
+    Render what a cleanup deletes, or would delete, and what it keeps.
+
+
+    Parameters
+    ----------
+    report : CleanReport
+        Public report returned by `RehitchEngine.clean`.
+
+
+    Returns
+    -------
+    rendered : str
+        One line per file that goes, and the totals.
+
+
+    Raises
+    ------
+    None.
+
+    """
+
+    report = _printable(report)
+    lines = [
+        f"{file.kind:8s} {file.made_at[:10]}  {_readable_size(file.byte_size):>10s}  {file.path}"
+        for file in report.removable
+    ]
+    if report.removable:
+        verb = "Deleted" if report.deleted else "Would delete"
+        lines.append(f"{verb} {len(report.removable)} files, {_total_size(report.removable)}.")
+        if not report.deleted:
+            lines.append("Run `rehitch clean --yes` to delete them.")
+    else:
+        lines.append("Nothing to delete.")
+    if report.kept:
+        lines.append(f"Kept {len(report.kept)} files that are recent or in use, {_total_size(report.kept)}.")
+    return "\n".join([*lines, *report.notes])
 
 
 def format_skill_init(report: SkillInitReport) -> str:

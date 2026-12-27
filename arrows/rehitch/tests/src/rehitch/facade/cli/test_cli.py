@@ -18,7 +18,16 @@ from rehitch.domain.schemas.sessions import CanonicalSession, SessionDescriptor
 from rehitch.domain.schemas.transfers import TransferOptions, WrittenTarget
 from rehitch.facade.cli import main as cli_main
 from rehitch.facade.cli.parser import parse_args
+from rehitch.facade.cli.presenter import format_clean, format_transfer
 from rehitch.facade.engine import RehitchEngine, RehitchEngineBuilder
+from rehitch.facade.schemas import (
+    CleanReport,
+    EarlierCopyReport,
+    StoredFileReport,
+    TransferCountsReport,
+    TransferReport,
+    VerificationSummaryReport,
+)
 
 FIXTURES_ROOT = Path(__file__).resolve().parents[4] / "fixtures"
 
@@ -32,6 +41,9 @@ class _SilentOpenCodeBridge(IOpenCodeCliBridge):
 
     def export_bundle(self, session_id: str) -> str:
         return session_id
+
+    def delete_session(self, session_id: str) -> None:
+        return None
 
 
 class _BrokenTargetAdapter(IHarnessAdapter):
@@ -344,6 +356,7 @@ def test_cli_prioritization_ambiguous_candidates_unregistered_harness_and_openco
         catalog_service=engine._catalog_service,
         transfer_service=engine._transfer_service,
         bundle_service=engine._bundle_service,
+        copy_service=engine._copy_service,
         skill_installer=engine._skill_installer,
     )
     with pytest.raises(SessionNotFoundError):
@@ -719,3 +732,33 @@ def test_cli_takes_a_range_of_turns_in_any_order(given: str, turns: tuple[int, i
             parse_args(words)
     else:
         assert parse_args(words).turns == turns
+
+
+def test_presenter_says_what_became_of_the_earlier_copy_and_what_a_cleanup_does() -> None:
+    base = TransferReport(
+        source_session_id="s", source_harness="claude", target_harness="codex", target_session_id="t", target_path="/t",
+        resume_command="codex resume t", dry_run=False, estimated_tokens=1, counts=TransferCountsReport(),
+        verification=VerificationSummaryReport(
+            verified=True, expected_user_turns=0, actual_user_turns=0, expected_assistant_turns=0, actual_assistant_turns=0,
+            expected_tool_exchanges=0, actual_tool_exchanges=0, expected_rehitch_events=0, actual_rehitch_events=0,
+        ),
+    )
+    kept = EarlierCopyReport(state="kept", session_id="old", note="is open in Codex")
+    gone = EarlierCopyReport(state="replaced", session_id="old", backup_path="/b.rehitch")
+    assert "Earlier" not in format_transfer(base)
+    assert "Earlier: old is open in Codex, so it stays beside the new one\n" in format_transfer(base.model_copy(update={"earlier_copy": kept}))
+    assert "Earlier: old removed\nBackup:  /b.rehitch\n" in format_transfer(base.model_copy(update={"earlier_copy": gone}))
+    file = StoredFileReport(kind="backup", path="/b.rehitch", byte_size=2_097_152, made_at="2026-11-01T00:00:00Z")
+    listed = format_clean(CleanReport(removable=(file,), kept=(file, file)))
+    assert "Would delete 1 files, 2.0 MB." in listed
+    assert "--yes" in listed
+    assert "Kept 2 files that are recent or in use, 4.0 MB." in listed
+    assert format_clean(CleanReport()) == "Nothing to delete."
+
+
+def test_cli_cleans_only_with_yes(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    engine = _build_cli_engine(tmp_path)
+    assert cli_main(["clean", "--json"], engine=engine) == 0
+    assert json.loads(capsys.readouterr().out)["deleted"] is False
+    assert cli_main(["clean", "--yes", "--json"], engine=engine) == 0
+    assert json.loads(capsys.readouterr().out)["deleted"] is True

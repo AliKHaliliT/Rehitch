@@ -19,6 +19,9 @@ class _SilentOpenCodeBridge(IOpenCodeCliBridge):
     def export_bundle(self, session_id: str) -> str:
         return session_id
 
+    def delete_session(self, session_id: str) -> None:
+        return None
+
 
 def _build_test_engine(tmp_path: Path) -> RehitchEngine:
     claude_home = tmp_path / "claude"

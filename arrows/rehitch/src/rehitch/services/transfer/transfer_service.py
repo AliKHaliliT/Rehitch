@@ -1,5 +1,7 @@
+import json
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
+from hashlib import sha256
 from pathlib import Path
 
 from rehitch.core.config import FILE_KINDS, RehitchConfig
@@ -163,6 +165,38 @@ def _count_events(
         compactions_emitted=sum(1 for ev in events if isinstance(ev, CompactionEvent)),
         interrupted_events_trimmed=trimmed_count,
     )
+
+
+def fingerprint_session(session: CanonicalSession) -> str:
+
+    """
+
+    Condense what a session says into one value, so a later reading can tell whether it changed.
+
+
+    Parameters
+    ----------
+    session : CanonicalSession
+        Session as its harness's adapter read it.
+
+
+    Returns
+    -------
+    fingerprint : str
+        SHA-256 over the title, the workspace, and every event but the memories, which all sessions of a workspace share.
+
+
+    Raises
+    ------
+    None.
+
+    """
+
+    digest = sha256(json.dumps([session.title, session.cwd]).encode("utf-8"))
+    for event in session.events:
+        if not isinstance(event, MemorySnapshotEvent):
+            digest.update(event.model_dump_json(exclude={"provenance"}).encode("utf-8") + b"\n")
+    return digest.hexdigest()
 
 
 def verify_round_trip(
@@ -574,6 +608,7 @@ class TransferService:
                 estimated_tokens=est_tokens,
                 counts=counts,
                 verification=report,
+                fingerprint=fingerprint_session(re_read),
             )
         except BaseException:
             journal.rollback()

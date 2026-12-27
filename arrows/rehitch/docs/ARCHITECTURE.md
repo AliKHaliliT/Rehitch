@@ -61,8 +61,8 @@ rehitch/
 │       │
 │       ├── domain/             # Absolute source of truth (no IO frameworks)
 │       │   ├── exceptions/     # Typed domain exception hierarchy with deterministic CLI exit codes
-│       │   ├── interfaces/     # Runtime-checkable port Protocols (harnesses, catalog, bundles, skills)
-│       │   └── schemas/        # Immutable Pydantic domain models (events, sessions, transfers, bundles) and their text types
+│       │   ├── interfaces/     # Runtime-checkable port Protocols (harnesses, catalog, bundles, skills, upkeep)
+│       │   └── schemas/        # Immutable Pydantic domain models (events, sessions, transfers, bundles, upkeep) and their text types
 │       │
 │       ├── services/           # Business logic orchestration
 │       │   ├── bundles/        # Cross-machine portable `.rehitch` export, inspection, and import orchestration
@@ -70,19 +70,21 @@ rehitch/
 │       │   ├── formatting/     # Base64url XML provenance codec and cross-harness tool prefixing
 │       │   ├── normalization/  # Settled turn-boundary trimmer, turn range, attached-file carrier, offline token estimator, and window fitter
 │       │   ├── redaction/      # Finder of secrets in what an export is about to write
-│       │   └── transfer/       # Atomic transfer pipeline and read-back parity verifier
+│       │   ├── transfer/       # Atomic transfer pipeline, read-back parity verifier, and session fingerprint
+│       │   └── upkeep/         # Record of transfers, replacement of untouched copies, and cleanup of backups and archives
 │       │
 │       ├── adapters/           # Concrete IO and harness implementations
 │       │   ├── bundles/        # Verified ZIP archive store, git/workspace resolver, 4 native packers, and the child conversations of an Antigravity session
 │       │   ├── catalog/        # Incremental SQLite metadata store without message bodies
-│       │   ├── filesystem/     # 3-OS path resolution, safe file names, paths mentioned in notes, managed sections of memory files, program lookup, atomic transaction journal, bounded JSONL IO
+│       │   ├── filesystem/     # 3-OS path resolution, safe file names, paths mentioned in notes, managed sections of memory files, program lookup, files another program has open, text search, atomic transaction journal, bounded JSONL IO
 │       │   ├── harnesses/
 │       │   │   ├── antigravity/ # Protobuf wire codec, SQLite WAL reader/installer, brain and knowledge IO
 │       │   │   ├── claude/     # UUID graph walker, subagent, task-list/plan, memory, reader and writer
 │       │   │   ├── codex/      # Dual-mode rollout reader, subagent, memory, and writer
 │       │   │   └── opencode/   # Read-only SQLite reader, stored files, v2 bundle codec, and CLI bridge
 │       │   ├── registry/       # Harness adapter registry and fault-isolated plugin loader
-│       │   └── skills/         # Sentinel-guarded `/rehitch` `SKILL.md` multi-harness installer
+│       │   ├── skills/         # Sentinel-guarded `/rehitch` `SKILL.md` multi-harness installer
+│       │   └── upkeep/         # Lists of transfers and backups in Rehitch's data folder
 │       │
 │       └── facade/             # Public surface: what an embedding caller or CLI user touches
 │           ├── cli/            # Argument parser, questionary picker, presenter, plain-text output, and CLI entry point

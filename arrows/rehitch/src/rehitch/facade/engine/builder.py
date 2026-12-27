@@ -11,17 +11,19 @@ from rehitch.adapters.bundles import (
 )
 from rehitch.adapters.catalog import SqliteCatalogStore
 from rehitch.adapters.filesystem import FileTransactionJournal, RehitchPaths, resolve_paths
-from rehitch.adapters.harnesses.antigravity import AntigravityAdapter
-from rehitch.adapters.harnesses.claude import ClaudeAdapter
-from rehitch.adapters.harnesses.codex import CodexAdapter
-from rehitch.adapters.harnesses.opencode import OpenCodeAdapter
+from rehitch.adapters.harnesses.antigravity import AntigravityAdapter, AntigravityCopyKeeper
+from rehitch.adapters.harnesses.claude import ClaudeAdapter, ClaudeCopyKeeper
+from rehitch.adapters.harnesses.codex import CodexAdapter, CodexCopyKeeper
+from rehitch.adapters.harnesses.opencode import OpenCodeAdapter, OpenCodeCopyKeeper
 from rehitch.adapters.registry import HarnessRegistry
 from rehitch.adapters.skills import RehitchSkillInstaller
+from rehitch.adapters.upkeep import FolderUpkeepStore
 from rehitch.core.config import SETTINGS_FILE_NAME, RehitchConfig, load_settings
 from rehitch.domain.exceptions import RehitchError
 from rehitch.domain.interfaces import (
     IBundleArchiveStore,
     ICatalogStore,
+    ICopyKeeper,
     IHarnessAdapter,
     INativeSessionPacker,
     ISkillInstaller,
@@ -32,6 +34,7 @@ from rehitch.facade.engine.engine import RehitchEngine
 from rehitch.services.bundles import BundleService
 from rehitch.services.catalog import CatalogService
 from rehitch.services.transfer import TransferService
+from rehitch.services.upkeep import CopyService
 
 
 def _resolve_version() -> str:
@@ -93,6 +96,7 @@ class RehitchEngineBuilder:
         self._paths: RehitchPaths | None = None
         self._custom_adapters: dict[HarnessId, IHarnessAdapter] = {}
         self._custom_packers: dict[HarnessId, INativeSessionPacker] = {}
+        self._custom_keepers: dict[HarnessId, ICopyKeeper] = {}
         self._catalog_store: ICatalogStore | None = None
         self._skill_installer: ISkillInstaller | None = None
         self._bundle_store: IBundleArchiveStore | None = None
@@ -355,6 +359,37 @@ class RehitchEngineBuilder:
         self._custom_packers[packer.harness_id()] = packer
         return self
 
+    def with_copy_keeper(self, keeper: ICopyKeeper) -> RehitchEngineBuilder:
+
+        """
+
+        Register or replace what removes a replaced copy from the store of `keeper.harness_id()`.
+
+
+        Parameters
+        ----------
+        keeper : ICopyKeeper
+            Copy keeper port implementation.
+
+
+        Returns
+        -------
+        RehitchEngineBuilder
+            Self reference for chained builder calls.
+
+
+        Raises
+        ------
+        TypeError
+            If `keeper` does not implement `ICopyKeeper`.
+
+        """
+
+        if not isinstance(keeper, ICopyKeeper):
+            raise TypeError(f"keeper must implement ICopyKeeper. Received: {keeper} with type {type(keeper)}")
+        self._custom_keepers[keeper.harness_id()] = keeper
+        return self
+
     def with_entry_points(self, enabled: bool) -> RehitchEngineBuilder:
 
         """
@@ -481,6 +516,21 @@ class RehitchEngineBuilder:
             journal_factory=lambda: FileTransactionJournal(archive_dir),
             rehitch_version=_resolve_version(),
         )
+        keepers: dict[HarnessId, ICopyKeeper] = {
+            "claude": ClaudeCopyKeeper(paths.claude_home),
+            "codex": CodexCopyKeeper(paths.codex_home),
+            "antigravity": AntigravityCopyKeeper(paths.antigravity_cli_home, paths.antigravity_home),
+            "opencode": OpenCodeCopyKeeper(paths.opencode_db_path, paths.rehitch_data_dir / "bundles"),
+        }
+        keepers.update(self._custom_keepers)
+        copy_service = CopyService(
+            adapters=adapters,
+            keepers=keepers,
+            store=FolderUpkeepStore(paths.rehitch_data_dir),
+            bundle_service=bundle_service,
+            bundle_store=bundle_store,
+            config=config,
+        )
         store_paths: dict[HarnessId, str] = {
             "claude": str(paths.claude_home),
             "codex": str(paths.codex_home),
@@ -495,5 +545,6 @@ class RehitchEngineBuilder:
             catalog_service=catalog_service,
             transfer_service=transfer_service,
             bundle_service=bundle_service,
+            copy_service=copy_service,
             skill_installer=skill_installer,
         )

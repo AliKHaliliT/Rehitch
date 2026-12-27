@@ -9,6 +9,7 @@ from rehitch.adapters.filesystem.jsonl_io import (
     write_jsonl_atomic,
 )
 from rehitch.adapters.filesystem.memory_fences import drop_memory_fences
+from rehitch.adapters.filesystem.open_files import is_file_open
 from rehitch.adapters.filesystem.os_paths import (
     RehitchPaths,
     RehitchPathStrings,
@@ -27,4 +28,5 @@ from rehitch.adapters.filesystem.path_mentions import (
 )
 from rehitch.adapters.filesystem.programs import find_program, program_env
 from rehitch.adapters.filesystem.safe_names import is_safe_file_name, is_safe_relpath, storable_relpath
+from rehitch.adapters.filesystem.text_search import find_in_database, find_in_files
 from rehitch.adapters.filesystem.user_text import read_text_to_extend
