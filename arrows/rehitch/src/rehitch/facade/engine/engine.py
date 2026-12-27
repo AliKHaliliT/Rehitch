@@ -3,7 +3,7 @@ from datetime import UTC, datetime
 
 from rehitch.adapters.filesystem import normalize_cwd_path, paths_match
 from rehitch.core.config import FileKind, RehitchConfig
-from rehitch.domain.exceptions import SessionNotFoundError
+from rehitch.domain.exceptions import RehitchError, SessionNotFoundError
 from rehitch.domain.interfaces import ICatalogStore, IHarnessAdapter, ISkillInstaller
 from rehitch.domain.schemas.bundles import ExportFormat, ExportOptions, ImportMode, ImportOptions
 from rehitch.domain.schemas.provenance import HARNESS_IDS, HarnessId
@@ -423,6 +423,7 @@ class RehitchEngine:
         redact: bool = False,
         turns: tuple[int, int | None] | None = None,
         export_format: ExportFormat = "rehitch",
+        shorten: bool = False,
     ) -> ExportReport:
 
         """
@@ -455,7 +456,10 @@ class RehitchEngine:
         turns : tuple[int, int | None] | None
             First and last turn to keep, counted from one, with `None` for an open end; leaves the original files out.
         export_format : ExportFormat
-            `rehitch` for a bundle that can be imported, or `atif` for a trajectory that evaluation and training tools read.
+            `rehitch` for a bundle that can be imported, `markdown` for a transcript that anybody can read, or `atif`
+            for a trajectory that evaluation and training tools read.
+        shorten : bool
+            Write one line for each tool call of a transcript instead of everything it was given and returned.
 
 
         Returns
@@ -466,10 +470,13 @@ class RehitchEngine:
 
         Raises
         ------
-        None.
+        RehitchError
+            When `shorten` is asked for in another format than `markdown`.
 
         """
 
+        if shorten and export_format != "markdown":
+            raise RehitchError("`--short` shortens a transcript, so it needs `--format markdown`.")
         options = ExportOptions(
             output_path=output_path,
             include_native=include_native,
@@ -480,6 +487,7 @@ class RehitchEngine:
             redact=redact,
             turns=TurnRange(first=turns[0], last=turns[1]) if turns is not None else None,
             format=export_format,
+            shorten=shorten,
         )
         outcome = self._bundle_service.export_session(
             source_spec=source_spec,

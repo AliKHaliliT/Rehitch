@@ -63,7 +63,8 @@ rehitch/
 │       │   ├── logging/        # Namespaced logger helpers without global handlers
 │       │   ├── paths/          # Text-only tests for a path that is absolute or leaves the local disk
 │       │   ├── plugins/        # Fault-isolated entry-point discovery
-│       │   └── version/        # The one place that names the version
+│       │   ├── version/        # The one place that names the version
+│       │   └── visible_text/   # Escapes in the place of characters that hide text or steer a terminal
 │       │
 │       ├── domain/             # Absolute source of truth (no IO frameworks)
 │       │   ├── exceptions/     # Typed domain exception hierarchy with deterministic CLI exit codes
@@ -73,10 +74,11 @@ rehitch/
 │       ├── services/           # Business logic orchestration
 │       │   ├── bundles/        # Cross-machine portable `.rehitch` export, inspection, and import orchestration
 │       │   ├── catalog/        # Metadata refresh and query orchestration
-│       │   ├── formatting/     # Base64url XML provenance codec and cross-harness tool prefixing
+│       │   ├── formatting/     # Base64url XML provenance codec, cross-harness tool prefixing, titles, and timestamps
 │       │   ├── normalization/  # Settled turn-boundary trimmer, turn range, attached-file carrier, offline token estimator, and window fitter
 │       │   ├── redaction/      # Finder of secrets in what an export is about to write
 │       │   ├── trajectories/   # Writer of ATIF documents for evaluation and training tools
+│       │   ├── transcripts/    # Writer of a session as Markdown for people and chats
 │       │   ├── transfer/       # Atomic transfer pipeline, read-back parity verifier, and session fingerprint
 │       │   └── upkeep/         # Record of transfers, replacement of untouched copies, and cleanup of backups and archives
 │       │

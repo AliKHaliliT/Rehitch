@@ -20,6 +20,7 @@ from rehitch.domain.schemas.events import (
 )
 from rehitch.domain.schemas.provenance import HarnessId
 from rehitch.domain.schemas.sessions import CanonicalSession
+from rehitch.services.formatting import read_timestamp
 
 ATIF_VERSION = "ATIF-v2.0"
 # ATIF names whoever defines extra data by a domain or a web address.
@@ -46,14 +47,6 @@ class AtifDocument(NamedTuple):
 
     records: list[Record]
     blobs: dict[str, bytes]
-
-
-def _parse_time(raw: str | None) -> datetime | None:
-    try:
-        parsed = datetime.fromisoformat(raw) if raw else None
-    except ValueError:
-        return None
-    return parsed.replace(tzinfo=UTC) if parsed is not None and parsed.tzinfo is None else parsed
 
 
 def _write_time(moment: datetime) -> str:
@@ -100,7 +93,7 @@ class _Trajectory:
     def add_step(self, source: str, timestamp: str | None, **fields: object) -> Record:
         self._open = None
         step: Record = {"step_id": len(self.steps) + 1, "source": source}
-        self._touch(step, _parse_time(timestamp))
+        self._touch(step, read_timestamp(timestamp))
         step.update(_without_gaps(**fields))
         self.steps.append(step)
         return step
@@ -110,7 +103,7 @@ class _Trajectory:
         # makes after a result came in, while calls that overlap were made together.
         step = self._open
         if step is not None and "actions" in step:
-            began = _parse_time(timestamp)
+            began = read_timestamp(timestamp)
             follows = began is not None and self._last_output is not None and began > self._last_output
             step = step if is_call and not follows else None
         if step is None:
@@ -118,7 +111,7 @@ class _Trajectory:
             step["content"] = []
             self._open = step
             self._last_output = None
-        self._touch(step, _parse_time(timestamp))
+        self._touch(step, read_timestamp(timestamp))
         return step
 
     def _append(self, step: Record, name: str, item: Record) -> None:
@@ -134,7 +127,7 @@ class _Trajectory:
 
     def add_action(self, event: ToolExchangeEvent, output: list[Record]) -> None:
         step = self._agent_step(event.timestamp, is_call=True)
-        finished = _parse_time(event.completed_at)
+        finished = read_timestamp(event.completed_at)
         times = [moment for moment in (self._last_output, finished) if moment is not None]
         self._last_output = max(times) if times else None
         self._touch(step, finished)
@@ -173,7 +166,7 @@ class _Trajectory:
 
     @staticmethod
     def _stamp(raw: str | None) -> str | None:
-        moment = _parse_time(raw)
+        moment = read_timestamp(raw)
         return _write_time(moment) if moment is not None else None
 
     def describe(self, **fields: object) -> Record:

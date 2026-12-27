@@ -20,6 +20,11 @@ from rehitch.facade.schemas import (
 )
 
 
+_EXPORT_LABELS = {"atif": "Exported trajectory", "markdown": "Exported transcript"}
+# Tokens above which a transcript is longer than what many chats take in at once.
+_LONG_FOR_A_CHAT = 100_000
+
+
 def _with_plain_text(value: object) -> object:
     if isinstance(value, str):
         return plain_line(value)
@@ -403,11 +408,39 @@ def _secret_lines(report: ExportReport) -> list[str]:
     return lines
 
 
+def _transcript_lines(report: ExportReport) -> list[str]:
+    c = report.counts
+    lines = [f"Length:  about {report.estimated_tokens:,} tokens"]
+    if report.estimated_tokens > _LONG_FOR_A_CHAT:
+        lines.append("Note:    many chats read less than that. `--short` and `--turns` make it smaller.")
+    if c.files_as_text or c.files_left_out:
+        lines.append(f"Files:   {c.files_as_text} as text, {c.files_left_out} named and not included")
+    return lines
+
+
+def _package_lines(report: ExportReport, counted: str) -> list[str]:
+    lines = [
+        f"Mode:    {report.mode} (native={report.includes_native}, "
+        f"memories={report.includes_memories}, opaque_sigs={report.includes_opaque_signatures})",
+        counted,
+        f"Archive: entries={report.entry_count}, bytes={report.byte_size}, sha256={report.bundle_sha256[:16]}",
+    ]
+    if report.git and report.git.remote_url:
+        branch_note = f" ({report.git.branch})" if report.git.branch else ""
+        lines.append(f"Git:     {report.git.remote_url}{branch_note}")
+    if report.counts.files_left_out:
+        lines.append(
+            f"Files:   {report.counts.files_left_out} named by digest alone. An output name that ends in .atif.tar.zst "
+            "takes them along."
+        )
+    return lines
+
+
 def format_export(report: ExportReport) -> str:
 
     """
 
-    Render completed or dry-run portable `.rehitch` export details.
+    Render what an export wrote, or would write.
 
 
     Parameters
@@ -419,7 +452,7 @@ def format_export(report: ExportReport) -> str:
     Returns
     -------
     rendered : str
-        Terminal summary listing archive path, mode, counts, size, and SHA-256 digest.
+        Terminal summary with the path, the counts, and the size, and with the digest of a bundle or a trajectory.
 
 
     Raises
@@ -429,28 +462,16 @@ def format_export(report: ExportReport) -> str:
     """
 
     report = _printable(report)
-    is_atif = report.mode == "atif"
-    mode_label = "Dry run export" if report.dry_run else "Exported trajectory" if is_atif else "Exported bundle"
+    label = "Dry run export" if report.dry_run else _EXPORT_LABELS.get(report.mode, "Exported bundle")
     c = report.counts
-    lines = [
-        f"{mode_label}: {report.source_harness} ({report.source_session_id[:12]}) -> {report.bundle_path}",
-        (
-            f"Mode:    {report.mode} (native={report.includes_native}, "
-            f"memories={report.includes_memories}, opaque_sigs={report.includes_opaque_signatures})"
-        ),
-        (
-            f"Counts:  user={c.user_messages}, assistant={c.assistant_messages}, "
-            f"tools={c.tool_exchanges}, subagents={c.subagent_runs_inlined}, "
-            f"artifacts={c.artifacts_materialized}, memories={c.memories_carried}, "
-            f"compactions={c.compactions_emitted}, trimmed={c.interrupted_events_trimmed}"
-        ),
-        f"Archive: entries={report.entry_count}, bytes={report.byte_size}, sha256={report.bundle_sha256[:16]}",
-    ]
-    if report.git and report.git.remote_url:
-        branch_note = f" ({report.git.branch})" if report.git.branch else ""
-        lines.append(f"Git:     {report.git.remote_url}{branch_note}")
-    if c.files_left_out:
-        lines.append(f"Files:   {c.files_left_out} named by digest alone. An output name that ends in .atif.tar.zst takes them along.")
+    counted = (
+        f"Counts:  user={c.user_messages}, assistant={c.assistant_messages}, "
+        f"tools={c.tool_exchanges}, subagents={c.subagent_runs_inlined}, "
+        f"artifacts={c.artifacts_materialized}, memories={c.memories_carried}, "
+        f"compactions={c.compactions_emitted}, trimmed={c.interrupted_events_trimmed}"
+    )
+    lines = [f"{label}: {report.source_harness} ({report.source_session_id[:12]}) -> {report.bundle_path}"]
+    lines += [counted, *_transcript_lines(report)] if report.mode == "markdown" else _package_lines(report, counted)
     lines.extend(_secret_lines(report))
     return "\n".join(lines)
 

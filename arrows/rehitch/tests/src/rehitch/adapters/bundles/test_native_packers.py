@@ -2369,6 +2369,8 @@ def _write_session_with_an_attached_env_file(claude_home: Path, value: str) -> N
 
 
 def _read_every_file(path: Path) -> list[bytes]:
+    if path.suffix == ".md":
+        return [path.read_bytes()]
     if path.suffix == ".zst":
         with tarfile.open(path) as archive:
             return [held.read() for member in archive.getmembers() if (held := archive.extractfile(member)) is not None]
@@ -2378,7 +2380,7 @@ def _read_every_file(path: Path) -> list[bytes]:
     return [*found, *(base64.b64decode(data) for data in encoded)]
 
 
-@pytest.mark.parametrize(("export_format", "ending"), [("rehitch", ".rehitch"), ("atif", ".atif.tar.zst")])
+@pytest.mark.parametrize(("export_format", "ending"), [("rehitch", ".rehitch"), ("markdown", ".md"), ("atif", ".atif.tar.zst")])
 def test_secret_in_an_attached_text_file_is_named_and_redacted(tmp_path: Path, export_format: ExportFormat, ending: str) -> None:
     engine, claude_home, *_ = _build_machine_engine(tmp_path / "m1", seed_fixtures=True)
     value = "gh" + "p_" + "a1B2" * 9
@@ -2390,3 +2392,51 @@ def test_secret_in_an_attached_text_file_is_named_and_redacted(tmp_path: Path, e
     assert any(value.encode() in data for data in _read_every_file(plain))
     assert not any(value.encode() in data for data in _read_every_file(clean))
     assert any(b"SERVICE_KEY=[redacted: github-token]" in data for data in _read_every_file(clean))
+
+
+@pytest.mark.parametrize("harness", HARNESS_IDS)
+def test_every_harness_exports_a_transcript_with_every_word_of_its_trajectory_in_order(tmp_path: Path, harness: HarnessId) -> None:
+    engine, *_ = _build_machine_engine(tmp_path / "m1", seed_fixtures=True)
+    session_id = next(row.session_id for row in engine.list_sessions(harness=harness, limit=50))
+    report = engine.export_session(session_id, str(tmp_path / "out"), source_harness=harness, export_format="markdown")
+    path = Path(report.bundle_path)
+    assert (report.mode, path.name, path.stat().st_size) == ("markdown", "out.md", report.byte_size)
+    text = path.read_text(encoding="utf-8")
+    assert f"\n- Session: `{session_id}`\n" in text
+    assert text.count("\n## Turn ") == text.count("\n### User") == report.counts.user_messages
+    assert text.count("\n### Assistant") == report.counts.assistant_messages
+    assert text.count("\n### Tool: ") == report.counts.tool_exchanges
+
+    engine.export_session(session_id, str(tmp_path / "out.jsonl"), source_harness=harness, export_format="atif", include_memories=False)
+    records = [json.loads(line) for line in (tmp_path / "out.jsonl").read_text(encoding="utf-8").splitlines()]
+    steps = [record["step"] for record in records if record["type"] == "step" and record["trajectory_id"] == session_id]
+    spoken = [part["text"] for step in steps if step["source"] in ("user", "agent") for part in step["content"] if part["type"] == "text"]
+    quoted = "\n".join(line.removeprefix(">").removeprefix(" ") for line in text.splitlines() if line.startswith(">"))
+    place = 0
+    for words in spoken:
+        place = quoted.index("\n".join(words.splitlines()), place) + 1
+    assert len(spoken) >= report.counts.user_messages > 0
+
+
+def test_transcript_of_a_range_has_the_turn_numbers_of_the_session_and_its_note_outside_of_the_prompts(tmp_path: Path) -> None:
+    engine, *_ = _build_machine_engine(tmp_path / "m1", seed_fixtures=True)
+    last = len(engine.inspect(CLAUDE_ID, list_turns=True).turns)
+    out = str(tmp_path / "out.md")
+    engine.export_session(CLAUDE_ID, out, source_harness="claude", export_format="markdown", turns=(last, None))
+    lines = Path(out).read_text(encoding="utf-8").splitlines()
+    assert [line for line in lines if line.startswith("## Turn ")] == [f"## Turn {last}"]
+    # Behind the mark of a quote, the note would be a sentence the user never wrote.
+    assert [line.startswith("Rehitch ") for line in lines if " of this session w" in line] == [True]
+
+
+@pytest.mark.parametrize(("export_format", "found"), [("rehitch", {"github-token": 1}), ("markdown", {}), ("atif", {})])
+def test_export_names_a_secret_of_the_original_files_only_when_it_holds_them(
+    tmp_path: Path, export_format: ExportFormat, found: dict[str, int]
+) -> None:
+    engine, claude_home, *_ = _build_machine_engine(tmp_path / "m1", seed_fixtures=True)
+    # A record that no part of Rehitch reads, so its text is in the original file alone.
+    record = {"type": "progress", "sessionId": CLAUDE_ID, "data": "gh" + "p_" + "a1B2" * 9}
+    source = claude_home / "projects" / "-workspace-demo" / f"{CLAUDE_ID}.jsonl"
+    source.write_text(source.read_text(encoding="utf-8") + json.dumps(record) + "\n", encoding="utf-8")
+    report = engine.export_session(CLAUDE_ID, str(tmp_path / "out"), source_harness="claude", export_format=export_format)
+    assert report.secrets_found == found

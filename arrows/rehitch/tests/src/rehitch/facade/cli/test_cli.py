@@ -18,11 +18,12 @@ from rehitch.domain.schemas.sessions import CanonicalSession, SessionDescriptor
 from rehitch.domain.schemas.transfers import TransferOptions, WrittenTarget
 from rehitch.facade.cli import main as cli_main
 from rehitch.facade.cli.parser import parse_args
-from rehitch.facade.cli.presenter import format_clean, format_transfer
+from rehitch.facade.cli.presenter import format_clean, format_export, format_transfer
 from rehitch.facade.engine import RehitchEngine, RehitchEngineBuilder
 from rehitch.facade.schemas import (
     CleanReport,
     EarlierCopyReport,
+    ExportReport,
     StoredFileReport,
     TransferCountsReport,
     TransferReport,
@@ -762,3 +763,37 @@ def test_cli_cleans_only_with_yes(tmp_path: Path, capsys: pytest.CaptureFixture[
     assert json.loads(capsys.readouterr().out)["deleted"] is False
     assert cli_main(["clean", "--yes", "--json"], engine=engine) == 0
     assert json.loads(capsys.readouterr().out)["deleted"] is True
+
+
+def test_cli_writes_a_transcript_named_after_its_session_and_shortens_nothing_else(tmp_path: Path) -> None:
+    engine = _build_cli_engine(tmp_path)
+    words = ["export", "11111111-1111-4111-8111-111111111111", "--from", "claude", "--short"]
+    with chdir(tmp_path):
+        printed = _run_cli([*words, "--format", "markdown"], engine)
+        refused = _run_cli(words, engine)
+    assert "`--short` shortens a transcript, so it needs `--format markdown`." in refused[0]
+    assert [path.name for path in tmp_path.glob("rehitch-claude-*")] == ["rehitch-claude-11111111-111.md"]
+    assert printed[0].startswith("Exported transcript: claude (11111111-111) -> ")
+    assert [line for line in printed if line.startswith(("Mode:", "Archive:"))] == []
+    assert "### Tools" in (tmp_path / "rehitch-claude-11111111-111.md").read_text(encoding="utf-8")
+
+
+def test_presenter_warns_of_a_transcript_too_long_for_a_chat_and_of_files_that_stay_behind() -> None:
+    report = ExportReport(
+        bundle_path="/t.md", mode="markdown", source_harness="claude", source_session_id="s", includes_native=False,
+        includes_memories=True, includes_opaque_signatures=False, entry_count=1, byte_size=1, bundle_sha256="0" * 64,
+        dry_run=False, estimated_tokens=100_000, counts=TransferCountsReport(files_as_text=2, files_left_out=1),
+    )
+    fits = format_export(report)
+    assert "Length:  about 100,000 tokens\n" in fits
+    assert "Files:   2 as text, 1 named and not included" in fits
+    assert "`--short`" not in fits
+    assert "`--short` and `--turns` make it smaller" in format_export(report.model_copy(update={"estimated_tokens": 100_001}))
+
+
+def test_cli_reads_a_bundle_that_was_renamed_for_an_upload(tmp_path: Path) -> None:
+    engine, renamed = _build_cli_engine(tmp_path / "home"), tmp_path / "bundle.zip"
+    engine.export_session("11111111-1111-4111-8111-111111111111", str(tmp_path / "bundle.rehitch"))
+    (tmp_path / "bundle.rehitch").rename(renamed)
+    assert _run_cli(["inspect", str(renamed)], engine)[0].startswith("Bundle:")
+    assert _run_cli(["import", str(renamed), "--dry-run", "--cwd", str(tmp_path)], engine)[0].startswith("Dry run import")

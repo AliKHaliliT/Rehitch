@@ -1,7 +1,7 @@
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from hashlib import sha256
-from typing import Literal
+from typing import Literal, NamedTuple
 
 from rehitch.core.config import RehitchConfig
 from rehitch.core.paths import is_absolute_path, names_network_path
@@ -56,9 +56,15 @@ from rehitch.domain.schemas.transfers import (
 )
 from rehitch.services.bundles.session_ids import choose_target_session_id, rename_session_ids
 from rehitch.services.formatting import extract_embedded_rehitch_items
-from rehitch.services.normalization import estimate_event_tokens, normalize_turn_boundary, select_turns
+from rehitch.services.normalization import (
+    estimate_event_tokens,
+    estimate_text_tokens,
+    normalize_turn_boundary,
+    select_turns,
+)
 from rehitch.services.redaction import SecretFinder, SecretReport, session_texts
 from rehitch.services.trajectories import build_atif_document, name_atif_file, pack_atif_file
+from rehitch.services.transcripts import name_transcript_file, write_transcript
 from rehitch.services.transfer import TransferService
 
 
@@ -72,11 +78,49 @@ def _attached_files(event: TimelineEvent) -> tuple[MediaAttachment, ...]:
     return event.output_attachments if isinstance(event, ToolExchangeEvent) else ()
 
 
+class _Document(NamedTuple):
+    mode: Literal["markdown", "atif"]
+    path: str
+    data: bytes
+    entry_count: int
+    estimated_tokens: int
+    files: dict[str, int]
+
+
+def _build_trajectory(session: CanonicalSession, options: ExportOptions) -> _Document:
+    attached = [file for event in session.events for file in _attached_files(event)]
+    path = name_atif_file(options.output_path, holds_files=bool(attached))
+    with_files = path.lower().endswith(".tar.zst")
+    document = build_atif_document(session, datetime.now(UTC), with_files=with_files)
+    return _Document(
+        mode="atif",
+        path=path,
+        data=pack_atif_file(path, document),
+        entry_count=len(document.records),
+        estimated_tokens=sum(estimate_event_tokens(event) for event in session.events),
+        files={"files_attached" if with_files else "files_left_out": len(attached)},
+    )
+
+
+def _build_transcript(session: CanonicalSession, options: ExportOptions) -> _Document:
+    first_turn = options.turns.first if options.turns is not None else 1
+    transcript = write_transcript(session, first_turn=first_turn, shorten=options.shorten)
+    return _Document(
+        mode="markdown",
+        path=name_transcript_file(options.output_path),
+        data=transcript.text.encode("utf-8"),
+        entry_count=1,
+        estimated_tokens=estimate_text_tokens(transcript.text),
+        files={"files_as_text": transcript.files_as_text, "files_left_out": transcript.files_left_out},
+    )
+
+
 def _choose_events(raw: CanonicalSession, options: ExportOptions) -> tuple[CanonicalSession, int, ExportOptions]:
     session, trimmed_count = raw, 0
     if options.turns is not None:
+        # A transcript has a place of its own for the note, outside of what the user said.
+        session = select_turns(session, options.turns, leave_note=options.format != "markdown")
         # The original files hold every turn.
-        session = select_turns(session, options.turns)
         options = options.model_copy(update={"include_native": False})
     if options.exclude_current_turn:
         session, trimmed_count = normalize_turn_boundary(session, exclude_current_turn=True)
@@ -476,45 +520,40 @@ class BundleService:
         except ValueError as exc:
             raise RehitchError(str(exc)) from exc
 
-    def _export_trajectory(
+    def _export_document(
         self,
         session: CanonicalSession,
         options: ExportOptions,
         counts: TransformationCounts,
         secrets: SecretReport,
     ) -> ExportOutcome:
-        attached = [file for event in session.events for file in _attached_files(event)]
-        path = name_atif_file(options.output_path, holds_files=bool(attached))
-        with_files = path.lower().endswith(".tar.zst")
-        document = build_atif_document(session, datetime.now(UTC), with_files=with_files)
-        packed = pack_atif_file(path, document)
+        document = _build_transcript(session, options) if options.format == "markdown" else _build_trajectory(session, options)
         if options.dry_run and not options.overwrite:
-            self._bundle_store.refuse_taken_path(path)
+            self._bundle_store.refuse_taken_path(document.path)
         if not options.dry_run:
             journal = self._journal_factory()
             try:
                 write = journal.replace_bytes_with_backup if options.overwrite else journal.write_bytes_exclusive
-                write(path, packed)
+                write(document.path, document.data)
                 journal.commit()
             except BaseException:
                 journal.rollback()
                 raise
-        moved = {"files_attached" if with_files else "files_left_out": len(attached)}
         return ExportOutcome(
-            bundle_path=path,
-            mode="atif",
+            bundle_path=document.path,
+            mode=document.mode,
             source_harness=session.source_harness,
             source_session_id=session.session_id,
             source_cwd=session.cwd,
             includes_native=False,
             includes_memories=options.include_memories,
             includes_opaque_signatures=False,
-            entry_count=len(document.records),
-            byte_size=len(packed),
-            bundle_sha256="dry-run" if options.dry_run else sha256(packed).hexdigest(),
+            entry_count=document.entry_count,
+            byte_size=len(document.data),
+            bundle_sha256="dry-run" if options.dry_run else sha256(document.data).hexdigest(),
             dry_run=options.dry_run,
-            estimated_tokens=sum(estimate_event_tokens(event) for event in session.events),
-            counts=counts.model_copy(update=moved),
+            estimated_tokens=document.estimated_tokens,
+            counts=counts.model_copy(update=document.files),
             secrets_found=secrets.found,
             secrets_redacted=options.redact,
             unclear_strings=secrets.unclear,
@@ -569,7 +608,7 @@ class BundleService:
         raw_session = source_adapter.read_session(resolved_path)
         working_session, trimmed_count, options = _choose_events(raw_session, options)
         finder = self._build_finder(working_session.cwd)
-        if options.redact or options.format == "atif":
+        if options.redact or options.format != "rehitch":
             # The original files hold records Rehitch does not read, so only the neutral copy can be cleaned for certain.
             options = options.model_copy(update={"include_native": False})
         native_pkg = self._select_native_package(resolved_path, working_session, options, trimmed_count)
@@ -578,9 +617,9 @@ class BundleService:
         secrets = finder.search(texts)
         if options.redact:
             working_session = finder.redact_session(working_session)
-        if options.format == "atif":
+        if options.format != "rehitch":
             counts = _count_session_events(raw_session, working_session, trimmed_count)
-            return self._export_trajectory(working_session, options, counts, secrets)
+            return self._export_document(working_session, options, counts, secrets)
         mode: BundleMode = "hybrid" if native_pkg is not None else "canonical"
         has_opaque_sigs = any(
             isinstance(ev, ReasoningSummaryEvent) and ev.opaque_signature_omitted

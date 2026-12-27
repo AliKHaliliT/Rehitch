@@ -11,7 +11,7 @@ from rehitch.services.normalization.token_estimator import (
     estimate_text_tokens,
 )
 from rehitch.services.normalization.turn_boundary import normalize_turn_boundary
-from rehitch.services.normalization.turn_range import select_turns
+from rehitch.services.normalization.turn_range import describe_left_out_turns, select_turns
 from rehitch.services.normalization.window_fitter import (
     fit_to_target_window,
     render_full_archive_markdown,

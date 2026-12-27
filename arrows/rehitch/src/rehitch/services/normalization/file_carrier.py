@@ -5,7 +5,7 @@ from typing import NamedTuple
 
 from rehitch.core.config import FileKind
 from rehitch.domain.schemas.events import MediaAttachment, TimelineEvent, ToolExchangeEvent, UserMessageEvent
-from rehitch.domain.schemas.provenance import HarnessId
+from rehitch.domain.schemas.provenance import HARNESS_NAMES, HarnessId
 from rehitch.domain.schemas.sessions import CanonicalSession
 
 _MODEL_IMAGES = frozenset({"image/png", "image/jpeg", "image/gif", "image/webp"})
@@ -36,12 +36,6 @@ _DOCUMENT_PREFIXES = (
 _ACCEPTED_TYPES: dict[HarnessId, frozenset[str]] = {
     "claude": _MODEL_IMAGES | {"application/pdf"},
     "codex": _MODEL_IMAGES | {"audio/wav", "audio/mpeg"},
-}
-_HARNESS_NAMES: dict[HarnessId, str] = {
-    "claude": "Claude Code",
-    "codex": "Codex",
-    "antigravity": "Antigravity",
-    "opencode": "OpenCode",
 }
 
 
@@ -181,7 +175,7 @@ def _place_files(
             as_text += 1
             lines.append(f"[file: {name}]\n{text.rstrip()}\n[end of file]")
         else:
-            lines.append(file_note(name, f"{_HARNESS_NAMES[target]} can't take this type ({item.mime_type})"))
+            lines.append(file_note(name, f"{HARNESS_NAMES[target]} can't take this type ({item.mime_type})"))
     return tuple(kept), lines, CarriedFiles(len(kept), as_text, len(attachments) - len(kept) - as_text)
 
 

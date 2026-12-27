@@ -7,6 +7,12 @@ from rehitch.domain.schemas.text import EncodableText, NativePath
 HarnessId = Literal["claude", "codex", "antigravity", "opencode"]
 
 HARNESS_IDS: tuple[HarnessId, ...] = ("claude", "codex", "antigravity", "opencode")
+HARNESS_NAMES: dict[HarnessId, str] = {
+    "claude": "Claude Code",
+    "codex": "Codex",
+    "antigravity": "Antigravity",
+    "opencode": "OpenCode",
+}
 
 
 class ProvenanceRef(BaseModel):

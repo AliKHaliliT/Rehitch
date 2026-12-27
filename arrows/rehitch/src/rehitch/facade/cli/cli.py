@@ -149,6 +149,14 @@ def _handle_list(args: argparse.Namespace, active_engine: RehitchEngine) -> int:
     return 0
 
 
+def _is_bundle(path: Path) -> bool:
+    if not path.is_file():
+        return False
+    # Some uploads refuse an ending they do not know, so a bundle that was renamed to .zip is one as well.
+    with path.open("rb") as handle:
+        return path.suffix.lower() == ".rehitch" or handle.read(4) == b"PK\x03\x04"
+
+
 def _handle_inspect(args: argparse.Namespace, active_engine: RehitchEngine) -> int:
     if args.latest and args.target:
         print("Pass either a session <target> or --latest to `rehitch inspect`, not both.", file=sys.stderr)
@@ -157,7 +165,7 @@ def _handle_inspect(args: argparse.Namespace, active_engine: RehitchEngine) -> i
     if not target:
         print("Provide a session <target> or pass --latest to `rehitch inspect`.", file=sys.stderr)
         return 2
-    if not args.latest and Path(target).suffix.lower() == ".rehitch" and Path(target).is_file():
+    if not args.latest and _is_bundle(Path(target)):
         bundle_report = active_engine.inspect_bundle(target)
         print(to_json(bundle_report) if args.json else format_bundle_inspect(bundle_report))
         return 0
@@ -221,7 +229,7 @@ def _resolve_export_output_path(
         return raw_output
     inspected = active_engine.inspect(source_spec, harness=source_harness, cwd=cwd_filter)
     short_id = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in inspected.session_id[:12]) or "session"
-    # The export adds the ending of an ATIF file, which depends on whether the session holds files.
+    # The export adds every other ending, since that of an ATIF file depends on whether the session holds files.
     ending = ".rehitch" if export_format == "rehitch" else ""
     filename = f"rehitch-{inspected.harness}-{short_id}{ending}"
     base_dir = Path(raw_output) if raw_output else Path.cwd()
@@ -257,6 +265,7 @@ def _handle_export(args: argparse.Namespace, active_engine: RehitchEngine) -> in
         redact=bool(args.redact),
         turns=args.turns,
         export_format=args.export_format,
+        shorten=bool(args.short),
     )
     print(to_json(report) if args.json else format_export(report))
     return 0

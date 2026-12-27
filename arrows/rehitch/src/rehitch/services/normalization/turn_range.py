@@ -15,14 +15,41 @@ def _model_before(session: CanonicalSession, start: int) -> str | None:
     return session.primary_model
 
 
-def select_turns(session: CanonicalSession, turns: TurnRange) -> CanonicalSession:
+def describe_left_out_turns(first: int) -> str:
+
+    """
+
+    Say which turns are missing in front of a range.
+
+
+    Parameters
+    ----------
+    first : int
+        First turn that was kept, counted from one and not the first of the session.
+
+
+    Returns
+    -------
+    sentence : str
+        Sentence such as `Turns 1 to 9 of this session were left out.`
+
+
+    Raises
+    ------
+    None.
+
+    """
+
+    return "Turn 1 of this session was left out." if first == 2 else f"Turns 1 to {first - 1} of this session were left out."
+
+
+def select_turns(session: CanonicalSession, turns: TurnRange, *, leave_note: bool = True) -> CanonicalSession:
 
     """
 
     Keep a range of turns, a turn being a prompt of the user and everything up to the next one.
 
-    Memories and the latest plan of each kind from before the range come along, because they still hold. The first
-    prompt that is kept says how much was left out in front of it.
+    Memories and the latest plan of each kind from before the range come along, because they still hold.
 
 
     Parameters
@@ -31,6 +58,8 @@ def select_turns(session: CanonicalSession, turns: TurnRange) -> CanonicalSessio
         Session to branch from. It is not changed.
     turns : TurnRange
         First and last turn to keep, counted from one.
+    leave_note : bool
+        Whether the first prompt that is kept says how much was left out in front of it.
 
 
     Returns
@@ -62,9 +91,8 @@ def select_turns(session: CanonicalSession, turns: TurnRange) -> CanonicalSessio
     kept: list[TimelineEvent] = [*memories, *plans.values(), *session.events[begin:end]]
     place = len(memories) + len(plans)
     prompt = kept[place]
-    if first > 1 and isinstance(prompt, UserMessageEvent):
-        gone = "Turn 1" if first == 2 else f"Turns 1 to {first - 1}"
-        note = f"[{gone} of this session {'was' if first == 2 else 'were'} left out.]"
+    if leave_note and first > 1 and isinstance(prompt, UserMessageEvent):
+        note = f"[{describe_left_out_turns(first)}]"
         kept[place] = prompt.model_copy(update={"text": f"{note}\n\n{prompt.text}" if prompt.text else note})
     shifted = [event.model_copy(update={"turn_index": max(0, event.turn_index - first + 1)}) for event in kept]
     model = _model_before(session, begin) if begin else session.primary_model
