@@ -1,3 +1,4 @@
+import base64
 import time
 
 import pytest
@@ -104,3 +105,27 @@ def test_crafted_text_is_searched_in_time_that_grows_with_its_length_alone(piece
     started = time.perf_counter()
     finder.redact_text(text)
     assert time.perf_counter() - started < 5
+
+
+def test_attached_text_file_is_searched_and_redacted_and_a_picture_is_left() -> None:
+    ref = ProvenanceRef(source_harness="claude", source_session_id="s", record_index=0)
+    lines = f"PORT=8080\nTOKEN={GITHUB}\n"
+    env = MediaAttachment(mime_type="text/plain", base64_data=base64.b64encode(lines.encode()).decode(), filename=".env")
+    picture = MediaAttachment(mime_type="image/png", base64_data=base64.b64encode(GITHUB.encode()).decode(), filename="a.png")
+    session = CanonicalSession(
+        session_id="s", source_harness="claude", source_path="/s", source_sha256="a" * 64, raw_record_count=2,
+        events=(
+            UserMessageEvent(text="Look at @.env", attachments=(env, picture), turn_index=0, provenance=ref),
+            ToolExchangeEvent(
+                call_id="c", tool_name="Read", source_harness="claude", arguments_json="{}", output_text="",
+                output_attachments=(env,), turn_index=0, provenance=ref,
+            ),
+        ),
+    )
+    finder = SecretFinder({})
+    assert finder.search(session_texts(session)).found == {"github-token": 1}
+    user, tool = finder.redact_session(session).events
+    assert isinstance(user, UserMessageEvent)
+    assert isinstance(tool, ToolExchangeEvent)
+    clean = b"PORT=8080\nTOKEN=[redacted: github-token]\n"
+    assert [base64.b64decode(file.base64_data) for file in (*user.attachments, *tool.output_attachments)] == [clean, GITHUB.encode(), clean]

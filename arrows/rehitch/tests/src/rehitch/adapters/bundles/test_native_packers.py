@@ -47,6 +47,7 @@ from rehitch.domain.exceptions import (
 )
 from rehitch.domain.interfaces import INativeSessionPacker, ITransactionJournal
 from rehitch.domain.schemas.bundles import (
+    ExportFormat,
     MANIFEST_ENTRY_NAME,
     ImportOptions,
     NativePayloadFile,
@@ -2350,3 +2351,42 @@ def test_atif_export_can_be_redacted(tmp_path: Path) -> None:
     assert token.encode() in (tmp_path / "a.jsonl").read_bytes()
     engine.export_session(CLAUDE_ID, str(tmp_path / "b.jsonl"), source_harness="claude", export_format="atif", redact=True)
     assert token.encode() not in (tmp_path / "b.jsonl").read_bytes()
+
+
+def _write_session_with_an_attached_env_file(claude_home: Path, value: str) -> None:
+    # The records Claude Code 2.1.358 writes for `@.env` in a prompt.
+    base = {"sessionId": CLAUDE_ID, "cwd": "/workspace/demo", "timestamp": "2026-12-27T10:00:00.000Z"}
+    held = {"filePath": "/workspace/demo/.env", "content": f"SERVICE_KEY={value}\n", "numLines": 1, "startLine": 1, "totalLines": 1}
+    attached = {"type": "file", "filename": "/workspace/demo/.env", "displayPath": ".env", "content": {"type": "text", "file": held}}
+    said = {"role": "assistant", "model": "claude-opus-5-5", "content": [{"type": "text", "text": "Read."}]}
+    records = [
+        {**base, "type": "user", "uuid": "u1", "parentUuid": None, "message": {"role": "user", "content": "Read @.env"}},
+        {**base, "type": "attachment", "uuid": "f1", "parentUuid": "u1", "attachment": attached},
+        {**base, "type": "assistant", "uuid": "a1", "parentUuid": "f1", "message": said},
+    ]
+    path = claude_home / "projects" / "-workspace-demo" / f"{CLAUDE_ID}.jsonl"
+    path.write_text("".join(json.dumps(record) + "\n" for record in records), encoding="utf-8")
+
+
+def _read_every_file(path: Path) -> list[bytes]:
+    if path.suffix == ".zst":
+        with tarfile.open(path) as archive:
+            return [held.read() for member in archive.getmembers() if (held := archive.extractfile(member)) is not None]
+    with zipfile.ZipFile(path) as archive:
+        found = [archive.read(name) for name in archive.namelist()]
+    encoded = re.findall(rb'"base64_data": "([^"]*)"', b"".join(found))
+    return [*found, *(base64.b64decode(data) for data in encoded)]
+
+
+@pytest.mark.parametrize(("export_format", "ending"), [("rehitch", ".rehitch"), ("atif", ".atif.tar.zst")])
+def test_secret_in_an_attached_text_file_is_named_and_redacted(tmp_path: Path, export_format: ExportFormat, ending: str) -> None:
+    engine, claude_home, *_ = _build_machine_engine(tmp_path / "m1", seed_fixtures=True)
+    value = "gh" + "p_" + "a1B2" * 9
+    _write_session_with_an_attached_env_file(claude_home, value)
+    plain, clean = tmp_path / f"plain{ending}", tmp_path / f"clean{ending}"
+    first = engine.export_session(CLAUDE_ID, str(plain), source_harness="claude", export_format=export_format)
+    second = engine.export_session(CLAUDE_ID, str(clean), source_harness="claude", export_format=export_format, redact=True)
+    assert first.secrets_found == second.secrets_found == {"github-token": 1}
+    assert any(value.encode() in data for data in _read_every_file(plain))
+    assert not any(value.encode() in data for data in _read_every_file(clean))
+    assert any(b"SERVICE_KEY=[redacted: github-token]" in data for data in _read_every_file(clean))

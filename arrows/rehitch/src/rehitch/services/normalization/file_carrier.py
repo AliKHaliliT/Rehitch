@@ -101,6 +101,34 @@ def _decode_text(attachment: MediaAttachment) -> str | None:
     return None if "\x00" in text else text
 
 
+def read_text_file(attachment: MediaAttachment) -> str | None:
+
+    """
+
+    Read an attached file that holds text.
+
+
+    Parameters
+    ----------
+    attachment : MediaAttachment
+        File attached to a message or returned by a tool.
+
+
+    Returns
+    -------
+    text : str | None
+        Contents of the file, or `None` for a picture, a document, or text that is not UTF-8.
+
+
+    Raises
+    ------
+    None.
+
+    """
+
+    return _decode_text(attachment) if classify_file(attachment) == "text" else None
+
+
 def _file_name(attachment: MediaAttachment) -> str:
     name = " ".join((attachment.filename or "").split())
     return name or f"unnamed {attachment.mime_type}"
@@ -149,7 +177,7 @@ def _place_files(
             lines.append(file_note(name, "turned off in settings"))
         elif accepted is None or item.mime_type.lower() in accepted:
             kept.append(item)
-        elif kind == "text" and (text := _decode_text(item)) is not None:
+        elif (text := read_text_file(item)) is not None:
             as_text += 1
             lines.append(f"[file: {name}]\n{text.rstrip()}\n[end of file]")
         else:

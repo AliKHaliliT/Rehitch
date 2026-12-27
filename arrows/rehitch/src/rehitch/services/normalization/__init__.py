@@ -1,4 +1,10 @@
-from rehitch.services.normalization.file_carrier import CarriedFiles, carry_files, classify_file, file_note
+from rehitch.services.normalization.file_carrier import (
+    CarriedFiles,
+    carry_files,
+    classify_file,
+    file_note,
+    read_text_file,
+)
 from rehitch.services.normalization.token_estimator import (
     estimate_attachment_tokens,
     estimate_event_tokens,

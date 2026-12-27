@@ -1,3 +1,4 @@
+import base64
 import json
 import math
 import re
@@ -6,7 +7,9 @@ from collections import Counter
 from collections.abc import Iterator, Mapping, Sequence
 from typing import NamedTuple
 
+from rehitch.domain.schemas.events import MediaAttachment
 from rehitch.domain.schemas.sessions import CanonicalSession
+from rehitch.services.normalization import read_text_file
 
 # Every repetition has an upper bound, so crafted text cannot make the search slow.
 _KNOWN_FORMS: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -177,13 +180,20 @@ class SecretFinder:
             cursor = end
         return "".join([*pieces, text[cursor:]])
 
+    def _redact_file(self, file: dict[str, object]) -> dict[str, object]:
+        text = read_text_file(MediaAttachment.model_validate(file))
+        if text is None or (clean := self.redact_text(text)) == text:
+            return file
+        return {**file, "base64_data": base64.b64encode(clean.encode("utf-8")).decode("ascii")}
+
     def _redact_value(self, value: object, key: str = "") -> object:
         if key in _NOT_TEXT:
             return value
         if isinstance(value, str):
             return self.redact_text(value)
         if isinstance(value, dict):
-            return {name: self._redact_value(item, name) for name, item in value.items()}
+            clean = {name: self._redact_value(item, name) for name, item in value.items()}
+            return self._redact_file(clean) if "base64_data" in clean else clean
         if isinstance(value, list):
             return [self._redact_value(item) for item in value]
         return value
@@ -192,7 +202,7 @@ class SecretFinder:
 
         """
 
-        Redact every text of a session, its title and the arguments of its tools included.
+        Redact every text of a session, its title, the arguments of its tools, and attached text files included.
 
 
         Parameters
@@ -204,7 +214,7 @@ class SecretFinder:
         Returns
         -------
         clean : CanonicalSession
-            Same session without the secrets that were found. Paths, IDs, and attached files stay as they are.
+            Same session without the secrets that were found. Paths, IDs, and files that are no text stay as they are.
 
 
         Raises
@@ -285,6 +295,8 @@ def session_texts(session: CanonicalSession) -> list[str]:
             texts.append(value)
         elif isinstance(value, dict):
             waiting.extend(item for name, item in value.items() if name not in _NOT_TEXT)
+            text = read_text_file(MediaAttachment.model_validate(value)) if "base64_data" in value else None
+            texts += [text] if text is not None else []
         elif isinstance(value, list):
             waiting.extend(value)
     return texts
