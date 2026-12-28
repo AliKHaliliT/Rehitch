@@ -6,7 +6,7 @@ build-backend = "hatchling.build"
 name = "rehitch"
 # The version stands in src/rehitch/core/version/version.py, and the README is adapted for the index page below.
 dynamic = ["version", "readme"]
-description = "Cross-harness session converter preserving full chronological provenance across Claude Code, Codex, Antigravity, and OpenCode."
+description = "Move coding sessions between Claude Code, OpenAI Codex, Google Antigravity, and OpenCode, and between machines, with their history intact."
 # The style's floor rather than a stack binding. The exemplars name a class in its own annotations
 # unquoted, which only deferred annotations allow, so a project on an older interpreter is off the style.
 requires-python = ">=3.14"

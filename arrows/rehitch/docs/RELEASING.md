@@ -18,7 +18,7 @@ How a version of `rehitch` reaches its users, and what the owner sets up once. [
 
 ## Release a version
 
-1. Set `VERSION` in `src/rehitch/core/version/version.py`, and write the section of that version at the top of `CHANGELOG.md`. A test compares the two. Land both like any other change.
+1. Set `VERSION` in `src/rehitch/core/version/version.py`, and write the section of that version at the top of `CHANGELOG.md`. A test compares the two. Read `README.md` from top to bottom as well, because the page on PyPI shows it unchanged until the next version. Land everything like any other change.
 2. Start the Release workflow by hand on `main` with the test index chosen, and try the result in a new virtual environment. Run `pip install "pydantic>=2" "questionary>=2.0"` first and `pip install --no-deps --index-url https://test.pypi.org/simple/ rehitch` after it. Anybody can upload a package of any name to the test index, so nothing but `rehitch` itself may come from there.
 3. Tag the commit on `main` as `v<version>` and push the tag. The workflow refuses a tag that names another version, and a commit whose checks have not passed.
 4. Try both installers from the release page.

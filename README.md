@@ -7,9 +7,10 @@ A local tool that moves coding sessions between Claude Code, OpenAI Codex, Googl
 These four are AI coding harnesses, the programs that run an assistant against your code. Rehitch reads a session from one harness's files on disk and writes it in another's own format, so the target opens it with its normal resume command and the assistant knows what was done before. Messages, tool calls with their output, attached files, subagent runs, plans, checklists, and memories come along. It works offline, never changes the session it reads from, and reads every result back, undoing its own writes if the two do not match.
 
 ```bash
-rehitch transfer <session-id> --to codex             # continue a session in another harness
-rehitch export <session-id> -o session.rehitch       # pack it for another machine
-rehitch import session.rehitch --cwd /path/to/repo   # and continue it there
+rehitch transfer <session-id> --to codex                      # continue a session in another harness
+rehitch export <session-id> -o session.rehitch                # pack it for another machine
+rehitch import session.rehitch --cwd /path/to/repo            # and continue it there
+rehitch export <session-id> --format markdown -o session.md   # or write it as a text to read
 ```
 
 > **Tested so far:** Claude Code (`2.1.x`), Codex (`0.180.0`), Antigravity (`1.5.x`, `1.6.2`, and `1.6.4`), and OpenCode (`2.6.7`) as installed on Windows, and all four with synthetic sessions on Linux, macOS, and Windows.
@@ -46,7 +47,7 @@ A full history is not always the better start. When the old session went in circ
 
 | Approach | What it does well | Where it stops | What Rehitch does |
 | --- | --- | --- | --- |
-| Handoff summaries, such as [`cli-continues`](https://github.com/yigitkonur/cli-continues) and Markdown handoff scripts | Quick continuation in another harness, with workspace flags passed along | The target gets a shortened account of the session as the first prompt of a new one, without tool calls to replay, attachments, or compaction checkpoints | Writes a native session on all sixteen ordered routes, with tool calls, attachments, and compactions |
+| Handoff summaries, such as [`cli-continues`](https://github.com/yigitkonur/cli-continues), [`catchup`](https://github.com/wilbeibi/catchup), and [`agent-session-resume`](https://github.com/hacktivist123/agent-session-resume) | Quick continuation in another harness, with workspace flags passed along | The target gets a shortened account of the session as the first prompt of a new one, without tool calls to replay, attachments, or compaction checkpoints | Writes a native session on all sixteen ordered routes, with tool calls, attachments, and compactions |
 | Store converters, such as [`session-migrate`](https://github.com/xhluca/session-migrate), [`casr`](https://github.com/Dicklesworthstone/cross_agent_session_resumer), [`opal-bridge`](https://github.com/1va7/opal-bridge), and [`showagent`](https://github.com/aytzey/showagent) | Clean-room format notes and a metadata catalog (`session-migrate`), atomic backup with read-back verification (`casr`), Claude and Codex state mapping (`opal-bridge`), a picker over nine agents, branching from any message, and transcripts without common secrets (`showagent`) | `session-migrate` runs on Linux only, writes Antigravity for the exact versions `1.1.16` and `1.4.12`, asks you to stop `agy`, its command-line tool, first, and omits Antigravity compactions, images, subagents, memories, and artifacts. `casr` and `showagent` only read Antigravity, `casr` only reads OpenCode 1.x and 2.x, and `showagent` leaves tool calls and attachments behind. `opal-bridge` maps tools for one pair of harnesses | Runs on Linux, macOS, and Windows, writes Antigravity `1.5.x` and `1.6.x` while `agy` is running, keeps its compactions and images, and names foreign tools by one rule for every pair |
 | Session history with a cloud, such as [SpecStory](https://docs.specstory.com/integrations/terminal-coding-agents/resume) | Searchable local Markdown history of a dozen agents, and a session rebuilt in another agent's native format | It documents that it cannot write sessions for the Antigravity command-line tool, and that moving between machines needs its cloud and a paid plan | Works on local files with no account and no network calls, writes all four, and moves between machines as one `.rehitch` file |
 | Vendor imports: [Codex `/import`](https://learn.chatgpt.com/codex/import), [Claude Code `/import`](https://code.claude.com/docs/en/memory), [Antigravity migration](https://antigravity.google/docs/migration/claude-code/), and OpenCode's export and import | Validated bundle schemas, such as OpenCode's `SessionTransfer.Data` | Codex copies up to 50 chats from the last 30 days, one way, and only from Claude Code and Cursor. Claude Code and Antigravity copy instructions, commands, and skills without transcripts. OpenCode bundles open in OpenCode alone | Transfers in both directions, along chains such as `A -> B -> C -> A`, and through bundles any of the four can open |
@@ -297,7 +298,7 @@ rehitch/
 - **Attached files:** Pictures, text, and documents come along, each kind can be turned off, and whatever stays behind is named.
 - **Branches:** A range of turns becomes a session of its own, and the original stays whole.
 - **Copies brought up to date:** Moving a session again with `--replace` retires the copy from the last time if you have not worked in it, and keeps a backup for a while.
-- **Secrets found before you share:** Every export looks for keys and passwords, and `--redact` takes them out.
+- **Secrets found before you share:** Every export looks for keys and passwords, in attached text files too, and `--redact` takes them out.
 - **Long sessions that fit:** Oversized histories are fitted offline, and the full text stays in a local archive.
 - **Safe by default:** Signatures never cross vendors, reasoning that would trip Claude Code's safeguard stays out, and a failed write is undone.
 - **Memories on request:** Synced memories live in a marked block of `MEMORY.md`, and your own notes are never edited.
@@ -327,6 +328,8 @@ irm https://github.com/AliKHaliliT/Rehitch/releases/latest/download/install.ps1 
 pipx install rehitch       # or
 uv tool install rehitch
 ```
+
+`pipx upgrade rehitch` or `uv tool upgrade rehitch` brings it up to date, and [the changelog](arrows/rehitch/CHANGELOG.md) says what each version changed.
 
 Then see which harnesses it finds:
 
@@ -382,17 +385,43 @@ rehitch import session.rehitch --cwd /path/to/repo --to antigravity   # or anoth
 rehitch export 7c0f3b52 --canonical-only --no-memories --redact -o shareable.rehitch
 ```
 
-For somebody who only wants to read the session, write it as a text:
+### 4. Write a Session as a Text
 
-```bash
-rehitch export 7c0f3b52 --format markdown --no-memories --redact -o session.md
+A colleague, a report, or a chat in the cloud needs no session to resume, only something to read. This writes the whole conversation into one file:
+
+```console
+$ rehitch export 7c0f3b52 --format markdown --short --redact -o session.md
+Exported transcript: claude (7c0f3b52-5d0) -> session.md
+Counts:  user=1, assistant=1, tools=2, subagents=0, artifacts=0, memories=0, compactions=0, trimmed=0
+Length:  about 268 tokens
 ```
 
-### 4. Hand Off From Inside a Harness
+What starts with `>` or is indented comes from the session, and the headings say who or what it is:
+
+```markdown
+## Turn 1
+
+### User, 2026-12-20 10:00 UTC
+
+> Fix the failing discount test
+
+### Tools
+
+    Bash(command: pytest tests/test_discount.py -q) failed -> E assert 895 == 896 1 failed in 0.21s
+    Edit(file_path: shop/discount.py, old_string: return cents // 100, new_string: return round(cents / 100)) -> The file shop/discount.py has been updated.
+
+### Assistant, `claude-opus-5-5`
+
+> The price was cut off where it should be rounded. I changed that in `shop/discount.py`.
+```
+
+`--short` gives each tool call one line. Without it, everything a tool was given and returned is there in full. `--turns 10-20` writes a part of a long session, and `--no-memories` leaves the workspace memories out. Read the file yourself before it leaves your computer. [Cloud Chats](#cloud-chats) has a message that hands it to a new chat.
+
+### 5. Hand Off From Inside a Harness
 
 `rehitch init` adds a `/rehitch` command to all four harnesses. After that, typing `/rehitch codex` in a Claude Code session moves that session to Codex and replies with the command that resumes it. The harness runs `rehitch` itself, so the command has to be on your `PATH`, which every installation above takes care of. `rehitch init --uninstall` removes only what it added.
 
-### 5. Options and Settings
+### 6. Options and Settings
 
 `rehitch <command> --help` lists every option. These are the ones most people need:
 
@@ -433,7 +462,7 @@ Four commands help you look around. `rehitch providers` shows what is installed 
 
 [The package README](arrows/rehitch/README.md#getting-started) adds the folder settings, the Python library, and how to replace an adapter.
 
-### 6. Check It Yourself
+### 7. Check It Yourself
 
 The tests run offline. The live prompts are for a machine with real harnesses installed.
 
